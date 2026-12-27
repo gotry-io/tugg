@@ -2,7 +2,7 @@ STATICCHECK := honnef.co/go/tools/cmd/staticcheck
 
 RUNNERS := internal/payload/runners
 
-.PHONY: build runners check fmt vet lint test inside random
+.PHONY: build runners release check fmt vet lint test inside random
 
 # A release sets VERSION. Without it, tugg names the commit it was built from.
 build: runners
@@ -14,6 +14,28 @@ runners:
 		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build -trimpath -buildvcs=false -ldflags "-s -w -buildid=" -o $(RUNNERS)/$$arch ./cmd/tugg-runner && \
 		gzip -9 -n -f $(RUNNERS)/$$arch || exit 1; \
 	done
+
+TARGETS ?= darwin/arm64 darwin/amd64 linux/arm64 linux/amd64
+OUT ?= dist
+
+# What a release offers: an archive for each system, their checksums, and the install script, which
+# has the checksums too and fetches the archives from BASE.
+release: runners
+	@test -n "$(VERSION)" -a -n "$(BASE)" || { echo "usage: make release VERSION=0.1.0 BASE=https://tugg.example.com"; exit 1; }
+	@mkdir -p $(OUT) && cp packaging/install.sh $(OUT)/install.sh.part && : > $(OUT)/SHA256SUMS
+	@packaging/licenses.sh > $(OUT)/LICENSES.txt
+	@for target in $(TARGETS); do \
+		os=$${target%/*} arch=$${target#*/} name=tugg-$(VERSION)-$${target%/*}-$${target#*/}.tar.gz && \
+		mkdir -p $(OUT)/$$os-$$arch && \
+		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath -ldflags "-s -w -X main.version=$(VERSION)" -o $(OUT)/$$os-$$arch/tugg ./cmd/tugg && \
+		tar -czf $(OUT)/$$name -C $(OUT)/$$os-$$arch tugg -C $(CURDIR) LICENSE -C $(OUT) LICENSES.txt && \
+		sum=$$(shasum -a 256 $(OUT)/$$name | cut -d ' ' -f 1) && \
+		key=SHA256_$$(echo $${os}_$$arch | tr a-z A-Z) && \
+		sed "s|@$$key@|$$sum|" $(OUT)/install.sh.part > $(OUT)/install.sh.next && mv $(OUT)/install.sh.next $(OUT)/install.sh.part && \
+		echo "$$sum  $$name" | tee -a $(OUT)/SHA256SUMS || exit 1; \
+	done
+	@sed -e 's|@SHA256_[A-Z0-9_]*@||' -e 's|@VERSION@|$(VERSION)|' -e 's|@BASE@|$(BASE)|' $(OUT)/install.sh.part > $(OUT)/install.sh && rm $(OUT)/install.sh.part
+	@cd $(OUT) && shasum -a 256 install.sh >> SHA256SUMS
 
 check: fmt vet lint test
 

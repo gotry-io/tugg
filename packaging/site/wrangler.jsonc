@@ -1,0 +1,11 @@
+// tugg.gotry.io: a Cloudflare Worker that serves static files on its own domain, whose DNS record
+// and certificate Cloudflare manages. The release workflow puts them into site/ at the root of the
+// repository.
+{
+  "name": "tugg",
+  "compatibility_date": "2026-12-01",
+  "assets": { "directory": "../../site" },
+  "routes": [{ "pattern": "tugg.gotry.io", "custom_domain": true }],
+  "workers_dev": false,
+  "preview_urls": false
+}

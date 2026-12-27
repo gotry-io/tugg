@@ -1,0 +1,68 @@
+# Runs on pushes to main, on every pull request and before a release. Third-party actions are
+# pinned to commit hashes.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # What `make check` checks. The runner with macOS has no Docker, so the tests that need one say
+  # there that they are skipped, and run on Linux.
+  check:
+    strategy:
+      fail-fast: false # what fails on one says nothing of the other
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: make runners
+      - run: make check
+      # go.mod and go.sum name what the code uses, and nothing else
+      - run: go mod tidy -diff
+      - run: shellcheck packaging/*.sh
+        if: matrix.os == 'ubuntu-24.04'
+
+  # The tests of an engine with a Docker of their own, which is shut down and loses its power.
+  inside:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: make inside
+
+  # Five minutes of harm at random moments. A failure prints the seed that repeats it.
+  random:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: make runners
+      - run: make random

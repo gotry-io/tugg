@@ -1,0 +1,33 @@
+name: Something does not work
+description: tugg fails, or says something about a task that is not so
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What did you run, and what came?
+      description: The command with its output. Leave out names and addresses of your machines, and anything secret in the log of the task.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: What `tugg --version` prints.
+    validations:
+      required: true
+  - type: input
+    id: machines
+    attributes:
+      label: Systems
+      description: That of the coordinator and that of the worker, with its container engine.
+      placeholder: macOS 26 on arm64; worker with Ubuntu 24.04 on amd64, Docker 29
+    validations:
+      required: true

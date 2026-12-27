@@ -1,0 +1,18 @@
+# Changelog
+
+User-visible changes by version. Versions follow [Semantic Versioning](https://semver.org). Before 1.0, a minor version can change the command line, `tugg.toml` and the API, and says so here.
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-27
+
+The first version. It runs a command of your project in a container, on one of your machines.
+
+- `tugg <command>` sends the project's files as they are on disk, runs the command in the environment that `tugg.toml` describes, shows its log and brings its outputs back. It ends with the command's exit code.
+- The environment is a base image and the commands that install the rest. It is made once on each machine, and again when one of the files it is made from changes.
+- `tugg worker add` takes this computer or any machine that `ssh` reaches, by name or IP address, with a Docker that your account may use, also through `sudo`. Nothing is installed there.
+- A task goes to the machine on which it is done first, as far as earlier runs tell. Machines have labels, and `--on` or `on` in `tugg.toml` asks for them. Without room anywhere, a task waits and says for what.
+- `caches` keep what tools remember, such as `.mypy_cache`, for the next run of the project, and `shared-caches` keep downloads for all projects.
+- `tugg status` shows the machines, what runs on them, what it uses and what waits, once, continuously or as JSON.
+- A task goes on when the connection breaks, when the coordinator stops and while this computer is closed, and its result is fetched afterwards. What may have ended either way is reported as interrupted, never as a success.
+- `tugg uninstall` removes everything of tugg from all machines.

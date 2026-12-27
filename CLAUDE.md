@@ -44,9 +44,10 @@ Understand a problem before changing anything: whether it is one, why it happens
 make check        # format, vet, staticcheck and all tests, with the Docker of this machine
 make random       # five minutes of harm at random moments; make check has some seconds of it
 make inside       # all tests of an engine, a shutdown and a power cut, with a Docker in a container that has all rights
+make release VERSION=0.1.0 BASE=https://tugg.example.com   # the archives and the install script, in dist/
 ```
 
-Where Docker Hub cannot be reached, `TUGG_TEST_IMAGE` and `TUGG_TEST_DOCKER_IMAGE` name the images elsewhere. A test that was skipped says so; a check with skipped tests is reported as such.
+Where Docker Hub cannot be reached, `TUGG_TEST_IMAGE` and `TUGG_TEST_DOCKER_IMAGE` name the images elsewhere. `TUGG_TEST_THROUGH` lets the tests of the Docker engine use the Docker of another machine: `"ssh nas.example.com sudo -n docker system dial-stdio"`. A test that was skipped says so; a check with skipped tests is reported as such.
 
 ## Working with the owner
 
