@@ -128,6 +128,12 @@ func (e *Engine) Resolve(ctx context.Context, name string) (engine.Image, error)
 		}
 	}
 	have, err := e.api.ImageInspect(ctx, pinned.String())
+	if err == nil && len(have.RepoTags) > 0 {
+		// Somebody else has named it, perhaps another tugg, and may remove it before this one is
+		// done. One without any name was fetched by its checksum by the machine's owner. It gets
+		// none, or it would look like one of tugg's when that is removed.
+		err = e.name(ctx, pinned)
+	}
 	if errdefs.IsNotFound(err) {
 		if err := e.fetch(ctx, pinned); err != nil {
 			return engine.Image{}, fmt.Errorf("fetching %s: %w", name, refused(err))
@@ -152,7 +158,7 @@ func refused(err error) error {
 	return err
 }
 
-// fetch gets an image and gives it a name of tugg's, by which List finds it.
+// fetch gets an image.
 func (e *Engine) fetch(ctx context.Context, image reference.Canonical) error {
 	r, err := e.api.ImagePull(ctx, image.String(), client.ImagePullOptions{})
 	if err != nil {
@@ -162,7 +168,13 @@ func (e *Engine) fetch(ctx context.Context, image reference.Canonical) error {
 	if err := r.Wait(ctx); err != nil {
 		return err
 	}
-	_, err = e.api.ImageTag(ctx, client.ImageTagOptions{Source: image.String(), Target: e.image(engine.KindImage, image.Digest().Encoded())})
+	return e.name(ctx, image)
+}
+
+// name gives an image a name of tugg's, by which List finds it, and with which it stays when
+// others remove theirs.
+func (e *Engine) name(ctx context.Context, image reference.Canonical) error {
+	_, err := e.api.ImageTag(ctx, client.ImageTagOptions{Source: image.String(), Target: e.image(engine.KindImage, image.Digest().Encoded())})
 	return err
 }
 
@@ -268,7 +280,15 @@ func (e *Engine) Begin(ctx context.Context, a engine.Attempt) error {
 		Mounts: mounts, NetworkMode: network, LogConfig: logging,
 		Resources: container.Resources{Memory: a.Memory, CpusetCpus: strings.Join(set, ","), PidsLimit: &a.Processes},
 	}
-	_, err = e.create(ctx, engine.KindAttempt, a.ID, image, &container.Config{Entrypoint: a.Command[:1], Cmd: a.Command[1:]}, host)
+	begin := func(image string) error {
+		_, err := e.create(ctx, engine.KindAttempt, a.ID, image, &container.Config{Entrypoint: a.Command[:1], Cmd: a.Command[1:]}, host)
+		return err
+	}
+	err = begin(image)
+	if _, checksum, ok := strings.Cut(a.From.Image, "@sha256:"); ok && errdefs.IsNotFound(err) {
+		// Whoever removes an image of the same origin can take away the name by which it was fetched.
+		err = begin(e.image(engine.KindImage, checksum))
+	}
 	switch {
 	case errdefs.IsNotFound(err):
 		return fmt.Errorf("starting the attempt %s from %s: %w", a.ID, image, engine.ErrUnknown)

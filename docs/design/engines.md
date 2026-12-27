@@ -45,7 +45,7 @@ Names of containers and images, the engine's own codes and its error texts stay 
 ## Docker
 
 - The engine's socket is forwarded over SSH, which needs nothing but the socket. Where only root may use it and the account may run `docker` with `sudo` without a password, as is usual on a NAS, each connection is a `docker system dial-stdio` through the SSH connection that is there. Docker's own command uses this for `ssh://` addresses. It works where the SSH server does not forward anything.
-- An image is fetched by its checksum, so the tags the machine's owner uses stay as they are. tugg gives it a name of its own, and removes the image with it if the owner has not named it too.
+- An image is fetched by its checksum, so the tags the machine's owner uses stay as they are. tugg gives it a name of its own, also when somebody else has named it already, and removes the image with that name if nobody has another for it. So two installations of tugg can use one machine, and one that leaves takes nothing from the other.
 - After a broken connection, the log is read again from a minute before its newest entry, and the entries seen are counted off (rule 4). The two outputs of a command are written down side by side, so the times in a log are not quite in order.
 - `Keep` is a commit. It does not contain directories that the base image declares as volumes, such as the data directory of a database image.
 - cgroup version 1, which older systems have, works too. Kernels before 4.13 do not count what the memory limit ended. There the runner says that it is not sure when a command seems to have succeeded, and Docker is asked, which notices it. If the container is gone by then, the step counts as interrupted. Docker supports version 1 until May 2029.

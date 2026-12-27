@@ -124,6 +124,60 @@ func TestAnImageThatOthersUse(t *testing.T) {
 	}
 }
 
+// Two installations of tugg can use one machine. What one removes, the other still has.
+func TestTwoInstallations(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	var both []*Engine
+	for range 2 {
+		e, err := New("test-"+strings.ToLower(rand.Text()[:8]), Socket(socket(t)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer e.Close()
+		both = append(both, e)
+	}
+	leave := func(e *Engine) {
+		t.Helper()
+		all, err := e.List(ctx)
+		for _, item := range all {
+			err = errors.Join(err, e.Remove(ctx, item))
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	name := os.Getenv("TUGG_TEST_IMAGE")
+	if name == "" {
+		name = "alpine:3.22"
+	}
+	name = name[:strings.LastIndex(name, ":")] + ":3.21.3" // which no other test uses
+	image, err := both[0].Resolve(ctx, name)
+	if err != nil {
+		t.Skipf("no image from a registry: %v", err)
+	}
+	if again, err := both[1].Resolve(ctx, name); err != nil || again != image {
+		t.Fatalf("the other gets %+v, %v; want %+v", again, err, image)
+	}
+	leave(both[0])
+	attempt := engine.Attempt{ID: "a1", From: engine.Source{Image: image.Name}, Command: []string{"true"}, Memory: 64 << 20, Processes: 16, Processors: []int{0}}
+	if err := both[1].Begin(ctx, attempt); err != nil {
+		t.Errorf("after the first one left: %v", err)
+	}
+	// Its name can be taken away while the image stays, by somebody who removes another one.
+	if _, err := both[1].api.ImageRemove(ctx, image.Name, client.ImageRemoveOptions{}); err != nil && !errdefs.IsNotFound(err) {
+		t.Fatal(err)
+	}
+	attempt.ID = "a2"
+	if err := both[1].Begin(ctx, attempt); err != nil {
+		t.Errorf("without the name it was fetched by: %v", err)
+	}
+	leave(both[1])
+	if _, err := both[1].api.ImageInspect(ctx, image.Name); !errdefs.IsNotFound(err) {
+		t.Errorf("after both left, the image is still there: %v", err)
+	}
+}
+
 // Docker keeps an image without a name while a container runs from it, and lists it for good.
 func TestAnEnvironmentThatLostItsName(t *testing.T) {
 	e, err := New("test-"+strings.ToLower(rand.Text()[:8]), Socket(socket(t)))
