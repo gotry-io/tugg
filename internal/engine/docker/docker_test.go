@@ -202,13 +202,12 @@ func TestAnEnvironmentThatLostItsName(t *testing.T) {
 	made := engine.Item{Kind: engine.KindEnvironment, ID: "made"}
 	attempt := engine.Item{Kind: engine.KindAttempt, ID: "a1"}
 	defer func() {
-		for _, one := range []engine.Item{attempt, made} {
-			if err := e.Remove(context.Background(), one); err != nil {
-				t.Error(err)
-			}
+		all, err := e.List(context.Background())
+		for _, one := range all {
+			err = errors.Join(err, e.Remove(context.Background(), one))
 		}
-		if left, err := e.List(context.Background()); err != nil || slices.ContainsFunc(left, func(i engine.Item) bool { return i.Kind != engine.KindImage }) {
-			t.Errorf("still there: %+v, %v", left, err)
+		if left, again := e.List(context.Background()); err != nil || again != nil || len(left) > 0 {
+			t.Errorf("still there: %+v, %v, %v", left, err, again)
 		}
 	}()
 	run := func(image string) {
