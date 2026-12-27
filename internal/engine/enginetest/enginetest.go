@@ -305,36 +305,40 @@ func (b *bench) longLog(t *testing.T) {
 	}
 }
 
+// memory has a child run out of memory while its parent carries on. The kernel ends as many
+// processes as it needs to make room: mostly the child alone, at times the parent too, and on
+// some kernels the runner. Then there is no record, and the engine is the one that knows.
 func (b *bench) memory(t *testing.T) {
-	c := b.try(t, "eat")
-	c.memory = 96 << 20
-	end, log := c.run()
-	if end.Exit != 0 || end.Memory != 1 || end.Succeeded() {
-		t.Errorf("a child ran out of memory and its parent ended well; the record is %+v\n%s", end, log)
-	}
-	if end.Usage.Peak < 80<<20 || end.Usage.Peak > c.memory+1<<20 { // old kernels count a little more
-		t.Errorf("the highest use was %d bytes", end.Usage.Peak)
-	}
-	// Some kernels end the runner too. Then there is no record, and the engine is the one that knows.
+	parents := 0 // that ended well
 	for range 10 {
-		again := b.try(t, "eat")
-		again.memory = 96 << 20
-		again.begin()
-		log := again.log()
-		end, _, _ := again.ending()
+		c := b.try(t, "eat")
+		c.memory = 96 << 20
+		c.begin()
+		log := c.log()
+		end, _, _ := c.ending()
 		if end == nil {
-			ctx, cancel := again.context()
+			ctx, cancel := c.context()
 			defer cancel()
-			out, err := b.engine.OutOfMemory(ctx, again.id)
+			out, err := b.engine.OutOfMemory(ctx, c.id)
 			if err != nil {
 				t.Fatal(err)
 			}
 			end = &runner.Ending{}
 			end.Settle(out)
+		} else {
+			if end.Usage.Peak < 80<<20 || end.Usage.Peak > c.memory+1<<20 { // old kernels count a little more
+				t.Errorf("the highest use was %d bytes", end.Usage.Peak)
+			}
+			if end.Exit == 0 {
+				parents++
+			}
 		}
-		if end.Memory != 1 {
-			t.Errorf("another time, nobody knows that a child ran out of memory: %+v\n%s", end, log)
+		if end.Memory == 0 || end.Succeeded() {
+			t.Errorf("nobody knows that a child ran out of memory: %+v\n%s", end, log)
 		}
+	}
+	if parents == 0 {
+		t.Error("the parent never ended well, so nothing shows that its good end does not hide the child's")
 	}
 }
 
