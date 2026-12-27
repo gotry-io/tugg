@@ -28,6 +28,7 @@ const usage = `tugg runs a command of your project on a machine that has room fo
   tugg run -- <command>       the same, for a command with the name of one below
   tugg status                 what runs and what has ended
   tugg log <task>             what a task has written, followed while it runs
+  tugg fetch <task> <dir>     bring its outputs into a new directory
   tugg cancel <task>          end a task
   tugg worker add <machine>   use a machine that ssh knows, or "local" for this one
   tugg worker list
@@ -119,6 +120,8 @@ func run(ctx context.Context, args []string, out, errOut io.Writer) error {
 		return c.status(ctx)
 	case "log":
 		return c.log(ctx, rest)
+	case "fetch":
+		return c.fetch(ctx, rest)
 	case "cancel":
 		return c.cancel(ctx, rest)
 	case "worker":

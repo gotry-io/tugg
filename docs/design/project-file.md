@@ -50,6 +50,8 @@ Most projects need none of the limits: [every step has them anyway](assignment.m
 
 A command runs in the directory in which you typed it. An unknown key is an error. So is a pattern in `inputs` that matches nothing.
 
+**Outputs** come back into a project in which you may have gone on working. A file that was changed since you gave the command stays as it is, unless it is the same. tugg names it and ends with 125, because whoever goes on with these files would not have the ones of the task; `tugg fetch` has them. Files that are brought back get the time at which their command was given. So of two commands with the same outputs, the one given last counts, whichever ends last, and make sees that a source was changed meanwhile. A file that a tool has written with an old time, as `cp -p` does, is not noticed.
+
 **The network.** Nothing has to be set. A step that did not use the network can be skipped the next time and is repeated after an interruption. One that did is run every time, and tugg says what it asked for ([why](../adr/0006-the-network-is-watched.md)). `network = false` makes sure that a step does not use it. Installing an environment may use the network, since dependencies come from there.
 
 ## Commands
@@ -61,6 +63,7 @@ A command runs in the directory in which you typed it. An unknown key is an erro
 | `tugg status` | What runs, what waits and why |
 | `tugg why <task>` | Why a step ran, was skipped or waits, and why on that machine |
 | `tugg log <task>` | The log, followed while the task runs |
+| `tugg fetch <task> <directory>` | Brings its outputs into a new directory |
 | `tugg cancel <task>` | Ends a task |
 | `tugg check-steps <command>` | Runs a command whole and as steps, and compares ([why](steps.md#undeclared-files)) |
 | `tugg worker add`, `list`, `remove` | The machines that run tasks |

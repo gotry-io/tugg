@@ -33,6 +33,7 @@ func Test(t *testing.T, e engine.Engine, outside Outside) {
 			"endings":                       (*bench).endings,
 			"no record without an end":      (*bench).stopped,
 			"one attempt":                   (*bench).once,
+			"an attempt that was removed":   (*bench).removed,
 			"the log after a broken line":   (*bench).follow,
 			"a long log":                    (*bench).longLog,
 			"memory":                        (*bench).memory,
@@ -201,6 +202,38 @@ func (b *bench) once(t *testing.T) {
 	}
 	if after, _, _ := c.ending(); after == nil || after.Usage != before.Usage {
 		t.Errorf("the record was %+v and is %+v", before, after)
+	}
+}
+
+// removed starts an attempt again after its container has disappeared. A coordinator does that
+// when it cannot know whether the engine had started it.
+func (b *bench) removed(t *testing.T) {
+	c := b.try(t, "count", "1", "1")
+	before, _ := c.run()
+	ctx, cancel := c.context()
+	defer cancel()
+	remove := func(kind engine.Kind) {
+		t.Helper()
+		if err := b.engine.Remove(ctx, engine.Item{Kind: kind, ID: c.id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	remove(engine.KindAttempt)
+	c.start(c.path)
+	if log := c.log(); strings.Contains(log, "line 0") {
+		t.Errorf("the command ran again:\n%s", log)
+	}
+	if after, _, _ := c.ending(); after == nil || after.Usage != before.Usage {
+		t.Errorf("the record was %+v and is %+v", before, after)
+	}
+
+	// With its volume, everything is gone that was known of it.
+	remove(engine.KindAttempt)
+	remove(engine.KindVolume)
+	c.start(c.path)
+	c.log()
+	if report, _ := c.report(); report.Delivered || report.Ending != nil || report.Network != nil {
+		t.Errorf("without its volume, there is a report: %+v", report)
 	}
 }
 

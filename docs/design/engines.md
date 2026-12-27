@@ -27,14 +27,14 @@ These are tests in `internal/engine/enginetest`. An engine that does not pass th
 
 1. An attempt that did not run to its end leaves no record of an ending, whether tugg ended it, the engine was shut down or the power failed.
 2. A record that exists survives all of these.
-3. `Begin` twice for one attempt gives one attempt.
+3. `Begin` twice for one attempt gives one attempt. If somebody removed its container or its volume, beginning it once more does not run the command again: with the volume the runner sees that it has started, and in an empty volume it finds no step and records nothing.
 4. An attempt goes on without a connection. Afterwards its log is complete, without gaps or repeats.
 5. The runner starts in every image, also in one without a shell, and can read how often the memory limit ended a process.
 6. Files arrive with their contents and executable bits, and are newer than everything in the environment.
 7. The runner can see every packet that leaves the container, and none that stays inside. With the network turned off, none leaves.
 8. The attempt sees no files of the machine, and not the engine's socket. The project's store is read-only for it.
 9. What `Keep` makes contains all files the attempt left, and starting from it twice gives two separate copies.
-10. `List` finds everything tugg has placed, and after `Remove` it is gone. An environment can be removed before those that were made from it, and they still work.
+10. `List` finds everything tugg has placed, and after `Remove` it is gone. It says so of an environment from which nothing can begin any more, such as an image whose name somebody took away. An environment can be removed before those that were made from it, and they still work.
 
 ## What does not cross the boundary
 

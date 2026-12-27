@@ -37,8 +37,10 @@ CREATE TABLE images (
 ) STRICT;
 CREATE TABLE tasks (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	key TEXT NOT NULL UNIQUE,
 	request TEXT NOT NULL,
 	record TEXT NOT NULL,
+	canceled INTEGER NOT NULL DEFAULT 0,
 	ended INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 CREATE INDEX tasks_open ON tasks (ended) WHERE ended = 0;
@@ -160,7 +162,12 @@ func (l *Ledger) Workers() ([]Worker, error) {
 	})
 }
 
-func query[T any](db *sql.DB, text string, read func(*sql.Rows) (T, error), args ...any) ([]T, error) {
+// A source is a database, or a transaction in it.
+type source interface {
+	QueryContext(ctx context.Context, text string, args ...any) (*sql.Rows, error)
+}
+
+func query[T any](db source, text string, read func(*sql.Rows) (T, error), args ...any) ([]T, error) {
 	rows, err := db.QueryContext(context.Background(), text, args...)
 	if err != nil {
 		return nil, err
@@ -196,25 +203,67 @@ func (l *Ledger) SetImage(name, architecture string, i Image) error {
 	return err
 }
 
-// NewTask records a task that waits.
-func (l *Ledger) NewTask(r api.Request) (api.Task, error) {
-	t := api.Task{Project: r.Name, Command: r.Command, State: api.Waiting, Created: time.Now().UTC()}
-	result, err := l.db.Exec("INSERT INTO tasks (request, record) VALUES (?, ?)", encode(r), encode(t))
-	if err != nil {
-		return t, err
-	}
-	t.ID, err = result.LastInsertId()
-	return t, err
+// NewTask records a task that waits. If the request has come before, it returns the task that
+// was made then, and false.
+func (l *Ledger) NewTask(r api.Request) (t api.Task, first bool, err error) {
+	t = api.Task{Project: r.Name, Command: r.Command, State: api.Waiting, Created: time.Now().UTC()}
+	err = l.transaction(func(tx *sql.Tx) error {
+		result, err := tx.Exec("INSERT INTO tasks (key, request, record) VALUES (?, ?, ?) ON CONFLICT (key) DO NOTHING", r.Key, encode(r), encode(t))
+		if err != nil {
+			return err
+		}
+		if n, err := result.RowsAffected(); err != nil || n == 1 {
+			first = n == 1
+			t.ID, _ = result.LastInsertId()
+			return err
+		}
+		all, err := query(tx, "SELECT id, record FROM tasks WHERE key = ?", readTask, r.Key)
+		if err == nil {
+			t = all[0]
+		}
+		return err
+	})
+	return t, first, err
 }
 
-// SetTask records where a task is. One that has ended stays as it is.
+// SetTask records where a task is that has not ended.
 func (l *Ledger) SetTask(t api.Task) error {
-	ended := 0
-	if t.State.Ended() {
-		ended = 1
-	}
-	_, err := l.db.Exec("UPDATE tasks SET record = ?, ended = ? WHERE id = ? AND ended = 0", encode(t), ended, t.ID)
+	_, err := l.db.Exec("UPDATE tasks SET record = ? WHERE id = ? AND ended = 0", encode(t), t.ID)
 	return err
+}
+
+// EndTask records how a task has ended. In the same moment, its attempts without a result
+// become lost, so nothing goes on for a task that is over. It returns those.
+func (l *Ledger) EndTask(t api.Task) (open []Attempt, err error) {
+	err = l.transaction(func(tx *sql.Tx) error {
+		if open, err = query(tx, attemptColumns+"WHERE task = ? AND state IN ('prepared', 'begun') ORDER BY id", readAttempt, t.ID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("UPDATE attempts SET state = 'lost' WHERE task = ? AND state IN ('prepared', 'begun')", t.ID); err != nil {
+			return err
+		}
+		_, err := tx.Exec("UPDATE tasks SET record = ?, ended = 1 WHERE id = ? AND ended = 0", encode(t), t.ID)
+		return err
+	})
+	return open, err
+}
+
+// CancelTask records that a task is to be ended.
+func (l *Ledger) CancelTask(id int64) error {
+	result, err := l.db.Exec("UPDATE tasks SET canceled = 1 WHERE id = ?", id)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil || n == 0 {
+		return errors.Join(err, ErrUnknown)
+	}
+	return nil
+}
+
+// Canceled says whether a task is to be ended.
+func (l *Ledger) Canceled(id int64) (canceled bool, err error) {
+	err = l.db.QueryRow("SELECT canceled FROM tasks WHERE id = ?", id).Scan(&canceled)
+	return canceled, err
 }
 
 func readTask(rows *sql.Rows) (api.Task, error) {

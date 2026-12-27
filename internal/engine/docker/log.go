@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/containerd/errdefs"
+	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 
 	"github.com/gotry-io/tugg/internal/engine"
@@ -80,6 +81,9 @@ func (e *Engine) Follow(ctx context.Context, attempt string, from engine.Positio
 		state, err := e.state(ctx, attempt)
 		if err != nil {
 			return err
+		}
+		if state.Status == container.StateCreated {
+			return fmt.Errorf("the attempt %s was not started: %w", attempt, engine.ErrUnknown)
 		}
 		done := ended(state)
 		from, err = e.read(ctx, attempt, from, !done, each)

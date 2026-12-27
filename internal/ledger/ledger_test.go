@@ -25,8 +25,12 @@ func TestRecordsOutliveTheProgram(t *testing.T) {
 	must(t, l.SetWorker(Worker{Name: "a.example.com", Memory: 5, Processors: 2}))
 	must(t, l.SetWorker(Worker{Name: "a.example.com", Memory: 6, Processors: 2}))
 	must(t, l.SetImage("x:1", "arm64", Image{"x@1", "app"}))
-	task, err := l.NewTask(api.Request{Command: "make check", Name: "project"})
+	request := api.Request{Key: "one", Command: "make check", Name: "project"}
+	task, first, err := l.NewTask(request)
 	must(t, err)
+	if again, second, err := l.NewTask(request); err != nil || !first || second || again.ID != task.ID || again.Command != "make check" {
+		t.Errorf("a request that came twice: %v, %v, %+v, %v", first, second, again, err)
+	}
 	must(t, l.Close())
 
 	l, err = Open(path)
@@ -49,9 +53,13 @@ func TestRecordsOutliveTheProgram(t *testing.T) {
 		t.Errorf("request: %+v, %v", r, err)
 	}
 	task.State = api.Succeeded
+	_, err = l.EndTask(task)
+	must(t, err)
+	task.State = api.Running
 	must(t, l.SetTask(task))
 	task.State = api.Failed
-	must(t, l.SetTask(task))
+	_, err = l.EndTask(task)
+	must(t, err)
 	if got, err := l.Task(task.ID); err != nil || got.State != api.Succeeded {
 		t.Errorf("a task that had ended is now %+v, %v", got, err)
 	}
@@ -61,13 +69,16 @@ func TestRecordsOutliveTheProgram(t *testing.T) {
 	if _, err := l.Task(99); !errors.Is(err, ErrUnknown) {
 		t.Errorf("a task that does not exist: %v", err)
 	}
+	if err := l.CancelTask(99); !errors.Is(err, ErrUnknown) {
+		t.Errorf("canceling a task that does not exist: %v", err)
+	}
 }
 
 func TestAnAttemptHasOneResult(t *testing.T) {
 	l, err := Open(filepath.Join(t.TempDir(), "db"))
 	must(t, err)
 	defer l.Close()
-	task, err := l.NewTask(api.Request{})
+	task, _, err := l.NewTask(api.Request{})
 	must(t, err)
 	next := func() Attempt {
 		a, err := l.NewAttempt(Attempt{Task: task.ID, Project: "p", Name: "n", Step: "s", Worker: "w", Memory: 7})
@@ -118,5 +129,36 @@ func TestUnusedEnvironments(t *testing.T) {
 		if err != nil || !slices.Equal(got, c.want) {
 			t.Errorf("not used since %d or beyond %d: %v, %v; want %v", c.since, c.keep, got, err, c.want)
 		}
+	}
+}
+
+func TestNothingGoesOnForATaskThatIsOver(t *testing.T) {
+	l, err := Open(filepath.Join(t.TempDir(), "db"))
+	must(t, err)
+	defer l.Close()
+	over, _, err := l.NewTask(api.Request{Key: "a"})
+	must(t, err)
+	other, _, err := l.NewTask(api.Request{Key: "b"})
+	must(t, err)
+	next := func(task int64) Attempt {
+		a, err := l.NewAttempt(Attempt{Task: task, Step: "s", Worker: "w"})
+		must(t, err)
+		return a
+	}
+	done, begun, prepared, still := next(over.ID), next(over.ID), next(over.ID), next(other.ID)
+	must(t, l.BeginAttempt(begun.ID))
+	_, err = l.EndAttempt(done.ID, Done, &runner.Ending{})
+	must(t, err)
+	over.State = api.Canceled
+	open, err := l.EndTask(over)
+	if err != nil || len(open) != 2 || open[0].ID != begun.ID || open[1].ID != prepared.ID {
+		t.Errorf("attempts that had no result: %+v, %v", open, err)
+	}
+	if active, err := l.Active("w"); err != nil || len(active) != 1 || active[0].ID != still.ID {
+		t.Errorf("active: %+v, %v", active, err)
+	}
+	all, err := l.Attempts(over.ID, "s")
+	if err != nil || len(all) != 3 || all[0].State != Done || all[1].State != Lost || all[2].State != Lost {
+		t.Errorf("attempts: %+v, %v", all, err)
 	}
 }

@@ -2,7 +2,7 @@ STATICCHECK := honnef.co/go/tools/cmd/staticcheck
 
 RUNNERS := internal/payload/runners
 
-.PHONY: build runners check fmt vet lint test inside
+.PHONY: build runners check fmt vet lint test inside random
 
 # A release sets VERSION. Without it, tugg names the commit it was built from.
 build: runners
@@ -36,3 +36,7 @@ test:
 # and a power cut. Needs a container with all rights.
 inside:
 	TUGG_TEST_DOCKER_IMAGE=$${TUGG_TEST_DOCKER_IMAGE:-docker:29-dind} go test -count=1 -run "TestInside|TestInterrupted" -v ./internal/engine/docker
+
+# Does harm to tugg at random moments for five minutes, where make check does it for seconds.
+random:
+	TUGG_TEST_RANDOM=$${TUGG_TEST_RANDOM:-5m} go test -count=1 -timeout 30m -run TestAtRandom -v ./cmd/tugg

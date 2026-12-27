@@ -3,12 +3,18 @@ package docker
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"os"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/containerd/errdefs"
+	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 
+	"github.com/gotry-io/tugg/internal/engine"
 	"github.com/gotry-io/tugg/internal/engine/enginetest"
 )
 
@@ -32,6 +38,155 @@ func TestEngine(t *testing.T) {
 	}
 	defer e.Close()
 	follows(t, e)
+}
+
+// A coordinator can be killed after Docker has made a container and before it is started.
+// Following such an attempt must not wait for an end that never comes.
+func TestAnAttemptThatWasNotStarted(t *testing.T) {
+	e, err := New("test-"+strings.ToLower(rand.Text()[:8]), socket(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	empty := engine.Item{Kind: engine.KindEnvironment, ID: "empty"}
+	item := engine.Item{Kind: engine.KindAttempt, ID: "a1"}
+	defer func() {
+		for _, one := range []engine.Item{item, empty} {
+			if err := e.Remove(context.Background(), one); err != nil {
+				t.Error(err)
+			}
+		}
+	}()
+	if err := e.Import(ctx, empty.ID, "/program", []byte("nothing")); err != nil {
+		t.Fatal(err)
+	}
+	config := &container.Config{Entrypoint: []string{"/program"}}
+	if _, err := e.create(ctx, engine.KindAttempt, item.ID, e.image(engine.KindEnvironment, empty.ID), config, &container.HostConfig{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Follow(ctx, item.ID, "", func(engine.Entry) error { return nil }); !errors.Is(err, engine.ErrUnknown) {
+		t.Errorf("following it: %v", err)
+	}
+}
+
+// Images that are not tugg's can be made from one that was fetched for it.
+func TestAnImageThatOthersUse(t *testing.T) {
+	e, err := New("test-"+strings.ToLower(rand.Text()[:8]), socket(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	check := func(what string, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	fetched := engine.Item{Kind: engine.KindImage, ID: strings.Repeat("0", 64)}
+	made := engine.Item{Kind: engine.KindEnvironment, ID: "made"}
+	check("making an image", e.Import(ctx, made.ID, "/program", []byte(rand.Text())))
+	_, err = e.api.ImageTag(ctx, client.ImageTagOptions{Source: e.image(made.Kind, made.ID), Target: e.image(fetched.Kind, fetched.ID)})
+	check("naming it like one that was fetched", err)
+	image, err := e.api.ImageInspect(ctx, e.image(fetched.Kind, fetched.ID))
+	check("looking at it", err)
+	_, err = e.api.ImageRemove(ctx, e.image(made.Kind, made.ID), client.ImageRemoveOptions{})
+	check("taking the other name away", err)
+
+	other := "other-" + e.owner
+	_, err = e.create(ctx, engine.KindAttempt, "a1", e.image(fetched.Kind, fetched.ID), &container.Config{Entrypoint: []string{"/program"}}, &container.HostConfig{})
+	check("making a container", err)
+	_, err = e.api.ContainerCommit(ctx, e.container("a1"), client.ContainerCommitOptions{Reference: other, Changes: []string{"LABEL tugg="}})
+	check("making another image from it", err)
+	defer func() {
+		if _, err := e.api.ImageRemove(context.Background(), other, client.ImageRemoveOptions{PruneChildren: true}); err != nil {
+			t.Error(err)
+		}
+		if _, err := e.api.ImageInspect(context.Background(), image.ID); !errdefs.IsNotFound(err) {
+			t.Errorf("the image is still there when nobody uses it: %v", err)
+		}
+	}()
+	check("removing the container", e.Remove(ctx, engine.Item{Kind: engine.KindAttempt, ID: "a1"}))
+	check("removing the image", e.Remove(ctx, fetched))
+	if left, err := e.List(ctx); err != nil || len(left) > 0 {
+		t.Errorf("still there: %+v, %v", left, err)
+	}
+}
+
+// Docker keeps an image without a name while a container runs from it, and lists it for good.
+func TestAnEnvironmentThatLostItsName(t *testing.T) {
+	e, err := New("test-"+strings.ToLower(rand.Text()[:8]), socket(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	check := func(what string, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	name := os.Getenv("TUGG_TEST_IMAGE")
+	if name == "" {
+		name = "alpine:3.22"
+	}
+	image, err := e.Resolve(ctx, name)
+	check("fetching an image", err)
+	made := engine.Item{Kind: engine.KindEnvironment, ID: "made"}
+	attempt := engine.Item{Kind: engine.KindAttempt, ID: "a1"}
+	defer func() {
+		for _, one := range []engine.Item{attempt, made} {
+			if err := e.Remove(context.Background(), one); err != nil {
+				t.Error(err)
+			}
+		}
+		if left, err := e.List(context.Background()); err != nil || slices.ContainsFunc(left, func(i engine.Item) bool { return i.Kind != engine.KindImage }) {
+			t.Errorf("still there: %+v, %v", left, err)
+		}
+	}()
+	run := func(image string) {
+		t.Helper()
+		_, err := e.create(ctx, engine.KindAttempt, attempt.ID, image, &container.Config{Entrypoint: []string{"sleep", "60"}}, &container.HostConfig{NetworkMode: "none"})
+		check("creating a container", err)
+		_, err = e.api.ContainerStart(ctx, e.container(attempt.ID), client.ContainerStartOptions{})
+		check("starting it", err)
+	}
+	keep := func() {
+		t.Helper()
+		run(image.Name)
+		check("ending it", e.End(ctx, attempt.ID))
+		check("keeping it", e.Keep(ctx, attempt.ID, made.ID))
+		check("removing it", e.Remove(ctx, attempt))
+	}
+	usable := func() bool {
+		t.Helper()
+		all, err := e.List(ctx)
+		check("listing", err)
+		return slices.Contains(all, made)
+	}
+	keep()
+	if !usable() {
+		t.Error("it is not there after it was made")
+	}
+	run(e.image(made.Kind, made.ID))
+	_, err = e.api.ImageRemove(ctx, e.image(made.Kind, made.ID), client.ImageRemoveOptions{Force: true})
+	check("taking its name away", err)
+	check("removing the container", e.Remove(ctx, attempt))
+	if usable() {
+		t.Error("it is listed as if something could begin from it")
+	}
+	if left, err := e.List(ctx); err != nil || !slices.ContainsFunc(left, func(i engine.Item) bool { return i.Kind == made.Kind && i.ID == made.ID }) {
+		t.Errorf("it takes up space, and is not listed at all: %+v, %v", left, err)
+	}
+	keep()
+	if !usable() {
+		t.Error("it is not there after it was made again")
+	}
 }
 
 // follows runs the tests that every engine has to pass.

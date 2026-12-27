@@ -369,7 +369,10 @@ func (e *Engine) List(ctx context.Context) ([]engine.Item, error) {
 	}
 	for _, i := range images.Items {
 		if i.Labels[labelOwner] == e.owner {
-			all = append(all, engine.Item{Kind: engine.KindEnvironment, ID: i.Labels[labelID]})
+			// An image whose name was taken away while it was in use stays without one.
+			id := i.Labels[labelID]
+			named := slices.Contains(i.RepoTags, e.image(engine.KindEnvironment, id))
+			all = append(all, engine.Item{Kind: engine.KindEnvironment, ID: id, Useless: !named})
 		}
 		for _, tag := range i.RepoTags {
 			if id, ok := strings.CutPrefix(tag, e.image(engine.KindImage, "")); ok {
@@ -412,13 +415,10 @@ func (e *Engine) Remove(ctx context.Context, item engine.Item) error {
 	return nil
 }
 
-// removeEnvironment asks for the image by its name. Docker refuses to delete an image by its ID
-// while others were made from it. By its name, it takes the name away, does not list the image
-// any more, and deletes it together with the last of the others. What then still has the label
-// lost its name before, because the environment was made a second time.
+// removeEnvironment also deletes images that lost their name because the environment was made
+// a second time.
 func (e *Engine) removeEnvironment(ctx context.Context, id string) error {
-	_, err := e.api.ImageRemove(ctx, e.image(engine.KindEnvironment, id), client.ImageRemoveOptions{Force: true, PruneChildren: true})
-	if err != nil && !errdefs.IsNotFound(err) {
+	if err := e.removeName(ctx, e.image(engine.KindEnvironment, id)); err != nil {
 		return err
 	}
 	images, err := e.api.ImageList(ctx, client.ImageListOptions{Filters: e.mine().Add("label", labelID+"="+id)})
@@ -441,12 +441,28 @@ func (e *Engine) removeImage(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
+	names := []string{name}
 	if !slices.ContainsFunc(have.RepoTags, func(tag string) bool { return tag != name }) {
-		_, err := e.api.ImageRemove(ctx, have.ID, client.ImageRemoveOptions{Force: true, PruneChildren: true})
+		names = append(names, have.RepoDigests...) // by which it was fetched
+	}
+	for _, one := range names {
+		if err := e.removeName(ctx, one); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// removeName takes a name away from an image, and deletes it with its last one. Docker refuses
+// to delete an image by its ID while others were made from it, whoever has made them. By its
+// name, it then keeps the image without listing it, and deletes it together with the last of
+// the others.
+func (e *Engine) removeName(ctx context.Context, name string) error {
+	_, err := e.api.ImageRemove(ctx, name, client.ImageRemoveOptions{Force: true, PruneChildren: true})
+	if err != nil && !errdefs.IsNotFound(err) {
 		return err
 	}
-	_, err = e.api.ImageRemove(ctx, name, client.ImageRemoveOptions{PruneChildren: true})
-	return err
+	return nil
 }
 
 // FindSocket is a shell script that writes where Docker listens on a machine.

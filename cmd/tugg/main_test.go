@@ -44,6 +44,7 @@ type place struct {
 	program     string
 	dir         string // of the coordinator
 	project     string
+	env         []string
 	coordinator *exec.Cmd
 }
 
@@ -52,7 +53,7 @@ func newPlace(t *testing.T, commands string) *place {
 	return newPlaceOn(t, "local", commands)
 }
 
-func newPlaceOn(t *testing.T, worker, commands string) *place {
+func newPlaceOn(t *testing.T, worker, commands string, env ...string) *place {
 	t.Helper()
 	if _, err := os.Stat("/var/run/docker.sock"); err != nil {
 		t.Skipf("Docker does not run here: %v", err)
@@ -65,7 +66,7 @@ func newPlaceOn(t *testing.T, worker, commands string) *place {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := &place{t: t, program: to, dir: dir, project: t.TempDir()}
+	p := &place{t: t, program: to, dir: dir, project: t.TempDir(), env: append(append(os.Environ(), "TUGG_DIR="+dir), env...)}
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	image := os.Getenv("TUGG_TEST_IMAGE")
 	if image == "" {
@@ -92,12 +93,8 @@ files = ["lock"]
 		if out, code := p.tugg("worker", "remove", worker); code != 0 {
 			t.Errorf("removing the worker: %s", out)
 		}
-		installation, err := os.ReadFile(filepath.Join(p.dir, "installation"))
-		if err != nil {
-			t.Error(err)
-		}
+		label := "label=tugg=" + p.installation()
 		p.stop(os.Interrupt)
-		label := "label=tugg=" + strings.TrimSpace(string(installation))
 		for _, list := range [][]string{{"ps", "--all"}, {"volume", "ls"}, {"images", "--all"}} {
 			left, err := exec.Command("docker", append(list, "--quiet", "--filter", label)...).Output()
 			if err != nil || len(left) > 0 {
@@ -111,6 +108,15 @@ files = ["lock"]
 	return p
 }
 
+func (p *place) installation() string {
+	p.t.Helper()
+	b, err := os.ReadFile(filepath.Join(p.dir, "installation"))
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	return strings.TrimSpace(string(b))
+}
+
 func (p *place) write(name, text string) {
 	p.t.Helper()
 	full := filepath.Join(p.project, name)
@@ -121,8 +127,7 @@ func (p *place) write(name, text string) {
 
 func (p *place) command(args ...string) *exec.Cmd {
 	c := exec.CommandContext(p.t.Context(), p.program, args...)
-	c.Dir = p.project
-	c.Env = append(os.Environ(), "TUGG_DIR="+p.dir)
+	c.Dir, c.Env = p.project, p.env
 	return c
 }
 
@@ -130,7 +135,7 @@ func (p *place) start() {
 	p.t.Helper()
 	c := p.command("coordinator")
 	c = exec.Command(c.Path, c.Args[1:]...) // it has to outlive the context, for the cleaning
-	c.Env = append(os.Environ(), "TUGG_DIR="+p.dir)
+	c.Env = p.env
 	c.Stderr = os.Stderr
 	if err := c.Start(); err != nil {
 		p.t.Fatal(err)
@@ -168,7 +173,7 @@ func (p *place) tugg(args ...string) (string, int) {
 	defer cancel()
 	c := p.command(args...)
 	c = exec.CommandContext(ctx, c.Path, c.Args[1:]...)
-	c.Dir, c.Env = p.project, append(os.Environ(), "TUGG_DIR="+p.dir)
+	c.Dir, c.Env = p.project, p.env
 	out, err := c.CombinedOutput()
 	var end *exec.ExitError
 	if err != nil && !errors.As(err, &end) {
@@ -207,7 +212,7 @@ run = "true"
 outputs = ["nowhere/*"]
 `)
 	p.write("build", "mkdir -p dist/x && cat /usr/local/bin/tool > dist/x/tool && ln -s x/tool dist/link && chmod +x dist/x/tool && echo built && git --version 2>&1 | head -1")
-	p.expect(0, []string{"Making the environment, 1 of 1", "built\n", "2 files were brought back", "sh build succeeded on local"}, "sh", "build")
+	p.expect(0, []string{"Making the environment, 1 of 1", "built\n", "Files brought back: 2.", "sh build succeeded on local"}, "sh", "build")
 	if b, err := os.ReadFile(filepath.Join(p.project, "dist", "link")); err != nil || string(b) != "a tool\nversion 1\n" {
 		t.Errorf("the output contains %q, %v", b, err)
 	}
@@ -236,6 +241,74 @@ outputs = ["nowhere/*"]
 	p.expect(unfinished, []string{"no record"}, "log", "99")
 }
 
+// Outputs come back into a project in which people go on working.
+func TestOutputsAndWorkThatGoesOn(t *testing.T) {
+	t.Parallel()
+	p := newPlace(t, `
+[command."sh make 3"]
+outputs = ["out/*"]
+memory = "64MB"
+cpus = 1
+[command."sh make 0"]
+outputs = ["out/*"]
+memory = "64MB"
+cpus = 1
+`)
+	p.write("make", "sleep $1; mkdir out; echo \"made in $1\" | tee out/a > out/b; echo same > out/c")
+	is := func(want map[string]string) {
+		t.Helper()
+		for name, text := range want {
+			if b, err := os.ReadFile(filepath.Join(p.project, name)); err != nil || string(b) != text {
+				t.Errorf("%s is %q, want %q, %v", name, b, text, err)
+			}
+		}
+	}
+	p.write("out/a", "old\n")
+	p.expect(0, []string{"Files brought back: 3."}, "sh", "make", "0")
+	is(map[string]string{"out/a": "made in 0\n", "out/b": "made in 0\n"})
+
+	// A person writes one of them while the command runs, and another happens to be the same.
+	c := p.command("sh", "make", "3")
+	var out bytes.Buffer
+	c.Stdout, c.Stderr = &out, &out
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(time.Second)
+	p.write("out/a", "by hand\n")
+	p.write("out/c", "same\n")
+	_ = c.Wait()
+	is(map[string]string{"out/a": "by hand\n", "out/b": "made in 3\n"})
+	if text := out.String(); c.ProcessState.ExitCode() != unfinished || !strings.Contains(text, "out/a") || strings.Contains(text, "out/c") || !strings.Contains(text, "tugg fetch 2") {
+		t.Errorf("it ended with %d and said:\n%s", c.ProcessState.ExitCode(), text)
+	}
+	p.expect(0, []string{"Files brought back: 3."}, "fetch", "2", "there")
+	is(map[string]string{"there/out/a": "made in 3\n", "there/out/c": "same\n", "out/a": "by hand\n"})
+	p.expect(unfinished, []string{"there"}, "fetch", "2", "there")
+	p.expect(unfinished, []string{"no record"}, "fetch", "99", "elsewhere")
+
+	// The one that was given first ends last. Its outputs are the older ones.
+	first := p.command("sh", "make", "3")
+	if err := first.Start(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(500 * time.Millisecond)
+	p.expect(0, nil, "sh", "make", "0")
+	_ = first.Wait()
+	is(map[string]string{"out/a": "made in 0\n", "out/b": "made in 0\n"})
+
+	// The one that was given last ends last, after another has brought its outputs back meanwhile.
+	first = p.command("sh", "make", "0")
+	last := p.command("sh", "make", "3")
+	if err := errors.Join(first.Start(), last.Start()); err != nil {
+		t.Fatal(err)
+	}
+	_ = first.Wait()
+	if err := last.Wait(); err != nil && !strings.Contains(err.Error(), "125") {
+		t.Error(err)
+	}
+}
+
 func TestWhatCannotRun(t *testing.T) {
 	t.Parallel()
 	p := newPlace(t, "[command.big]\nmemory = \"900GB\"\n")
@@ -262,11 +335,7 @@ func TestWhatCannotRun(t *testing.T) {
 // removes only those. The one that holds the runner is not made for a project.
 func (p *place) kept(want int) {
 	p.t.Helper()
-	installation, err := os.ReadFile(filepath.Join(p.dir, "installation"))
-	if err != nil {
-		p.t.Fatal(err)
-	}
-	out, err := exec.Command("docker", "images", "--filter", "label=tugg="+strings.TrimSpace(string(installation)), "--format", "{{.Tag}}").Output()
+	out, err := exec.Command("docker", "images", "--filter", "label=tugg="+p.installation(), "--format", "{{.Tag}}").Output()
 	if err != nil {
 		p.t.Fatal(err)
 	}

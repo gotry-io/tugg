@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gotry-io/tugg/internal/api"
@@ -31,18 +32,20 @@ func (c *command) coordinator(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	// A socket's path has a limit of about 100 characters, which a temporary directory of its
-	// own keeps to more easily than the user's.
-	links, err := os.MkdirTemp("", "tugg")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(links)
+	// A socket's path has a limit of about 100 characters, which the directory for temporary
+	// files keeps to more easily than the user's.
+	links := filepath.Join(os.TempDir(), "tugg-"+installation)
+	// Connections are made by a coordinator that has the lock. So what is there now was left by
+	// one that was killed.
+	empty := sync.OnceValue(func() error { return errors.Join(os.RemoveAll(links), os.Mkdir(links, 0o700)) })
 	k, err := coordinator.Open(coordinator.Options{
 		Dir:      c.dir,
 		Runner:   payload.Runner,
 		Discover: findEngine,
 		Connect: func(ctx context.Context, w ledger.Worker) (engine.Engine, error) {
+			if err := empty(); err != nil {
+				return nil, err
+			}
 			return connect(ctx, installation, links, w)
 		},
 	})
@@ -71,7 +74,7 @@ func (c *command) coordinator(ctx context.Context) error {
 		err = nil
 	}
 	// Whoever watches a task is told by the end of the connection.
-	return errors.Join(err, server.Close(), k.Close())
+	return errors.Join(err, server.Close(), k.Close(), os.RemoveAll(links))
 }
 
 // installation reads the name by which workers tell this coordinator from others.

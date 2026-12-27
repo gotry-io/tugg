@@ -42,6 +42,7 @@ Understand a problem before changing anything: whether it is one, why it happens
 
 ```bash
 make check        # format, vet, staticcheck and all tests, with the Docker of this machine
+make random       # five minutes of harm at random moments; make check has some seconds of it
 make inside       # all tests of an engine, a shutdown and a power cut, with a Docker in a container that has all rights
 ```
 

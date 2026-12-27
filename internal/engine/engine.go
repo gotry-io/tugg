@@ -27,11 +27,13 @@ type Engine interface {
 	Talk(ctx context.Context, talk Talk) (io.ReadWriteCloser, error)
 
 	// Begin starts an attempt, which goes on without a connection. An attempt that was begun
-	// before is not started again, and that is not an error.
+	// before is not started again, and that is not an error. ErrUnknown says that there is no
+	// such environment, and not whether the attempt was begun before.
 	Begin(ctx context.Context, attempt Attempt) error
 
 	// Follow passes on the log of an attempt from a position, "" for the beginning. It returns
-	// nil when the attempt has ended and all of its log has been passed on.
+	// nil when the attempt has ended and all of its log has been passed on, and ErrUnknown for
+	// one that was never started.
 	Follow(ctx context.Context, attempt string, from Position, each func(Entry) error) error
 
 	// Keep makes an environment of an ended attempt. It does not contain volumes.
@@ -133,6 +135,7 @@ type Item struct {
 	Kind    Kind
 	ID      string
 	Running bool // for an attempt or a talk
+	Useless bool // for an environment: it takes up space, and nothing can begin from it
 }
 
 var identifier = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,98}[a-z0-9])?$`)

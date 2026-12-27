@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -27,15 +28,19 @@ import (
 type Client struct {
 	http   *http.Client
 	socket string
+	away   func()
 }
 
 // ErrAway is returned when no coordinator listens, or when it stops in the middle of an answer.
 var ErrAway = errors.New("the coordinator does not answer")
 
-// New does not connect yet.
-func New(socket string) *Client {
+var errNobody = errors.New("nothing listens")
+
+// New does not connect yet. The function is called when the coordinator stops in the middle of
+// something that goes on when it is back.
+func New(socket string, away func()) *Client {
 	var d net.Dialer
-	return &Client{socket: socket, http: &http.Client{Transport: &http.Transport{
+	return &Client{socket: socket, away: away, http: &http.Client{Transport: &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return d.DialContext(ctx, "unix", socket) },
 	}}}
 }
@@ -49,7 +54,7 @@ func (c *Client) do(ctx context.Context, method, path string, body io.Reader) (*
 	if err != nil {
 		var dial *net.OpError
 		if errors.As(err, &dial) && dial.Op == "dial" {
-			return nil, fmt.Errorf("%w (nothing listens on %s)", ErrAway, c.socket)
+			return nil, fmt.Errorf("%w (%w on %s)", ErrAway, errNobody, c.socket)
 		}
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -84,10 +89,39 @@ func (c *Client) ask(ctx context.Context, method, path string, question, answer 
 	if answer == nil {
 		return nil
 	}
-	return json.NewDecoder(r.Body).Decode(answer)
+	if err := json.NewDecoder(r.Body).Decode(answer); err != nil {
+		return fmt.Errorf("%w: %w", ErrAway, err)
+	}
+	return nil
 }
 
-// Submit sends the files that the coordinator lacks, and then the task. The files are below root.
+// persist repeats something until the coordinator has answered. It has to be something that can
+// be repeated.
+func (c *Client) persist(ctx context.Context, do func(here func()) error) error {
+	told := false
+	for {
+		err := do(func() { told = false })
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if !errors.Is(err, ErrAway) {
+			return err
+		}
+		if !told {
+			told = true
+			c.away()
+		}
+		select {
+		case <-time.After(time.Second):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+// Submit sends the files that the coordinator lacks, and then the task. The files are below
+// root. If the coordinator stops meanwhile, it cannot be known whether it has the task, so the
+// same request is sent again, and its key keeps it from becoming two tasks.
 func (c *Client) Submit(ctx context.Context, root string, r api.Request) (api.Task, error) {
 	paths := map[string]string{}
 	var contents []api.Content
@@ -103,23 +137,52 @@ func (c *Client) Submit(ctx context.Context, root string, r api.Request) (api.Ta
 	for _, in := range r.Environment.Install {
 		add(in.Files)
 	}
+	r.Key = rand.Text()
 	var missing []api.Content
-	if err := c.ask(ctx, http.MethodPost, api.PathMissing, contents, &missing); err != nil {
-		return api.Task{}, err
-	}
-	if len(missing) > 0 {
-		out, in := io.Pipe()
-		go func() { in.CloseWithError(send(in, missing, paths)) }()
-		answer, err := c.do(ctx, http.MethodPost, api.PathFiles, out)
-		out.Close()
-		if err != nil {
-			return api.Task{}, fmt.Errorf("sending files: %w", err)
-		}
-		answer.Body.Close()
+	ask := func() error { return c.ask(ctx, http.MethodPost, api.PathMissing, contents, &missing) }
+	err := ask()
+	if err != nil && (errors.Is(err, errNobody) || !errors.Is(err, ErrAway)) {
+		return api.Task{}, err // if nobody is there from the beginning, waiting may be in vain
 	}
 	var t api.Task
-	err := c.ask(ctx, http.MethodPost, api.PathTasks, r, &t)
+	asked := err == nil
+	err = c.persist(ctx, func(func()) error {
+		if !asked {
+			if err := ask(); err != nil {
+				return err
+			}
+		}
+		asked = false
+		if len(missing) > 0 {
+			if err := c.send(ctx, missing, paths); err != nil {
+				return fmt.Errorf("sending files: %w", err)
+			}
+		}
+		return c.ask(ctx, http.MethodPost, api.PathTasks, r, &t)
+	})
 	return t, err
+}
+
+func (c *Client) send(ctx context.Context, missing []api.Content, paths map[string]string) error {
+	out, in := io.Pipe()
+	unreadable := make(chan error, 1)
+	go func() {
+		err := send(in, missing, paths)
+		if errors.Is(err, io.ErrClosedPipe) {
+			err = nil // nobody reads any more, which is not the fault of a file
+		}
+		in.CloseWithError(err)
+		unreadable <- err
+	}()
+	answer, err := c.do(ctx, http.MethodPost, api.PathFiles, out)
+	out.Close()
+	if file := <-unreadable; file != nil {
+		return file
+	}
+	if err != nil {
+		return err
+	}
+	return answer.Body.Close()
 }
 
 func send(to io.Writer, all []api.Content, paths map[string]string) error {
@@ -132,10 +195,14 @@ func send(to io.Writer, all []api.Content, paths map[string]string) error {
 		if err != nil {
 			return err
 		}
-		_, err = io.CopyN(w, f, one.Size)
+		h := sha256.New()
+		_, err = io.CopyN(io.MultiWriter(w, h), f, one.Size)
 		f.Close()
+		if errors.Is(err, io.EOF) || err == nil && hex.EncodeToString(h.Sum(nil)) != one.Sum {
+			return fmt.Errorf("%s has changed since this command began; give it again", paths[one.Sum])
+		}
 		if err != nil {
-			return fmt.Errorf("%s changed while it was sent: %w", paths[one.Sum], err)
+			return err
 		}
 	}
 	return w.Flush()
@@ -143,78 +210,84 @@ func send(to io.Writer, all []api.Content, paths map[string]string) error {
 
 // Watch passes on the events of a task until it has ended, and returns how. When the
 // coordinator is started again meanwhile, it goes on where it was.
-func (c *Client) Watch(ctx context.Context, task int64, each func(api.Event) error, away func()) (api.Task, error) {
+func (c *Client) Watch(ctx context.Context, task int64, each func(api.Event) error) (end api.Task, err error) {
 	seen := 0
-	told := false
-	for {
-		err := func() error {
-			r, err := c.do(ctx, http.MethodGet, api.PathTasks+"/"+strconv.FormatInt(task, 10)+"/events?skip="+strconv.Itoa(seen), nil)
-			if err != nil {
+	err = c.persist(ctx, func(here func()) error {
+		r, err := c.do(ctx, http.MethodGet, api.PathTasks+"/"+strconv.FormatInt(task, 10)+"/events?skip="+strconv.Itoa(seen), nil)
+		if err != nil {
+			return err
+		}
+		defer r.Body.Close()
+		here()
+		in := json.NewDecoder(r.Body)
+		for {
+			var e api.Event
+			if err := in.Decode(&e); err != nil {
+				return ErrAway
+			}
+			if e.Kind == api.EventEnd && e.Task != nil {
+				end = *e.Task
+				return nil
+			}
+			seen++
+			if err := each(e); err != nil {
 				return err
 			}
-			defer r.Body.Close()
-			told = false
-			in := json.NewDecoder(r.Body)
-			for {
-				var e api.Event
-				if err := in.Decode(&e); err != nil {
-					return ErrAway
-				}
-				if e.Kind == api.EventEnd && e.Task != nil {
-					return ended{*e.Task}
-				}
-				seen++
-				if err := each(e); err != nil {
-					return stopped{err}
-				}
-			}
-		}()
-		var end ended
-		var stop stopped
-		switch {
-		case errors.As(err, &end):
-			return end.Task, nil
-		case errors.As(err, &stop):
-			return api.Task{}, stop.error
-		case ctx.Err() != nil:
-			return api.Task{}, ctx.Err()
-		case !errors.Is(err, ErrAway):
-			return api.Task{}, err
 		}
-		if !told {
-			told = true
-			away()
-		}
-		select {
-		case <-time.After(time.Second):
-		case <-ctx.Done():
-			return api.Task{}, ctx.Err()
-		}
-	}
+	})
+	return end, err
 }
 
-type ended struct{ api.Task }
-
-func (ended) Error() string { return "the task has ended" }
-
-type stopped struct{ error }
-
-// Fetch writes the outputs of a task into the project.
-func (c *Client) Fetch(ctx context.Context, root string, outputs []runner.File) error {
+// Fetch writes the outputs of a task into a directory. What is newer there than the command,
+// which was given at some time, is somebody's work or the output of a later command. It stays,
+// and Fetch returns the names.
+//
+// So that outputs do not count as newer than a command that was given after theirs, they get
+// the time of their command. For make they are then newer than the sources they were made from,
+// and older than what was changed meanwhile.
+func (c *Client) Fetch(ctx context.Context, root string, outputs []runner.File, given time.Time) (kept []string, err error) {
 	r, err := os.OpenRoot(root)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer r.Close()
 	for _, f := range outputs {
-		if err := c.fetch(ctx, r, f); err != nil {
-			return fmt.Errorf("%s: %w", f.Path, err)
+		if newer(r, f, given) {
+			kept = append(kept, f.Path)
+			continue
+		}
+		if err := c.persist(ctx, func(func()) error { return c.fetch(ctx, r, f, given) }); err != nil {
+			return kept, fmt.Errorf("%s: %w", f.Path, err)
 		}
 	}
-	return nil
+	return kept, nil
 }
 
-func (c *Client) fetch(ctx context.Context, root *os.Root, f runner.File) error {
+// newer says whether there is something newer that is not the same.
+func newer(root *os.Root, f runner.File, given time.Time) bool {
+	name := filepath.FromSlash(f.Path)
+	info, err := root.Lstat(name)
+	if err != nil || !info.ModTime().After(given) {
+		return false
+	}
+	if f.Link != "" {
+		to, err := root.Readlink(name)
+		return err != nil || to != f.Link
+	}
+	if !info.Mode().IsRegular() {
+		return true
+	}
+	r, err := root.Open(name)
+	if err != nil {
+		return true
+	}
+	defer r.Close()
+	h := sha256.New()
+	_, err = io.Copy(h, r)
+	return err != nil || hex.EncodeToString(h.Sum(nil)) != f.Sum
+}
+
+func (c *Client) fetch(ctx context.Context, root *os.Root, f runner.File, given time.Time) error {
 	name := filepath.FromSlash(f.Path)
 	if err := root.MkdirAll(filepath.Dir(name), 0o755); err != nil {
 		return err
@@ -240,12 +313,12 @@ func (c *Client) fetch(ctx context.Context, root *os.Root, f runner.File) error 
 		return err
 	}
 	h := sha256.New()
-	_, err = io.Copy(io.MultiWriter(w, h), r.Body)
+	_, err = io.Copy(io.MultiWriter(w, h), body{r.Body})
 	if err == nil && hex.EncodeToString(h.Sum(nil)) != f.Sum {
 		err = errors.New("it did not arrive complete")
 	}
 	if err = errors.Join(err, w.Close()); err == nil {
-		err = root.Rename(part, name)
+		err = errors.Join(root.Chtimes(part, given, given), root.Rename(part, name))
 	}
 	if err != nil {
 		return errors.Join(err, root.Remove(part))
@@ -253,10 +326,27 @@ func (c *Client) fetch(ctx context.Context, root *os.Root, f runner.File) error 
 	return nil
 }
 
+// A body tells a coordinator that has stopped from a full disk here.
+type body struct{ io.Reader }
+
+func (b body) Read(p []byte) (int, error) {
+	n, err := b.Reader.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) {
+		err = fmt.Errorf("%w: %w", ErrAway, err)
+	}
+	return n, err
+}
+
 // Tasks returns the latest tasks, the newest first.
 func (c *Client) Tasks(ctx context.Context) (all []api.Task, err error) {
 	err = c.ask(ctx, http.MethodGet, api.PathTasks, nil, &all)
 	return all, err
+}
+
+// Task returns one task.
+func (c *Client) Task(ctx context.Context, task int64) (t api.Task, err error) {
+	err = c.ask(ctx, http.MethodGet, api.PathTasks+"/"+strconv.FormatInt(task, 10), nil, &t)
+	return t, err
 }
 
 // Cancel ends a task.

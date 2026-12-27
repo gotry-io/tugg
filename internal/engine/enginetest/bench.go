@@ -85,7 +85,8 @@ type trial struct {
 	offline  bool
 	writable bool // the store
 	files    map[string][]byte
-	sent     int // how many files the worker lacked
+	sent     int    // how many files the worker lacked
+	path     string // of the runner that was sent
 }
 
 // try prepares an attempt that runs the probe in an image that has nothing else.
@@ -128,7 +129,7 @@ func (c *trial) begin(again ...string) {
 		c.t.Fatal(err)
 	}
 	defer conn.Close()
-	program, sent, _, err := runner.Deliver(conn, c.step, again, func(f runner.File) (io.ReadCloser, error) {
+	path, sent, _, err := runner.Deliver(conn, c.step, again, func(f runner.File) (io.ReadCloser, error) {
 		return io.NopCloser(bytes.NewReader(c.files[f.Sum])), nil
 	})
 	if err != nil {
@@ -138,8 +139,17 @@ func (c *trial) begin(again ...string) {
 		c.t.Fatalf("after receiving, the runner said %q, %v", rest, err)
 	}
 	c.sent = sent
+	c.start(path)
+}
+
+// start starts the attempt without sending anything.
+func (c *trial) start(path string) {
+	c.t.Helper()
+	ctx, cancel := c.context()
+	defer cancel()
+	c.path = path
 	attempt := engine.Attempt{
-		ID: c.id, From: c.from, Command: []string{program, "run"}, Mounts: c.mounts(!c.writable),
+		ID: c.id, From: c.from, Command: []string{path, "run"}, Mounts: c.mounts(!c.writable),
 		Memory: c.memory, Processors: []int{0}, Processes: 256, Network: !c.offline,
 	}
 	if c.machine.Processors > 1 {
@@ -185,6 +195,12 @@ func (c *trial) ready() {
 // ending fetches what the runner recorded.
 func (c *trial) ending() (*runner.Ending, *runner.Network, map[string]string) {
 	c.t.Helper()
+	report, outputs := c.report()
+	return report.Ending, report.Network, outputs
+}
+
+func (c *trial) report() (runner.Report, map[string]string) {
+	c.t.Helper()
 	ctx, cancel := c.context()
 	defer cancel()
 	conn, err := c.engine.Talk(ctx, engine.Talk{Environment: runnerEnvironment, Command: []string{runner.InImage, "send"}, Mounts: c.mounts(false)})
@@ -201,7 +217,7 @@ func (c *trial) ending() (*runner.Ending, *runner.Network, map[string]string) {
 	if err != nil {
 		c.t.Fatal(err)
 	}
-	return report.Ending, report.Network, outputs
+	return report, outputs
 }
 
 // run does all of it.

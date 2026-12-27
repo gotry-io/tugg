@@ -17,11 +17,26 @@ If the coordinator stops at any point, it compares its records with what the wor
 | Found | Meaning | Then |
 |---|---|---|
 | An attempt that is prepared | Stopped between 1 and 3; the engine was not asked to start it | Continue at 2, with the same attempt |
-| An attempt that is begun, no container, and its volume without a record | The worker lost it, or stopped in the middle of 3 | Interrupted. The volume says whether the command had started and used the network; if the volume is gone as well, the network counts as used |
+| An attempt that is begun, no container or one that was never started, and nothing in its volume says that the runner has begun | Stopped in the middle of 3 | Continue at 2, with the same attempt. The engine may be starting it at this moment, which does no harm: in one volume, the runner begins once |
+| An attempt that is begun, no container, and its volume without a record | The worker lost it | Interrupted. The volume says whether the command had started and used the network; if the volume is gone as well, the network counts as used |
+| The same, and the volume has a record | Somebody removed the container after its end | Continue at 5, and say that the end of the log is missing |
 | A running container | The coordinator was away | Follow it |
 | An ended container without a result | Stopped between 4 and 6 | Continue at 5 |
 | A container whose result is recorded | Stopped between 6 and 7 | Remove it |
-| A container of an earlier attempt | It woke up late | Remove it, never read its result |
+| A container of an earlier attempt, or of a task that is over | It woke up late, or the coordinator was killed before it had removed it | Remove it, never read its result |
+
+The same is true when only the connection breaks. The engine may have begun the attempt before that, so when it says at the second time that the environment is missing, the attempt is looked at like one that was found. The environment is made and the step run again only when the container is gone and its volume says that the runner has not begun.
+
+When a task ends, its attempts without a result are closed in the same transaction. So a container on a worker belongs to an open attempt of an open task, or it is removed at the next connection.
+
+## Requests that are lost
+
+The command line can ask at the moment in which the coordinator is killed.
+
+- **A task.** Whether it was recorded cannot be known without an answer. The command line gives every request a random key and sends it again when the coordinator is back. The same key makes no second task. If no coordinator answers from the beginning, the command line says so and does not wait.
+- **Canceling** is recorded before it is answered. The next coordinator ends the task, whether or not the worker answers.
+- **Outputs** are asked for again until they have arrived.
+- **The connection to a worker** ends together with the coordinator, however that ends: `ssh` runs `cat` on the worker, whose input the system closes. (With `ssh -N`, it stays for good.)
 
 ## How an attempt ends
 
@@ -58,3 +73,14 @@ A step starts when the memory and processors it needs are free within what the w
 ## What is kept
 
 Records, logs and output files have a common size limit; the ones unused for longest go first, and a result goes together with its files. When the [limit of a log](assignment.md#limits-of-one-step) is reached, the log says what is left out.
+
+## Tested at random
+
+`TestAtRandom` in `cmd/tugg` gives commands as several people would, while harm is done at random moments: connections cut, the coordinator killed or stopped, the worker away or restarted, containers killed, stopped, paused or removed, with their volume or without, environments removed. Then it compares what each person saw with what the commands noted about themselves:
+
+- a success or a failure only for a command that came to its end, with its own exit code, the whole log and the right output;
+- no command run twice that was not harmed, and none that had used the network;
+- interrupted only what was harmed, canceled only what somebody canceled, and nothing else;
+- every task ends, and no container, volume or connection is left behind.
+
+`make check` does this for 15 seconds, `make random` for five minutes. A closed laptop is imitated by pausing a container, which stops the runner as well, but not the clock of the machine.

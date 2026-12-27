@@ -66,10 +66,22 @@ func (t *task) run() {
 		t.judge(&record, ending)
 	}
 	record.Ended = time.Now().UTC()
-	if err := t.journal.sync(); err == nil {
-		t.record = record
-		// If this fails, the task is still open, and the next coordinator comes to the same end.
-		_ = t.c.ledger.SetTask(record)
+	// If one of these fails, the task is still open, and the next coordinator comes to the same end.
+	if t.journal.sync() != nil {
+		return
+	}
+	open, err := t.c.ledger.EndTask(record)
+	if err != nil {
+		return
+	}
+	t.record = record
+	for _, a := range open {
+		t.c.mu.Lock()
+		w := t.c.workers[a.Worker]
+		t.c.mu.Unlock()
+		if w != nil {
+			t.clean(w, a.ID)
+		}
 	}
 }
 
@@ -198,7 +210,7 @@ func (t *task) environment(p plan) (base, string, error) {
 	if err := w.do(t.ctx, t.say, func(ctx context.Context, e engine.Engine) error {
 		items, err := e.List(ctx)
 		for _, i := range items {
-			there[i.ID] = there[i.ID] || i.Kind == engine.KindEnvironment
+			there[i.ID] = there[i.ID] || i.Kind == engine.KindEnvironment && !i.Useless
 		}
 		return err
 	}); err != nil {
@@ -278,7 +290,7 @@ func (t *task) image(w *worker, name string) (ledger.Image, error) {
 type verdict struct {
 	carryOn    *ledger.Attempt // this attempt has not ended
 	ending     *runner.Ending  // this is the result
-	again      []string        // run it, and send these contents again
+	again      []string        // send these contents again
 	everything bool            // run it with all the memory there is
 	why        string          // why it runs again
 }
@@ -299,14 +311,21 @@ func judgeAttempts(all []ledger.Attempt, p plan) (verdict, error) {
 	last := all[len(all)-1]
 	switch last.State {
 	case ledger.Prepared, ledger.Begun:
-		return verdict{carryOn: &last}, nil
+		v := verdict{carryOn: &last}
+		if len(all) > 1 && all[len(all)-2].Ending != nil {
+			v.again = all[len(all)-2].Ending.Damaged
+		}
+		return v, nil
 	case ledger.Lost:
 		if last.Ending != nil && last.Ending.Network.Used() && !p.repeatable {
-			where := last.Ending.Network.First
-			if where == "" {
-				where = "it is not known where to"
+			n, what := last.Ending.Network, "after it had used the network"
+			if n.First != "" {
+				what += " (" + n.First + ")"
 			}
-			return verdict{}, interrupted{fmt.Errorf("it was interrupted after it had used the network (%s), and may have changed something there; run it again if that does no harm", where)}
+			if n.Packets == 0 && n.Unwatched != "" {
+				what = "and it is not known whether it had used the network (" + n.Unwatched + ")"
+			}
+			return verdict{}, interrupted{fmt.Errorf("it was interrupted %s. It may have changed something there; run it again if that does no harm", what)}
 		}
 		if lost > maxInterruptions {
 			return verdict{}, interrupted{fmt.Errorf("it was interrupted %d times", lost)}
@@ -444,89 +463,60 @@ type result struct {
 }
 
 func (t *task) carry(p plan, a ledger.Attempt, s share, again []string) (result, error) {
-	w, id := p.worker, attemptName(a.ID)
-	program, err := t.c.Runner(w.Architecture)
+	program, err := t.c.Runner(p.worker.Architecture)
 	if err != nil {
 		return result{lost: true}, err
 	}
 	sum := sha256.Sum256(program)
-	helper := "runner-" + hex.EncodeToString(sum[:8])
-	files := func(readOnly bool) []engine.Mount {
-		return append([]engine.Mount{{Volume: id, Path: runner.Inside.Attempt}, {Volume: p.mounts[0].Volume, Path: runner.Inside.Store, ReadOnly: readOnly}}, p.mounts[1:]...)
-	}
-
-	if a.State == ledger.Prepared {
-		var path string
-		if err := w.do(t.ctx, t.say, func(ctx context.Context, e engine.Engine) error {
-			if err := e.Import(ctx, helper, runner.InImage, program); err != nil {
-				return err
-			}
-			conn, err := e.Talk(ctx, engine.Talk{Environment: helper, Command: []string{runner.InImage, "receive"}, Mounts: files(false)[:2]})
-			if err != nil {
-				return err
-			}
-			defer conn.Close()
-			if path, _, _, err = runner.Deliver(conn, p.step, again, t.open); err != nil {
-				_, why := io.Copy(io.Discard, conn) // what the runner says is the reason
-				return errors.Join(err, why)
-			}
-			_, err = io.Copy(io.Discard, conn)
-			return err
-		}); err != nil {
-			return result{lost: true}, err
-		}
-		if err := t.c.ledger.BeginAttempt(a.ID); err != nil {
-			return result{lost: true}, err
-		}
-		if err := w.do(t.ctx, t.say, func(ctx context.Context, e engine.Engine) error {
-			return e.Begin(ctx, engine.Attempt{
-				ID: id, From: p.source, Command: []string{path, "run"}, Mounts: files(true),
-				Memory: s.memory, Processors: s.processors, Processes: processes, Network: !p.settings.Offline,
-			})
-		}); err != nil {
-			return result{lost: true}, err
-		}
-	}
-
-	err = w.do(t.ctx, t.say, func(ctx context.Context, e engine.Engine) error {
-		return e.Follow(ctx, id, t.journal.from(a.ID), func(part engine.Entry) error {
-			kind := api.EventOutput
-			if part.Error {
-				kind = api.EventError
-			}
-			if err := t.journal.add(entry{Kind: kind, Attempt: a.ID, Position: part.After}, part.Text); err != nil {
-				return fmt.Errorf("%w: %w", errStop, err)
-			}
-			return nil
-		})
-	})
-	// If the container is gone, its volume may still have the record.
-	if err != nil && !errors.Is(err, engine.ErrUnknown) {
-		return result{lost: true}, err
-	}
+	c := &carrier{task: t, plan: p, attempt: a, share: s, again: again, program: program, helper: "runner-" + hex.EncodeToString(sum[:8])}
+	start := a.State == ledger.Prepared
 	var report runner.Report
-	if err := w.do(t.ctx, t.say, func(ctx context.Context, e engine.Engine) error {
-		conn, err := e.Talk(ctx, engine.Talk{Environment: helper, Command: []string{runner.InImage, "send"}, Mounts: files(true)[:2]})
-		if errors.Is(err, engine.ErrUnknown) {
-			if err := e.Import(ctx, helper, runner.InImage, program); err != nil {
-				return err
+	gone := false
+	for look := 1; ; look++ {
+		var missing error // the environment
+		if start {
+			if missing = c.start(); missing != nil && !errors.Is(missing, engine.ErrUnknown) {
+				return result{lost: true}, missing
 			}
-			return errors.New("the runner was missing on the worker")
 		}
-		if err != nil {
-			return err
+		err := c.follow()
+		if err != nil && !errors.Is(err, engine.ErrUnknown) {
+			return result{lost: true}, err
 		}
-		defer conn.Close()
-		if report, err = runner.Collect(conn, func(f runner.File, r io.Reader) error { return t.c.store.Put(f.Sum, r) }); err != nil {
-			_, why := io.Copy(io.Discard, conn)
-			return errors.Join(err, why)
+		gone = err != nil
+		if report, err = c.collect(); err != nil {
+			return result{lost: true}, err
 		}
-		return nil
-	}); err != nil {
-		return result{lost: true}, err
+		if missing != nil && !begun(report) {
+			// The connection can have broken after the engine was asked for the first time, and it
+			// may be starting the container just now. Without the container, it cannot.
+			if err := c.do(func(ctx context.Context, e engine.Engine) error {
+				return e.Remove(ctx, engine.Item{Kind: engine.KindAttempt, ID: attemptName(a.ID)})
+			}); err != nil {
+				return result{lost: true}, err
+			}
+			if report, err = c.collect(); err != nil {
+				return result{lost: true}, err
+			}
+			if !begun(report) {
+				return result{lost: true}, missing
+			}
+			break
+		}
+		if !gone || look == 2 {
+			break
+		}
+		// There is no container, or it was not started. Somebody can have removed it. But if the
+		// volume says that the runner has not begun, the last coordinator was killed around the
+		// moment at which it asked the engine. The engine may be starting it just now, and it
+		// does no harm to ask again: in one volume, the runner begins once.
+		start = !begun(report)
 	}
 	switch {
 	case report.Ending != nil:
+		if gone {
+			t.say("The end of the log is missing, because somebody removed the container.")
+		}
 	case !report.Delivered:
 		// Somebody has removed the volume too.
 		return result{&runner.Ending{Network: runner.Network{Unwatched: "nothing of the attempt is left on the worker"}}, true}, nil
@@ -536,11 +526,112 @@ func (t *task) carry(p plan, a ledger.Attempt, s share, again []string) (result,
 		return result{&runner.Ending{Network: *report.Network}, true}, nil
 	}
 	if p.keep != "" && report.Ending.Succeeded() {
-		if err := w.do(t.ctx, t.say, func(ctx context.Context, e engine.Engine) error { return e.Keep(ctx, id, p.keep) }); err != nil {
+		if err := c.do(func(ctx context.Context, e engine.Engine) error { return e.Keep(ctx, attemptName(a.ID), p.keep) }); err != nil {
 			return result{lost: true}, err
 		}
 	}
 	return result{Ending: report.Ending}, nil
+}
+
+// begun says whether the runner may have started the command.
+func begun(r runner.Report) bool { return !r.Delivered || r.Ending != nil || r.Network != nil }
+
+// A carrier does the parts of an attempt that need the worker. Each can be repeated.
+type carrier struct {
+	*task
+	plan    plan
+	attempt ledger.Attempt
+	share   share
+	again   []string
+	program []byte
+	helper  string // the environment that has only the program
+}
+
+func (c *carrier) do(operation func(context.Context, engine.Engine) error) error {
+	return c.plan.worker.do(c.ctx, c.say, operation)
+}
+
+func (c *carrier) mounts(readOnly bool) []engine.Mount {
+	return append([]engine.Mount{
+		{Volume: attemptName(c.attempt.ID), Path: runner.Inside.Attempt},
+		{Volume: c.plan.mounts[0].Volume, Path: runner.Inside.Store, ReadOnly: readOnly},
+	}, c.plan.mounts[1:]...)
+}
+
+// talk runs the program that sends and receives, which may have to be brought there first.
+func (c *carrier) talk(ctx context.Context, e engine.Engine, does string, readOnly bool) (io.ReadWriteCloser, error) {
+	if err := e.Import(ctx, c.helper, runner.InImage, c.program); err != nil {
+		return nil, err
+	}
+	conn, err := e.Talk(ctx, engine.Talk{Environment: c.helper, Command: []string{runner.InImage, does}, Mounts: c.mounts(readOnly)[:2]})
+	if errors.Is(err, engine.ErrUnknown) {
+		// Somebody has just removed it, and it is brought there again. This is not about the environment of the step.
+		return nil, errors.New("the runner has disappeared from the worker")
+	}
+	return conn, err
+}
+
+// start sends what the step needs and has the engine start it. ErrUnknown says that the
+// environment is missing.
+func (c *carrier) start() error {
+	var path string
+	if err := c.do(func(ctx context.Context, e engine.Engine) error {
+		conn, err := c.talk(ctx, e, "receive", false)
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+		if path, _, _, err = runner.Deliver(conn, c.plan.step, c.again, c.open); err != nil {
+			_, why := io.Copy(io.Discard, conn) // what the runner says is the reason
+			return errors.Join(err, why)
+		}
+		_, err = io.Copy(io.Discard, conn)
+		return err
+	}); err != nil {
+		return err
+	}
+	if err := c.c.ledger.BeginAttempt(c.attempt.ID); err != nil {
+		return err
+	}
+	return c.do(func(ctx context.Context, e engine.Engine) error {
+		return e.Begin(ctx, engine.Attempt{
+			ID: attemptName(c.attempt.ID), From: c.plan.source, Command: []string{path, "run"}, Mounts: c.mounts(true),
+			Memory: c.share.memory, Processors: c.share.processors, Processes: processes, Network: !c.plan.settings.Offline,
+		})
+	})
+}
+
+// follow writes down the log, from where the journal ends to its own end.
+func (c *carrier) follow() error {
+	return c.do(func(ctx context.Context, e engine.Engine) error {
+		return e.Follow(ctx, attemptName(c.attempt.ID), c.journal.from(c.attempt.ID), func(part engine.Entry) error {
+			kind := api.EventOutput
+			if part.Error {
+				kind = api.EventError
+			}
+			if err := c.journal.add(entry{Kind: kind, Attempt: c.attempt.ID, Position: part.After}, part.Text); err != nil {
+				return fmt.Errorf("%w: %w", errStop, err)
+			}
+			return nil
+		})
+	})
+}
+
+// collect fetches what the runner has recorded, and the outputs.
+func (c *carrier) collect() (report runner.Report, err error) {
+	err = c.do(func(ctx context.Context, e engine.Engine) error {
+		conn, err := c.talk(ctx, e, "send", true)
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+		if report, err = runner.Collect(conn, func(f runner.File, r io.Reader) error { return c.c.store.Put(f.Sum, r) }); err != nil {
+			_, why := io.Copy(io.Discard, conn)
+			return errors.Join(err, why)
+		}
+		return nil
+	})
+	return report, err
 }
 
 func (t *task) open(f runner.File) (io.ReadCloser, error) {
@@ -553,8 +644,8 @@ func (t *task) open(f runner.File) (io.ReadCloser, error) {
 
 // check refuses a request that could not be run.
 func (c *Coordinator) check(r api.Request) error {
-	if r.Project == "" || r.Environment.Image == "" {
-		return errors.New("a request names a project and an image")
+	if r.Key == "" || r.Project == "" || r.Environment.Image == "" {
+		return errors.New("a request has a key, and names a project and an image")
 	}
 	if r.Settings.Memory < 0 || r.Settings.CPUs < 0 {
 		return errors.New("a limit cannot be negative")

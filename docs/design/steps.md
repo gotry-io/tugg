@@ -49,6 +49,6 @@ The same identity means the same recipe. Whether two machines end up with the sa
 
 ## Compiler caches
 
-`caches` names directories that are kept between steps. They hold downloads and compiled parts, and a step must give the same result when they are empty.
+`caches` names directories that are kept between steps. They hold downloads and compiled parts, and a step must give the same result when they are empty. Steps that run at the same time write to the same directory. The tools named below expect that; a script that reads a file there, changes it and writes it back loses what another one wrote meanwhile.
 
 Caches that look things up by content are safe: Go's build cache, the downloads of uv, pnpm and Cargo, sccache. A directory where a tool compares file times, such as Cargo's `target`, is not meant for this.

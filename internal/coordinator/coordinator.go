@@ -130,16 +130,22 @@ func (c *Coordinator) journalPath(task int64) string {
 	return filepath.Join(c.Dir, "tasks", strconv.FormatInt(task, 10))
 }
 
-// Submit records a task and starts it. The files it names have to be there.
+// Submit records a task and starts it. The files it names have to be there. A request that comes
+// a second time, because the answer to the first one was lost, does not make another task.
 func (c *Coordinator) Submit(r api.Request) (api.Task, error) {
 	if err := c.check(r); err != nil {
 		return api.Task{}, err
 	}
-	record, err := c.ledger.NewTask(r)
-	if err != nil {
-		return api.Task{}, err
+	record, first, err := c.ledger.NewTask(r)
+	if err != nil || !first {
+		return record, err
 	}
-	return record, c.start(record, r)
+	if err := c.start(record, r); err != nil {
+		record.State, record.Reason, record.Ended = api.Unable, err.Error(), time.Now().UTC()
+		_, ending := c.ledger.EndTask(record)
+		return api.Task{}, errors.Join(err, ending)
+	}
+	return record, nil
 }
 
 func (c *Coordinator) start(record api.Task, r api.Request) error {
@@ -152,6 +158,16 @@ func (c *Coordinator) start(record api.Task, r api.Request) error {
 	c.mu.Lock()
 	c.tasks[record.ID] = t
 	c.mu.Unlock()
+	canceled, err := c.ledger.Canceled(record.ID) // now, because from here on Cancel finds the task
+	if err != nil {
+		c.mu.Lock()
+		delete(c.tasks, record.ID)
+		c.mu.Unlock()
+		return errors.Join(err, j.file.Close())
+	}
+	if canceled {
+		t.cancel(errCanceled)
+	}
 	c.all.Go(func() {
 		t.run()
 		c.mu.Lock()
@@ -170,14 +186,16 @@ func (c *Coordinator) task(id int64) *task {
 	return c.tasks[id]
 }
 
-// Cancel ends a task. It does not wait for that.
+// Cancel ends a task. It does not wait for that. It is recorded first, so the next coordinator
+// ends the task if this one does not come to it.
 func (c *Coordinator) Cancel(id int64) error {
+	if err := c.ledger.CancelTask(id); err != nil {
+		return err
+	}
 	if t := c.task(id); t != nil {
 		t.cancel(errCanceled)
-		return nil
 	}
-	_, err := c.ledger.Task(id)
-	return err
+	return nil
 }
 
 // Events passes on what a task has said, and with a task that runs, what it says until it ends.

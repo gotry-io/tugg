@@ -28,7 +28,7 @@ Built in this order:
 
 1. [x] The [engine boundary](design/engines.md) with its tests, Docker behind it, and the [runner](design/runner.md)
 2. [x] One command from start to end
-3. [ ] Recovery, with connections cut and processes killed at random moments
+3. [x] Recovery, with connections cut and processes killed at random moments
 4. [ ] Skipping whole commands
 5. [ ] Steps
 6. [ ] A size limit for what is kept: files, logs and outputs on the coordinator, files and compiler caches on a worker

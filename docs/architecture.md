@@ -85,7 +85,7 @@ This is the only list.
 
 | Machine | What | Removed by |
 |---|---|---|
-| Coordinator | The directory `~/.tugg` (settings, records, files, socket); one service of the user, a launch agent on macOS or a systemd user unit on Linux | `tugg uninstall` |
+| Coordinator | The directory `~/.tugg` (settings, records, files, socket); one service of the user, a launch agent on macOS or a systemd user unit on Linux; while it runs, a directory for the forwarded sockets among the temporary files | `tugg uninstall` |
 | Worker | Containers, images and volumes in the container engine, all labeled `tugg` | `tugg worker remove` |
 | The computer you work on | The executable | Deleting it |
 

@@ -26,6 +26,7 @@ type Content struct {
 
 // A Request asks for a command to be run.
 type Request struct {
+	Key         string      `json:"key"`     // the same one, when a request is sent again
 	Project     string      `json:"project"` // tells projects apart
 	Name        string      `json:"name"`    // the project's, for people
 	Command     string      `json:"command"` // as typed

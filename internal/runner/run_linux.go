@@ -46,6 +46,12 @@ func Run(p Places, out, errOut io.Writer) int {
 	signal.Notify(stop, syscall.SIGTERM, syscall.SIGINT, syscall.SIGQUIT, syscall.SIGHUP)
 	go func() { <-stop; os.Exit(exitStopped) }()
 
+	// Without a step, this is not the volume into which one was sent. That one has disappeared,
+	// and what happened there is not known, so nothing must be recorded here.
+	if _, err := os.Stat(p.step()); err != nil {
+		say("There is no step to run: %v", err)
+		return exitProblem
+	}
 	// An attempt is one run. An engine that starts the container again does not get another.
 	started, err := os.OpenFile(p.started(), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 	if err != nil {

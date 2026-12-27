@@ -27,7 +27,9 @@ type command struct {
 
 func (c *command) socket() string { return filepath.Join(c.dir, "socket") }
 
-func (c *command) client() *client.Client { return client.New(c.socket()) }
+func (c *command) client() *client.Client {
+	return client.New(c.socket(), func() { c.say("The coordinator has stopped. Waiting for it to be back; what runs on workers goes on.") })
+}
 
 func (c *command) say(format string, a ...any) {
 	fmt.Fprintf(c.err, "tugg: "+format+"\n", a...)
@@ -43,6 +45,7 @@ func help(err error) error {
 
 // task runs a command of the project that the current directory belongs to.
 func (c *command) task(ctx context.Context, args []string, refresh bool) error {
+	given := time.Now() // before the files are read: what changes later is newer than the outputs
 	here, err := os.Getwd()
 	if err != nil {
 		return err
@@ -67,10 +70,16 @@ func (c *command) task(ctx context.Context, args []string, refresh bool) error {
 		return err
 	}
 	if len(end.Outputs) > 0 {
-		if err := coordinator.Fetch(ctx, p.Root, end.Outputs); err != nil {
-			return fmt.Errorf("the task succeeded, and its outputs cannot be brought back: %w", err)
+		kept, err := coordinator.Fetch(ctx, p.Root, end.Outputs, given)
+		if err != nil {
+			return fmt.Errorf("the task succeeded, and its outputs cannot be brought back: %w. Fetch them with: tugg fetch %d <new directory>", err, end.ID)
 		}
-		c.say("%d files were brought back.", len(end.Outputs))
+		c.say("Files brought back: %d.", len(end.Outputs)-len(kept))
+		if len(kept) > 0 {
+			c.say("%s succeeded%s. These files were changed here since the command was given, and stay as they are:\n  %s", end.Command, where(end), strings.Join(kept, "\n  "))
+			c.say("The task has its own ones. Fetch them with: tugg fetch %d <new directory>", end.ID)
+			return exit(unfinished) // who goes on with these files would not have the task's
+		}
 	}
 	return c.conclude(end)
 }
@@ -144,12 +153,19 @@ func (c *command) watch(ctx context.Context, from *client.Client, task int64) (a
 			c.say("%s", e.Text)
 		}
 		return err
-	}, func() { c.say("The coordinator has stopped. The task goes on; waiting for the coordinator.") })
+	})
 	if ctx.Err() != nil {
 		c.say("task %d goes on. See it with: tugg log %d. End it with: tugg cancel %d", task, task, task)
 		return end, exit(130)
 	}
 	return end, help(err)
+}
+
+func where(t api.Task) string {
+	if t.Worker == "" {
+		return ""
+	}
+	return " on " + t.Worker
 }
 
 // conclude says how a task has ended, and ends this program in the same way.
@@ -158,10 +174,7 @@ func (c *command) conclude(t api.Task) error {
 	if !t.Started.IsZero() {
 		took = " after " + t.Ended.Sub(t.Started).Round(time.Second/10).String()
 	}
-	where := ""
-	if t.Worker != "" {
-		where = " on " + t.Worker
-	}
+	where := where(t)
 	switch t.State {
 	case api.Succeeded:
 		c.say("%s succeeded%s%s.", t.Command, where, took)
@@ -200,6 +213,34 @@ func (c *command) log(ctx context.Context, args []string) error {
 		return err
 	}
 	return c.conclude(end)
+}
+
+// fetch writes the outputs of a task into a new directory, where nothing can be in their way.
+func (c *command) fetch(ctx context.Context, args []string) error {
+	const how = "For example: tugg fetch 12 results"
+	if len(args) != 2 {
+		return mistake("which task, and into which new directory? " + how)
+	}
+	id, err := number(args[:1], how)
+	if err != nil {
+		return err
+	}
+	from := c.client()
+	t, err := from.Task(ctx, id)
+	if err != nil {
+		return help(err)
+	}
+	if len(t.Outputs) == 0 {
+		return fmt.Errorf("task %d has no outputs; it is %s", id, t.State)
+	}
+	if err := os.Mkdir(args[1], 0o755); err != nil {
+		return err
+	}
+	if _, err := from.Fetch(ctx, args[1], t.Outputs, time.Now()); err != nil {
+		return err
+	}
+	c.say("Files brought back: %d.", len(t.Outputs))
+	return nil
 }
 
 func (c *command) cancel(ctx context.Context, args []string) error {

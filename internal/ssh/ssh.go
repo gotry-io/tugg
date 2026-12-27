@@ -66,10 +66,16 @@ func Forward(ctx context.Context, name, remote, dir string) (socket string, stop
 		return "", nil, err
 	}
 	socket = filepath.Join(own, "s")
-	args := append([]string{"-N", "-o", "ExitOnForwardFailure=yes", "-L", socket + ":" + remote}, options...)
-	c := exec.Command("ssh", append(args, "--", name)...)
+	args := append([]string{"-o", "ExitOnForwardFailure=yes", "-L", socket + ":" + remote}, options...)
+	// ssh lasts as long as its command, and cat as long as its input, which the system closes
+	// when this process ends in whichever way. With -N, ssh would outlive a coordinator that
+	// was killed.
+	c := exec.Command("ssh", append(args, "--", name, "cat")...)
 	var complaint bytes.Buffer
 	c.Stderr = &complaint
+	if _, err := c.StdinPipe(); err != nil {
+		return "", nil, errors.Join(err, os.RemoveAll(own))
+	}
 	if err := c.Start(); err != nil {
 		return "", nil, errors.Join(err, os.RemoveAll(own))
 	}

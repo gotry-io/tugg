@@ -39,6 +39,10 @@ func init() {
 		}
 		os.Exit(0)
 	}
+	go func() { // what cat does on the other machine
+		io.Copy(io.Discard, os.Stdin)
+		os.Exit(0)
+	}()
 	here, there, _ := strings.Cut(os.Args[i+1], ":")
 	l, err := net.Listen("unix", here)
 	if err != nil {
@@ -66,6 +70,21 @@ func init() {
 	}
 }
 
+// fakeSSH returns what has to be in the environment for the ssh of these tests to be found, and
+// the directory in which each writes its number. A file "away" there makes the worker unreachable.
+func fakeSSH(t *testing.T) (env []string, pids string) {
+	t.Helper()
+	bin, pids := t.TempDir(), t.TempDir()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(self, filepath.Join(bin, "ssh")); err != nil {
+		t.Fatal(err)
+	}
+	return []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "TUGG_TEST_SSH_PIDS=" + pids}, pids
+}
+
 // cut kills every ssh that runs.
 func cut(t *testing.T, pids string) (n int) {
 	t.Helper()
@@ -89,17 +108,9 @@ func cut(t *testing.T, pids string) (n int) {
 // The connection to the worker breaks again and again, and at last the worker is away for a
 // while. The step runs once, and its log is whole.
 func TestAConnectionThatBreaks(t *testing.T) {
-	bin, pids := t.TempDir(), t.TempDir()
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(self, filepath.Join(bin, "ssh")); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
-	t.Setenv("TUGG_TEST_SSH_PIDS", pids)
-	p := newPlaceOn(t, "worker.example.com", "")
+	t.Parallel()
+	env, pids := fakeSSH(t)
+	p := newPlaceOn(t, "worker.example.com", "", env...)
 	p.expect(0, nil, "true") // makes the environment
 
 	const seconds = 12
@@ -126,6 +137,15 @@ func TestAConnectionThatBreaks(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = c.Wait()
+	// A coordinator that is killed does not leave its connection open.
+	p.stop(os.Kill)
+	for try := 0; running(t, pids) > 0; try++ {
+		if try == 250 {
+			t.Fatal("a killed coordinator leaves its connection open")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	p.start()
 	if cuts < 4 {
 		t.Errorf("the connection was cut only %d times", cuts)
 	}

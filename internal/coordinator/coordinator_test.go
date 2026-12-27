@@ -5,6 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,6 +16,7 @@ import (
 	"time"
 
 	"github.com/gotry-io/tugg/internal/api"
+	"github.com/gotry-io/tugg/internal/engine"
 	"github.com/gotry-io/tugg/internal/ledger"
 	"github.com/gotry-io/tugg/internal/runner"
 )
@@ -50,6 +54,7 @@ func TestJudgeAttempts(t *testing.T) {
 		"more memory than declared":        {[]ledger.Attempt{done(runner.Ending{Memory: 1})}, func(p *plan) { p.settings.Memory = 1 << 30 }, "result"},
 		"more memory than there is":        {[]ledger.Attempt{{State: ledger.Done, Memory: all, Ending: &runner.Ending{Memory: 1}}}, nil, "result"},
 		"damaged files":                    {[]ledger.Attempt{done(runner.Ending{Damaged: []string{"x"}})}, nil, "resend"},
+		"stopped while files are resent":   {[]ledger.Attempt{done(runner.Ending{Damaged: []string{"x"}}), {State: ledger.Prepared}}, nil, "carry on, resend"},
 		"files damaged again and again":    {[]ledger.Attempt{done(runner.Ending{Damaged: []string{"x"}}), done(runner.Ending{Damaged: []string{"x"}}), done(runner.Ending{Damaged: []string{"x"}})}, nil, "result"},
 		"environment made and disappeared": {[]ledger.Attempt{done(runner.Ending{})}, func(p *plan) { p.keep = "e" }, "again"},
 		"environment that cannot be made":  {[]ledger.Attempt{done(runner.Ending{Exit: 1})}, func(p *plan) { p.keep = "e" }, "result"},
@@ -65,6 +70,8 @@ func TestJudgeAttempts(t *testing.T) {
 			got = "interrupted"
 		case err != nil:
 			got = err.Error()
+		case v.carryOn != nil && v.again != nil:
+			got = "carry on, resend"
 		case v.carryOn != nil:
 			got = "carry on"
 		case v.ending != nil:
@@ -272,5 +279,115 @@ func TestFollowAJournalThatGrows(t *testing.T) {
 		return nil
 	}); err != nil || n != lines {
 		t.Errorf("%d lines, %v", n, err)
+	}
+}
+
+// away is a coordinator whose worker does not answer.
+func away(t *testing.T, dir string) *Coordinator {
+	t.Helper()
+	c, err := Open(Options{
+		Dir:     dir,
+		Connect: func(context.Context, ledger.Worker) (engine.Engine, error) { return nil, errors.New("nobody is there") },
+		Runner:  func(string) ([]byte, error) { return []byte("a program"), nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func withWorker(t *testing.T) (dir string) {
+	t.Helper()
+	dir = t.TempDir()
+	l, err := ledger.Open(filepath.Join(dir, "records.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(l.SetWorker(ledger.Worker{Name: "w", Memory: 1 << 30, Processors: 1}), l.Close()); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func ask(key string) api.Request {
+	return api.Request{
+		Key: key, Project: "/p", Name: "p", Command: "true", Environment: api.Environment{Image: "x"},
+		Step: runner.Step{Command: []string{"true"}, TimeLimit: time.Minute, LogLimit: 1 << 20},
+	}
+}
+
+func TestARequestThatComesTwice(t *testing.T) {
+	c := away(t, withWorker(t))
+	defer c.Close()
+	one, err := c.Submit(ask("a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if two, err := c.Submit(ask("a")); err != nil || two.ID != one.ID {
+		t.Errorf("the second time it is %+v, %v", two, err)
+	}
+	if other, err := c.Submit(ask("b")); err != nil || other.ID == one.ID {
+		t.Errorf("another request is %+v, %v", other, err)
+	}
+	if _, err := c.Submit(ask("")); err == nil {
+		t.Error("a request without a key was accepted")
+	}
+}
+
+// A coordinator can be killed right after it has promised to cancel a task.
+func TestCanceledBeforeTheCoordinatorWasKilled(t *testing.T) {
+	dir := withWorker(t)
+	c := away(t, dir)
+	task, err := c.Submit(ask("a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(c.ledger.CancelTask(task.ID), c.Close()); err != nil { // and no more than that
+		t.Fatal(err)
+	}
+	c = away(t, dir)
+	defer c.Close()
+	for range 200 {
+		if task, err = c.ledger.Task(task.ID); err != nil || task.State.Ended() {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err != nil || task.State != api.Canceled {
+		t.Errorf("the task is %s, %v", task.State, err)
+	}
+}
+
+// A disk can be full while files arrive. Who sends them has to see that, and not a connection
+// that breaks, after which the same would be sent again and again.
+func TestFilesThatCannotBeKept(t *testing.T) {
+	c := away(t, withWorker(t))
+	defer c.Close()
+	dir, err := os.MkdirTemp("", "tugg") // a socket's path has to be short
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	l, err := net.Listen("unix", filepath.Join(dir, "s"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &http.Server{Handler: c.Handler()}
+	go func() { _ = server.Serve(l) }()
+	defer server.Close()
+	client := &http.Client{Transport: &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) {
+		return net.Dial("unix", l.Addr().String())
+	}}}
+	wrong := `{"sum":"` + strings.Repeat("0", 64) + `","size":4}` + "\ntext"
+	for range 20 {
+		answer, err := client.Post("http://tugg"+api.PathFiles, "", io.MultiReader(strings.NewReader(wrong), bytes.NewReader(make([]byte, 20<<20))))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text, err := io.ReadAll(answer.Body)
+		answer.Body.Close()
+		if err != nil || answer.StatusCode != http.StatusBadRequest || !strings.Contains(string(text), "checksum") {
+			t.Fatalf("the answer is %s, %s, %v", answer.Status, text, err)
+		}
 	}
 }
