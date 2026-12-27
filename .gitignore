@@ -1,0 +1,6 @@
+# Notes tied to one deployment, kept out of the repository
+/private/
+
+# System and editors
+.DS_Store
+*.swp
