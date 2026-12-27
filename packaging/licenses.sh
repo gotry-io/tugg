@@ -9,9 +9,8 @@ show() {
     echo
 }
 
-go=$(go env GOROOT)
-[ -f "$go/LICENSE" ] || go=${go%/*} # where Homebrew has it
-show Go "$go/LICENSE"
+# Go's own is the same text, and not every installation of Go has it.
+show Go "$(go list -m -f '{{.Dir}}' golang.org/x/sys)/LICENSE"
 for os in darwin linux; do
     GOOS=$os go list -deps -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Dir}}{{end}}{{end}}' ./cmd/tugg
 done | sort -u | while read -r module directory; do

@@ -241,8 +241,8 @@ cpus = 1
 [command.short]
 run = "echo began; sleep 60"
 timeout = "1s"
-[command.greedy]
-run = "head -c 300000000 /dev/zero | tail | wc -c; echo went on"
+[command.greedy] # what takes too much says that it goes first, so the shell goes on
+run = "(echo 1000 > /proc/self/oom_score_adj; head -c 300000000 /dev/zero | tail | wc -c); echo went on"
 memory = "64MB"
 [command.forgot]
 run = "true"
