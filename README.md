@@ -35,7 +35,7 @@ tugg worker add me@192.0.2.7:2222  # an IP address
 tugg worker add local              # this computer
 ```
 
-**2. Say what the project needs,** in a `tugg.toml` in its top directory:
+**2. Say what the project needs,** in a `tugg.toml` in its top directory. The project has to be a Git repository, because `.gitignore` says what stays here:
 
 ```toml
 [environment]
