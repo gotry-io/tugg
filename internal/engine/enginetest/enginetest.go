@@ -1,0 +1,626 @@
+package enginetest
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gotry-io/tugg/internal/engine"
+	"github.com/gotry-io/tugg/internal/runner"
+)
+
+// Outside is what somebody at the worker can do to an attempt, past tugg.
+type Outside struct {
+	Stop  func(ctx context.Context, attempt string) error // by asking it to end
+	Start func(ctx context.Context, attempt string) error // a second time
+}
+
+// Test checks everything that needs no interruption of the engine. The engine belongs to the
+// test: at the end, everything it lists is removed.
+func Test(t *testing.T, e engine.Engine, outside Outside) {
+	b := newBench(t, e)
+	b.outside = outside
+	t.Cleanup(func() { b.clean(t) })
+	t.Run("rules", func(t *testing.T) {
+		for name, test := range map[string]func(*bench, *testing.T){
+			"endings":                       (*bench).endings,
+			"no record without an end":      (*bench).stopped,
+			"one attempt":                   (*bench).once,
+			"the log after a broken line":   (*bench).follow,
+			"a long log":                    (*bench).longLog,
+			"memory":                        (*bench).memory,
+			"files":                         (*bench).placed,
+			"files sent again":              (*bench).damaged,
+			"outputs":                       (*bench).outputs,
+			"network":                       (*bench).network,
+			"apart from the machine":        (*bench).apart,
+			"keeping an environment":        (*bench).keep,
+			"what a step uses":              (*bench).usage,
+			"errors of a talk":              (*bench).talkErrors,
+			"what the worker does not have": (*bench).unknown,
+		} {
+			t.Run(name, func(t *testing.T) { t.Parallel(); test(b, t) })
+		}
+	})
+	t.Run("an image from a registry", b.image)
+	t.Run("list and remove", b.listed)
+}
+
+// TestInterrupted checks what remains when the engine stops. The function interrupts it, in
+// whichever way, and returns when it answers again.
+func TestInterrupted(t *testing.T, e engine.Engine, interrupt func(t *testing.T)) {
+	b := newBench(t, e)
+	done := b.try(t, "exit", "3")
+	if end, _ := done.run(); end.Exit != 3 {
+		t.Fatalf("before the interruption: %+v", end)
+	}
+	kept := b.try(t, "write")
+	kept.step.Outputs = []string{"out/**"}
+	if end, _ := kept.run(); !end.Succeeded() {
+		t.Fatalf("before the interruption: %+v", end)
+	}
+	asleep, polite := b.try(t, "sleep"), b.try(t, "polite")
+	using := b.try(t, "network", "udp", "nothing", "nothing", "nothing", "nothing", "nothing", "nothing", "nothing", "nothing")
+	for _, c := range []*trial{asleep, polite, using} {
+		c.begin()
+	}
+	asleep.ready()
+	polite.ready()
+	time.Sleep(time.Second)
+
+	interrupt(t)
+
+	for name, c := range map[string]*trial{"sleeping": asleep, "ending politely": polite, "using the network": using} {
+		c.log()
+		end, network, _ := c.ending()
+		if end != nil {
+			t.Errorf("an attempt that was %s was interrupted and has the record %+v", name, end)
+		}
+		if network == nil || network.Used() != (c == using) {
+			t.Errorf("an attempt that was %s: the note about the network is %+v", name, network)
+		}
+	}
+	if end, _, _ := done.ending(); end == nil || end.Exit != 3 {
+		t.Errorf("the record of an attempt that had ended is now %+v", end)
+	}
+	if end, _, outputs := kept.ending(); end == nil || !end.Succeeded() || outputs["out/a"] != "a" {
+		t.Errorf("the record of an attempt that had succeeded is now %+v with %v", end, outputs)
+	}
+}
+
+func (b *bench) endings(t *testing.T) {
+	for name, c := range map[string]struct {
+		command []string
+		limit   time.Duration
+		want    runner.Ending
+		says    string
+	}{
+		"success":          {command: []string{"./probe", "exit", "0"}},
+		"failure":          {command: []string{"./probe", "exit", "3"}, want: runner.Ending{Exit: 3}},
+		"signal":           {command: []string{"./probe", "signal"}, want: runner.Ending{Exit: 137}},
+		"time limit":       {command: []string{"./probe", "sleep"}, limit: time.Second, want: runner.Ending{Exit: 137, Limit: runner.Time}},
+		"process left":     {command: []string{"./probe", "orphan"}},
+		"unknown command":  {command: []string{"nonsense"}, want: runner.Ending{Exit: 127}, says: "nonsense"},
+		"not a program":    {command: []string{"./notes"}, want: runner.Ending{Exit: 126}, says: "notes"},
+		"unknown account":  {command: []string{"./probe", "exit", "0"}, want: runner.Ending{Problem: `the image's user "nobody-has-this" cannot be used: /etc/passwd does not have it`}, says: "nobody-has-this"},
+		"not enough space": {command: []string{"./probe", "exit", "0"}, want: runner.Ending{Limit: runner.Disk}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			trial := b.try(t)
+			trial.add("notes", []byte("no program"), false)
+			trial.step.Command = c.command
+			if c.limit > 0 {
+				trial.step.TimeLimit = c.limit
+			}
+			if name == "unknown account" {
+				trial.step.User = "nobody-has-this"
+			}
+			if name == "not enough space" {
+				trial.step.KeepFree = 1 << 60
+			}
+			end, log := trial.run()
+			if end.Exit != c.want.Exit || end.Limit != c.want.Limit || end.Problem != c.want.Problem || end.Memory != 0 {
+				t.Errorf("got %+v, want %+v\n%s", end, c.want, log)
+			}
+			if want := c.want.Exit == 0 && c.want.Limit == "" && c.want.Problem == ""; end.Succeeded() != want {
+				t.Errorf("success is %v, want %v", end.Succeeded(), want)
+			}
+			if !strings.Contains(log, c.says) {
+				t.Errorf("the log does not contain %q:\n%s", c.says, log)
+			}
+			if c.limit > 0 && end.Usage.Duration > c.limit+5*time.Second {
+				t.Errorf("a limit of %v held after %v", c.limit, end.Usage.Duration)
+			}
+		})
+	}
+}
+
+func (b *bench) stopped(t *testing.T) {
+	c := b.try(t, "sleep")
+	c.begin()
+	c.ready()
+	ctx, cancel := c.context()
+	defer cancel()
+	for range 2 {
+		if err := b.engine.End(ctx, c.id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.log()
+	if end, _, _ := c.ending(); end != nil {
+		t.Errorf("an attempt that was ended by force has the record %+v", end)
+	}
+
+	// The command answers by ending with success.
+	c = b.try(t, "polite")
+	c.begin()
+	c.ready()
+	if err := b.outside.Stop(ctx, c.id); err != nil {
+		t.Fatal(err)
+	}
+	c.log()
+	if end, _, _ := c.ending(); end != nil {
+		t.Errorf("an attempt that somebody stopped has the record %+v", end)
+	}
+
+	// A machine that shuts down can ask all processes at once to stop. Here the command asks
+	// the runner, and ends with success in the same moment.
+	for range 5 {
+		c := b.try(t, "stop with the runner")
+		c.begin()
+		c.log()
+		if end, _, _ := c.ending(); end != nil {
+			t.Errorf("an attempt that was asked to stop has the record %+v", end)
+		}
+	}
+}
+
+func (b *bench) once(t *testing.T) {
+	c := b.try(t, "count", "1", "1")
+	before, log := c.run()
+	c.begin() // twice more, after its end
+	if again := c.log(); strings.Count(log, "line 0\n") != 1 || again != log {
+		t.Errorf("the attempt ran again. Before:\n%s\nafter:\n%s", log, again)
+	}
+	ctx, cancel := c.context()
+	defer cancel()
+	if err := b.outside.Start(ctx, c.id); err != nil {
+		t.Fatal(err)
+	}
+	if again := c.log(); strings.Count(again, "line 0\n") != 1 {
+		t.Errorf("somebody started the container again, and the command ran a second time:\n%s", again)
+	}
+	if after, _, _ := c.ending(); after == nil || after.Usage != before.Usage {
+		t.Errorf("the record was %+v and is %+v", before, after)
+	}
+}
+
+// follow breaks the connection again and again, also in the middle of a burst of lines.
+func (b *bench) follow(t *testing.T) {
+	const lines, burst = 40000, 2000
+	c := b.try(t, "count", strconv.Itoa(lines), strconv.Itoa(burst))
+	c.begin()
+	var output, errOutput strings.Builder
+	var at engine.Position
+	breaks := 0
+	for connection := 1; ; connection++ {
+		ctx, cancel := c.context()
+		n := 0
+		broken := errors.New("broken")
+		err := b.engine.Follow(ctx, c.id, at, func(e engine.Entry) error {
+			if e.Error {
+				errOutput.Write(e.Text)
+			} else {
+				output.Write(e.Text)
+			}
+			at = e.After
+			if n++; connection < 25 && n == 37*connection*connection%4001+1 {
+				return broken
+			}
+			return nil
+		})
+		cancel()
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, broken) {
+			t.Fatal(err)
+		}
+		breaks++
+	}
+	if breaks < 10 {
+		t.Errorf("the connection broke only %d times", breaks)
+	}
+	var want, wantErr strings.Builder
+	for i := range lines {
+		fmt.Fprintln(&want, "line", i)
+		if i%burst == burst-1 {
+			fmt.Fprintln(&wantErr, "error", i)
+		}
+	}
+	if output.String() != want.String() || errOutput.String() != wantErr.String() {
+		t.Errorf("after %d breaks the log has %d and %d lines, want %d and %d, or another order",
+			breaks, strings.Count(output.String(), "\n"), strings.Count(errOutput.String(), "\n"), lines, lines/burst)
+	}
+}
+
+func (b *bench) longLog(t *testing.T) {
+	const lines = 200000
+	c := b.try(t, "count", strconv.Itoa(lines), strconv.Itoa(lines))
+	// What a command writes last to one output can be read before the last 64 KB of the other.
+	// The part kept for the end has to be larger than that.
+	c.step.LogLimit = 2 << 20
+	_, log := c.run()
+	last := fmt.Sprintf("line %d\n", lines-1)
+	for _, want := range []string{"line 0\n", "The log has reached 1024 KB", "of the log are left out here", last, fmt.Sprintf("error %d\n", lines-1)} {
+		if !strings.Contains(log, want) {
+			t.Errorf("the log does not contain %q", want)
+		}
+	}
+	if len(log) > 2<<20 || strings.Contains(log, fmt.Sprintf("line %d\n", lines/2)) {
+		t.Errorf("the log has %d bytes", len(log))
+	}
+}
+
+func (b *bench) memory(t *testing.T) {
+	c := b.try(t, "eat")
+	c.memory = 96 << 20
+	end, log := c.run()
+	if end.Exit != 0 || end.Memory != 1 || end.Succeeded() {
+		t.Errorf("a child ran out of memory and its parent ended well; the record is %+v\n%s", end, log)
+	}
+	if end.Usage.Peak < 80<<20 || end.Usage.Peak > c.memory {
+		t.Errorf("the highest use was %d bytes", end.Usage.Peak)
+	}
+}
+
+var fileLine = regexp.MustCompile(`(?m)^file (\S+) (\S+) (\d+) (.*)$`)
+
+func (b *bench) placed(t *testing.T) {
+	// The first attempt leaves files. They are the newest the environment has.
+	first := b.try(t, "leave")
+	if end, log := first.run(); !end.Succeeded() {
+		t.Fatalf("%+v\n%s", end, log)
+	}
+	ctx, cancel := first.context()
+	defer cancel()
+	if err := b.engine.Keep(ctx, first.id, "with-files"); err != nil {
+		t.Fatal(err)
+	}
+	c := b.try(t, "look")
+	c.from = engine.Source{Environment: "with-files"}
+	c.add("a/b/script", []byte("#!/bin/sh\n"), true)
+	c.add("a/b/empty", nil, false)
+	c.add("ünï çode\n.txt", []byte("name"), false)
+	c.step.Files = append(c.step.Files, runner.File{Path: "a/link", Link: "b/script"})
+	end, log := c.run()
+	if !end.Succeeded() {
+		t.Fatalf("%+v\n%s", end, log)
+	}
+	modes, times := map[string]string{}, map[string]string{}
+	for _, m := range fileLine.FindAllStringSubmatch(log, -1) {
+		modes[m[1]], times[m[1]] = m[2]+m[4], m[3]
+	}
+	for name, want := range map[string]string{"probe": "-rwxr-xr-x", "a/b/script": "-rwxr-xr-x", "a/b/empty": "-rw-r--r--", "a/link": "Lrwxrwxrwxb/script", "left": "-rw-r-----"} {
+		if modes[name] != want {
+			t.Errorf("%s is %q, want %q\n%s", name, modes[name], want, log)
+		}
+	}
+	if !strings.Contains(log, "file ünï çode\n.txt -rw-r--r--") {
+		t.Errorf("a file with a special name is missing:\n%s", log)
+	}
+	if times["probe"] != times["a/b/script"] || times["probe"] <= times["left"] {
+		t.Errorf("the times of the files are %v; those of the step have to be the same, and newer than left", times)
+	}
+	again := b.try(t, "exit", "0")
+	if again.begin(); again.sent != 0 {
+		t.Errorf("%d files were sent although the worker has them", again.sent)
+	}
+}
+
+func (b *bench) damaged(t *testing.T) {
+	const content = "something only this test has"
+	c := b.try(t, "exit", "0")
+	c.add("data", []byte(content), false)
+	sum := c.step.Files[1].Sum
+	if end, _ := c.run(); !end.Succeeded() {
+		t.Fatalf("%+v", end)
+	}
+	harm := b.try(t, "harm", runner.Inside.Store+"/"+sum[:2]+"/"+sum)
+	if end, _ := harm.run(); end.Succeeded() {
+		t.Fatal("a step has changed the store")
+	}
+	// A power cut can leave a file with the right length and wrong contents. Here an attempt
+	// does it that may write to the store.
+	harm = b.try(t, "harm", runner.Inside.Store+"/"+sum[:2]+"/"+sum)
+	harm.writable = true
+	if end, log := harm.run(); !end.Succeeded() {
+		t.Fatalf("%+v\n%s", end, log)
+	}
+	c = b.try(t, "exit", "0")
+	c.add("data", []byte(content), false)
+	if end, _ := c.run(); end.Succeeded() || !slices.Equal(end.Damaged, []string{sum}) {
+		t.Errorf("a file in the store is damaged, and the record is %+v", end)
+	}
+	c = b.try(t, "exit", "0")
+	c.add("data", []byte(content), false)
+	if c.begin(sum); c.sent != 1 {
+		t.Errorf("one file was asked for again, and %d were sent", c.sent)
+	}
+	c.log()
+	if end, _, _ := c.ending(); end == nil || !end.Succeeded() {
+		t.Errorf("after sending it again: %+v", end)
+	}
+}
+
+func (b *bench) outputs(t *testing.T) {
+	c := b.try(t, "write")
+	c.step.Outputs = []string{"out/**"}
+	c.begin()
+	c.log()
+	end, _, contents := c.ending()
+	if end == nil || !end.Succeeded() || contents["out/a"] != "a" || contents["out/deep/b"] != "b" {
+		t.Fatalf("got %+v with %v", end, contents)
+	}
+	i := slices.IndexFunc(end.Outputs, func(f runner.File) bool { return f.Path == "out/a" })
+	j := slices.IndexFunc(end.Outputs, func(f runner.File) bool { return f.Path == "out/c" })
+	if len(end.Outputs) != 3 || !end.Outputs[i].Exec || end.Outputs[j].Link != "a" {
+		t.Errorf("the outputs are %+v", end.Outputs)
+	}
+	c = b.try(t, "write")
+	c.step.Outputs = []string{"out/a", "dist/**"}
+	if end, _ := c.run(); end.Succeeded() || !slices.Equal(end.Missing, []string{"dist/**"}) {
+		t.Errorf("one of the outputs does not exist, and the record is %+v", end)
+	}
+}
+
+func (b *bench) network(t *testing.T) {
+	for _, c := range []struct {
+		does    []string
+		offline bool
+		used    bool
+	}{
+		{does: []string{"nothing"}},
+		{does: []string{"inside4", "inside6", "own"}},
+		{does: []string{"udp"}, used: true},
+		{does: []string{"tcp"}, used: true},
+		{does: []string{"name"}, used: true},
+		{does: []string{"inside4", "name"}, used: true},
+		{does: []string{"udp", "tcp", "name", "inside4"}, offline: true},
+	} {
+		t.Run(fmt.Sprintf("%s offline=%v", strings.Join(c.does, " "), c.offline), func(t *testing.T) {
+			t.Parallel()
+			trial := b.try(t, append([]string{"network"}, c.does...)...)
+			trial.offline = c.offline
+			end, log := trial.run()
+			if end.Exit != 0 || end.Network.Used() != c.used || end.Network.Unwatched != "" {
+				t.Errorf("used is %v, want %v: %+v\n%s", end.Network.Used(), c.used, end, log)
+			}
+			if slices.Contains(c.does, "name") && c.used && !slices.Contains(end.Network.Names, "tugg.example.com") {
+				t.Errorf("the names looked up are %q", end.Network.Names)
+			}
+			if c.used {
+				if _, noted, _ := trial.ending(); noted == nil || noted.First == "" {
+					t.Errorf("where the first packet went is not noted: %+v", noted)
+				}
+			}
+		})
+	}
+}
+
+func (b *bench) apart(t *testing.T) {
+	c := b.try(t, "look")
+	end, log := c.run()
+	if !end.Succeeded() {
+		t.Fatalf("%+v\n%s", end, log)
+	}
+	for _, unwanted := range []string{"socket ", "writable ", "can watch the network"} {
+		if strings.Contains(log, unwanted) {
+			t.Errorf("the step can do what it must not:\n%s", log)
+		}
+	}
+	allowed := regexp.MustCompile(`^(/|/proc|/proc/.*|/sys|/sys/.*|/dev|/dev/.*|/etc/(resolv\.conf|hostname|hosts)|/\.tugg/(store|attempt))$`)
+	for line := range strings.Lines(log) {
+		if at, ok := strings.CutPrefix(strings.TrimSpace(line), "mount "); ok && !allowed.MatchString(at) {
+			t.Errorf("the step sees something at %s", at)
+		}
+	}
+	want := "processors 1\n"
+	if b.machine.Processors > 1 {
+		want = "processors 2\n"
+	}
+	if !strings.Contains(log, want) || !strings.Contains(log, "account 0 0 ") {
+		t.Errorf("want %q and the account 0 0:\n%s", want, log)
+	}
+	c = b.try(t, "look")
+	c.step.User = "1234:5678"
+	if _, log := c.run(); !strings.Contains(log, "account 1234 5678 /\n") {
+		t.Errorf("want the account 1234 5678:\n%s", log)
+	}
+}
+
+func (b *bench) keep(t *testing.T) {
+	c := b.try(t, "leave")
+	c.begin()
+	c.log()
+	ctx, cancel := c.context()
+	defer cancel()
+	// Once more is what a coordinator does that has lost the answer.
+	for range 2 {
+		if err := b.engine.Keep(ctx, c.id, "kept"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		c := b.try(t, "found")
+		c.from = engine.Source{Environment: "kept"}
+		if end, log := c.run(); !end.Succeeded() {
+			t.Errorf("%+v\n%s", end, log)
+		}
+	}
+	running := b.try(t, "sleep")
+	running.begin()
+	running.ready()
+	if err := b.engine.Keep(ctx, running.id, "too-early"); !errors.Is(err, engine.ErrRunning) {
+		t.Errorf("keeping a running attempt gives %v", err)
+	}
+	if err := b.engine.End(ctx, running.id); err != nil {
+		t.Error(err)
+	}
+}
+
+func (b *bench) usage(t *testing.T) {
+	c := b.try(t, "burn")
+	c.memory = 512 << 20
+	end, _ := c.run()
+	u := end.Usage
+	if u.Processor < time.Second || u.Processor > 8*time.Second || u.Duration < 2*time.Second || u.Processors < 0.5 || u.Processors > 2.5 {
+		t.Errorf("a step kept two processors busy for two seconds, and the runner measured %+v", u)
+	}
+	if u.Held < 190<<20 || u.Held > 260<<20 || u.Peak < u.Held {
+		t.Errorf("a step held 200 MB, and the runner measured %d MB, at most %d MB", u.Held>>20, u.Peak>>20)
+	}
+}
+
+func (b *bench) talkErrors(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), patience)
+	defer cancel()
+	conn, err := b.engine.Talk(ctx, engine.Talk{Environment: runnerEnvironment, Command: []string{runner.InImage, "nonsense"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.Read(make([]byte, 1)); err == nil || !strings.Contains(err.Error(), "nonsense") {
+		t.Errorf("a command that failed gives the error %v", err)
+	}
+	broken, cancelBroken := context.WithCancel(ctx)
+	if conn, err = b.engine.Talk(broken, engine.Talk{Environment: runnerEnvironment, Command: []string{runner.InImage, "receive"},
+		Mounts: []engine.Mount{{Volume: "talk", Path: runner.Inside.Store}}}); err != nil {
+		t.Fatal(err)
+	}
+	time.AfterFunc(100*time.Millisecond, cancelBroken)
+	if _, err := conn.Read(make([]byte, 1)); err == nil {
+		t.Error("a talk went on after its time")
+	}
+	if err := conn.Close(); err != nil {
+		t.Error(err)
+	}
+}
+
+func (b *bench) unknown(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), patience)
+	defer cancel()
+	follow := b.engine.Follow(ctx, "unknown", "", func(engine.Entry) error { return nil })
+	begin := b.engine.Begin(ctx, engine.Attempt{ID: "without", From: engine.Source{Environment: "unknown"}, Command: []string{"/x"}, Memory: 64 << 20, Processors: []int{0}, Processes: 10})
+	_, talk := b.engine.Talk(ctx, engine.Talk{Environment: "unknown", Command: []string{"/x"}})
+	for name, err := range map[string]error{
+		"Follow": follow, "Begin": begin, "Talk": talk,
+		"Keep": b.engine.Keep(ctx, "unknown", "x"), "End": b.engine.End(ctx, "unknown"),
+	} {
+		if !errors.Is(err, engine.ErrUnknown) {
+			t.Errorf("%s gives %v", name, err)
+		}
+	}
+	for _, kind := range []engine.Kind{engine.KindAttempt, engine.KindTalk, engine.KindEnvironment, engine.KindImage, engine.KindVolume} {
+		if err := b.engine.Remove(ctx, engine.Item{Kind: kind, ID: "unknown"}); err != nil {
+			t.Errorf("removing what does not exist: %v", err)
+		}
+	}
+}
+
+// image is the only test that uses a registry.
+func (b *bench) image(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	defer cancel()
+	name := os.Getenv("TUGG_TEST_IMAGE") // where the usual registry cannot be reached
+	if name == "" {
+		name = "alpine:3.22"
+	}
+	image, err := b.engine.Resolve(ctx, name)
+	if err != nil {
+		t.Skipf("no image from a registry: %v", err)
+	}
+	if !strings.Contains(image.Name, "@sha256:") {
+		t.Errorf("the image is called %s", image.Name)
+	}
+	if again, err := b.engine.Resolve(ctx, image.Name); err != nil || again != image {
+		t.Errorf("the second time it is %+v, %v", again, err)
+	}
+	c := b.try(t)
+	c.from = engine.Source{Image: image.Name}
+	c.step.User = "nobody"
+	c.step.Command = []string{"sh", "-c", "id -un; pwd; touch new && echo $HOME"}
+	if end, log := c.run(); !end.Succeeded() || log != "nobody\n/work\n/\n" {
+		t.Errorf("%+v\n%s", end, log)
+	}
+}
+
+func (b *bench) listed(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), patience)
+	defer cancel()
+	running := b.try(t, "sleep")
+	running.begin()
+	running.ready()
+	done := b.try(t, "leave")
+	done.run()
+	if err := b.engine.Keep(ctx, done.id, "listed"); err != nil {
+		t.Fatal(err)
+	}
+	above := b.try(t, "leave")
+	above.from = engine.Source{Environment: "listed"}
+	above.run()
+	if err := b.engine.Keep(ctx, above.id, "listed-above"); err != nil {
+		t.Fatal(err)
+	}
+	all, err := b.engine.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []engine.Item{
+		{Kind: engine.KindAttempt, ID: done.id},
+		{Kind: engine.KindAttempt, ID: running.id, Running: true},
+		{Kind: engine.KindVolume, ID: running.id},
+		{Kind: engine.KindVolume, ID: "store"},
+		{Kind: engine.KindEnvironment, ID: runnerEnvironment},
+		{Kind: engine.KindEnvironment, ID: "listed"},
+		{Kind: engine.KindEnvironment, ID: "listed-above"},
+	} {
+		if !slices.Contains(all, want) {
+			t.Errorf("%+v is not in the list %+v", want, all)
+		}
+	}
+	if i := slices.IndexFunc(all, func(i engine.Item) bool { return i.Kind == engine.KindTalk }); i >= 0 {
+		t.Errorf("a talk was not removed after its end: %+v", all[i])
+	}
+	b.clean(t)
+}
+
+// clean removes everything, containers first, and expects nothing to be left.
+func (b *bench) clean(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), patience)
+	defer cancel()
+	for _, kind := range []engine.Kind{engine.KindTalk, engine.KindAttempt, engine.KindVolume, engine.KindEnvironment, engine.KindImage} {
+		all, err := b.engine.List(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, item := range all {
+			if item.Kind == kind {
+				if err := b.engine.Remove(ctx, item); err != nil {
+					t.Error(err)
+				}
+			}
+		}
+	}
+	if left, err := b.engine.List(ctx); err != nil || len(left) > 0 {
+		t.Errorf("still there: %+v, %v", left, err)
+	}
+}

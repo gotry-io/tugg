@@ -50,15 +50,18 @@ tugg uses Docker, and depends on it in one place. The [engine boundary](design/e
 | `internal/api` | The requests and answers | |
 | `internal/coordinator` | Queue, attempts, recovery | `api`, `step`, `ledger`, `store`, `engine`, `runner` |
 | `cmd/tugg-runner` | The program inside containers | `runner` |
-| `internal/runner` | Receiving, running, sending, and the records exchanged with the coordinator | The standard library only |
+| `internal/runner` | Receiving, running, sending, and the records exchanged with the coordinator | `pattern` |
+| `internal/pattern` | Patterns for the paths of a project | |
+| `internal/lint` | Tests that compare the source with these documents | |
 | `internal/step` | Identities | |
 | `internal/ledger` | Records, in SQLite | |
 | `internal/store` | Files by checksum | |
 | `internal/engine` | The boundary: its operations and types | |
-| `internal/engine/enginetest` | The tests every engine passes, and an engine in memory for the tests of other packages | `engine` |
+| `internal/engine/enginetest` | The tests every engine passes, and an engine in memory for the tests of other packages | `engine`, `runner` |
+| `internal/engine/enginetest/probe` | What those tests run as a step | |
 | `internal/engine/docker` | The Docker engine | `engine` |
 
-A test checks this table. Only `internal/engine/docker` imports Docker's packages, and only `cmd/tugg` chooses an engine.
+A test checks this table. Only `internal/engine/docker` imports Docker's packages, only `cmd/tugg` chooses an engine, and what runs inside containers uses nothing outside the standard library.
 
 ## Technology
 

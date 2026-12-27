@@ -1,10 +1,10 @@
 # Roadmap
 
-Current stage: **design**. No code exists yet.
+Current stage: **1, being built**. There is nothing to use yet.
 
 | Stage | Tasks | What it adds | Begins |
 |---|---|---|---|
-| 1 | Tests and builds, one worker | One environment everywhere, skipping what has not changed, a queue, reconnecting | After the design is settled |
+| 1 | Tests and builds, one worker | One environment everywhere, skipping what has not changed, a queue, reconnecting | Now |
 | 2 | Tests and builds, several workers | [Choosing a machine](design/assignment.md), splitting a task, moving to another machine when one is lost | With a second worker that has enough memory |
 | 3 | Batches, such as backtests, evaluations and data processing | Hundreds of tasks at once, each counted when it is done, the missing ones run again | When stage 2 is stable |
 | 4 | Long tasks: training, and workspaces for AI agents | Programs that save their progress continue elsewhere; choosing machines by hardware such as a GPU | When there is a real need; designed separately |
@@ -26,11 +26,11 @@ Each stage is useful by itself and carries nothing that only a later one needs.
 
 Built in this order:
 
-1. The [engine boundary](design/engines.md) with its tests, Docker behind it, and the [runner](design/runner.md)
-2. One command from start to end
-3. Recovery, with connections cut and processes killed at random moments
-4. Skipping whole commands
-5. Steps
+1. [x] The [engine boundary](design/engines.md) with its tests, Docker behind it, and the [runner](design/runner.md)
+2. [ ] One command from start to end
+3. [ ] Recovery, with connections cut and processes killed at random moments
+4. [ ] Skipping whole commands
+5. [ ] Steps
 
 Done when:
 

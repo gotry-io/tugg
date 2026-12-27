@@ -1,0 +1,138 @@
+// Package engine is the boundary to what runs steps on a worker (docs/design/engines.md).
+// Its operations are what tugg needs, whatever the engine is. What an engine calls things,
+// its codes and the texts of its errors stay inside its own package.
+package engine
+
+import (
+	"context"
+	"errors"
+	"io"
+	"regexp"
+)
+
+// An Engine runs attempts on one worker. Every implementation passes the tests in enginetest.
+type Engine interface {
+	// Describe says what the worker offers to containers.
+	Describe(ctx context.Context) (Machine, error)
+
+	// Resolve makes sure that the worker has an image, and names it by checksum. A name that
+	// has a checksum already keeps it.
+	Resolve(ctx context.Context, image string) (Image, error)
+
+	// Import makes an environment that holds one executable and nothing else.
+	Import(ctx context.Context, environment, path string, program []byte) error
+
+	// Talk runs a short command and connects to its input and output. Reading ends with
+	// io.EOF when it succeeded, and with an error that has its error output when not.
+	Talk(ctx context.Context, talk Talk) (io.ReadWriteCloser, error)
+
+	// Begin starts an attempt, which goes on without a connection. An attempt that was begun
+	// before is not started again, and that is not an error.
+	Begin(ctx context.Context, attempt Attempt) error
+
+	// Follow passes on the log of an attempt from a position, "" for the beginning. It returns
+	// nil when the attempt has ended and all of its log has been passed on.
+	Follow(ctx context.Context, attempt string, from Position, each func(Entry) error) error
+
+	// Keep makes an environment of an ended attempt. It does not contain volumes.
+	Keep(ctx context.Context, attempt, environment string) error
+
+	// End ends an attempt by force. One that has ended stays as it is.
+	End(ctx context.Context, attempt string) error
+
+	// List names everything tugg has placed on the worker.
+	List(ctx context.Context) ([]Item, error)
+
+	// Remove deletes one of these, also when it is running. If it does not exist, that is
+	// not an error.
+	Remove(ctx context.Context, item Item) error
+
+	// Close ends the connection, and nothing on the worker.
+	Close() error
+}
+
+// ErrUnknown is returned for an attempt or an environment that the worker does not have.
+var ErrUnknown = errors.New("the worker does not have it")
+
+// ErrRunning is returned for what is possible only when an attempt has ended.
+var ErrRunning = errors.New("the attempt has not ended")
+
+// A Machine is what a worker offers to containers. On a Mac that is less than the computer has.
+type Machine struct {
+	Architecture string // as Go names it
+	Processors   int
+	Memory       int64
+}
+
+// An Image is one from a registry that a worker has.
+type Image struct {
+	Name string // with its checksum
+	User string // that its commands run as, as the image writes it
+}
+
+// A Source is what an attempt starts from: an image from a registry, or an environment.
+type Source struct {
+	Image       string // as Resolve names it
+	Environment string
+}
+
+// A Mount shows a volume to a container. Volumes exist from their first use.
+type Mount struct {
+	Volume   string
+	Path     string
+	ReadOnly bool
+}
+
+// A Talk is a short command.
+type Talk struct {
+	Environment string
+	Command     []string
+	Mounts      []Mount
+}
+
+// An Attempt is one run of a step. Its command starts as root, without a shell.
+type Attempt struct {
+	ID         string
+	From       Source
+	Command    []string
+	Mounts     []Mount
+	Memory     int64 // bytes; swap space is not added to it
+	Processors []int // which of the machine's, counted from 0
+	Processes  int64 // at most
+	Network    bool
+}
+
+// An Entry is a part of a log.
+type Entry struct {
+	Error bool // whether it was written to the error output
+	Text  []byte
+	After Position // where the log goes on after this
+}
+
+// A Position is a place in the log of an attempt. Only the engine that gave it can read it.
+type Position string
+
+// A Kind says what an item is.
+type Kind string
+
+// The kinds.
+const (
+	KindAttempt     Kind = "attempt"
+	KindTalk        Kind = "talk"
+	KindEnvironment Kind = "environment"
+	KindImage       Kind = "image" // from a registry, and tugg had it fetched
+	KindVolume      Kind = "volume"
+)
+
+// An Item is something tugg has placed on a worker.
+type Item struct {
+	Kind    Kind
+	ID      string
+	Running bool // for an attempt or a talk
+}
+
+var identifier = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,98}[a-z0-9])?$`)
+
+// ValidID says whether a text can name an attempt, an environment, a volume or an installation
+// of tugg: small letters, digits and hyphens between them, up to 100.
+func ValidID(id string) bool { return identifier.MatchString(id) }

@@ -12,6 +12,6 @@ tugg make check   # the command you already use, on a machine that has room for 
 - **Interruptions are normal.** A laptop closes, a connection drops, a machine restarts. What was finished stays finished.
 - **Never a false success.** A result that is not certain is reported as such.
 
-Status: **being designed**. There is nothing to install yet; the list above is what the first version is for. See the [vision](docs/vision.md) and the [roadmap](docs/roadmap.md).
+Status: **being built**. There is nothing to install yet; the list above is what the first version is for. See the [vision](docs/vision.md) and the [roadmap](docs/roadmap.md).
 
 A [GoTry](https://gotry.io) project, licensed under [Apache-2.0](LICENSE).

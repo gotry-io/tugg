@@ -25,6 +25,6 @@ tugg puts a small program, the [runner](../design/runner.md), into the container
 
 ## Consequences
 
-- The coordinator's executable grows by the runner for two architectures, about 6 MB before compression.
+- The coordinator's executable grows by the runner for two architectures, about 7 MB before compression.
 - The runner is a Linux program. A future engine that runs something other than Linux needs a runner of its own.
 - The runner's version is part of the tests every engine has to pass, not of a step's identity.

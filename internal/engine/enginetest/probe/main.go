@@ -1,0 +1,292 @@
+//go:build linux
+
+// Command probe is what the tests of an engine run as a step. It needs nothing of the image.
+package main
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+func main() {
+	if err := probe(os.Args[1], os.Args[2:]); err != nil {
+		fmt.Fprintln(os.Stderr, "probe:", err)
+		os.Exit(99)
+	}
+}
+
+func probe(what string, args []string) error {
+	switch what {
+	case "exit":
+		code, err := strconv.Atoi(args[0])
+		if err != nil {
+			return err
+		}
+		os.Exit(code)
+	case "signal":
+		return syscall.Kill(os.Getpid(), syscall.SIGKILL)
+	case "sleep":
+		fmt.Println("ready")
+		time.Sleep(time.Hour)
+	case "polite": // ends with success when it is asked to stop
+		stop := make(chan os.Signal, 1)
+		signal.Notify(stop, syscall.SIGTERM)
+		fmt.Println("ready")
+		<-stop
+		os.Exit(0)
+	case "stop with the runner":
+		return syscall.Kill(1, syscall.SIGTERM)
+	case "orphan": // leaves a process behind that holds the outputs open
+		c := exec.Command("/proc/self/exe", "sleep")
+		c.Stdout, c.Stderr = os.Stdout, os.Stderr
+		c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		return c.Start()
+	case "count":
+		return count(args)
+	case "eat": // a child runs out of memory, and nobody minds
+		if len(args) > 0 {
+			var all [][]byte
+			for len(all) < 1<<20 {
+				all = append(all, bytes.Repeat([]byte{1}, 1<<20))
+			}
+			return fmt.Errorf("%d MB, and no end", len(all))
+		}
+		err := exec.Command("/proc/self/exe", "eat", "all").Run()
+		fmt.Println("the child ended:", err)
+	case "look":
+		return look()
+	case "harm": // changes a file and keeps its length
+		b, err := os.ReadFile(args[0])
+		if err != nil {
+			return err
+		}
+		b[0]++
+		return os.WriteFile(args[0], b, 0o644)
+	case "leave":
+		return leave()
+	case "found":
+		return found()
+	case "network":
+		return network(args)
+	case "burn":
+		return burn()
+	case "write":
+		if err := os.MkdirAll("out/deep", 0o755); err != nil {
+			return err
+		}
+		return errors.Join(os.WriteFile("out/a", []byte("a"), 0o755), os.WriteFile("out/deep/b", []byte("b"), 0o644), os.Symlink("a", "out/c"))
+	default:
+		return fmt.Errorf("unknown: %s", what)
+	}
+	return nil
+}
+
+// count writes numbered lines, with a pause after every so many.
+func count(args []string) error {
+	lines, err := strconv.Atoi(args[0])
+	if err != nil {
+		return err
+	}
+	every, err := strconv.Atoi(args[1])
+	if err != nil {
+		return err
+	}
+	for i := range lines {
+		fmt.Println("line", i)
+		if i%every == every-1 {
+			fmt.Fprintln(os.Stderr, "error", i)
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	return nil
+}
+
+// look says what a step can see and do.
+func look() error {
+	for _, name := range []string{"/var/run/docker.sock", "/run/docker.sock"} {
+		if _, err := os.Lstat(name); err == nil {
+			fmt.Println("socket", name)
+		}
+	}
+	for _, name := range []string{"/.tugg/store/x"} {
+		if w, err := os.OpenFile(name, os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
+			w.Close()
+			fmt.Println("writable", name)
+		}
+	}
+	if fd, err := syscall.Socket(syscall.AF_PACKET, syscall.SOCK_RAW, 0); err == nil {
+		syscall.Close(fd)
+		fmt.Println("can watch the network")
+	}
+	mounts, err := os.ReadFile("/proc/self/mountinfo")
+	if err != nil {
+		return err
+	}
+	for line := range strings.Lines(string(mounts)) {
+		if f := strings.Fields(line); len(f) > 4 {
+			fmt.Println("mount", f[4])
+		}
+	}
+	fmt.Println("processors", runtime.NumCPU())
+	fmt.Println("account", os.Getuid(), os.Getgid(), os.Getenv("HOME"))
+	return filepath.WalkDir(".", func(name string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		to, _ := os.Readlink(name)
+		fmt.Printf("file %s %v %d %s\n", name, info.Mode(), info.ModTime().UnixNano(), to)
+		return nil
+	})
+}
+
+var places = []string{"/work/left", "/etc/left", "/new/directory/left"}
+
+func leave() error {
+	for _, name := range places {
+		if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(name, []byte("left"), 0o640); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// found expects what leave left, and changes it. Another attempt must not notice.
+func found() error {
+	for _, name := range places {
+		b, err := os.ReadFile(name)
+		if err != nil {
+			return err
+		}
+		if string(b) != "left" {
+			return fmt.Errorf("%s contains %q", name, b)
+		}
+		if err := os.WriteFile(name, []byte("changed"), 0o640); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// network does what the names say, in order. That something fails is no error: the test asks
+// what the runner has seen.
+func network(what []string) error {
+	for _, one := range what {
+		var err error
+		switch one {
+		case "nothing":
+			time.Sleep(time.Second)
+		case "inside4":
+			err = talk("127.0.0.1:0")
+		case "inside6":
+			err = talk("[::1]:0")
+		case "own":
+			err = talk(own() + ":0")
+		case "name":
+			_, err = net.LookupHost("tugg.example.com")
+		case "udp":
+			var c net.Conn
+			if c, err = net.Dial("udp", "192.0.2.1:9"); err == nil {
+				_, err = c.Write([]byte("x"))
+				c.Close()
+			}
+		case "tcp":
+			var c net.Conn
+			if c, err = net.DialTimeout("tcp", "192.0.2.1:9", 200*time.Millisecond); err == nil {
+				c.Close()
+			}
+		default:
+			return fmt.Errorf("unknown: %s", one)
+		}
+		fmt.Println(one+":", err)
+		if strings.HasPrefix(one, "inside") && err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func own() string {
+	addresses, _ := net.InterfaceAddrs()
+	i := slices.IndexFunc(addresses, func(a net.Addr) bool {
+		n, ok := a.(*net.IPNet)
+		return ok && !n.IP.IsLoopback() && n.IP.To4() != nil
+	})
+	if i < 0 {
+		return "127.0.0.1"
+	}
+	return addresses[i].(*net.IPNet).IP.String()
+}
+
+// talk sends 100 MB to a server in this process.
+func talk(address string) error {
+	const size = 100 << 20
+	l, err := net.Listen("tcp", address)
+	if err != nil {
+		return err
+	}
+	defer l.Close()
+	go func() {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		b := make([]byte, 1<<20)
+		for range size / len(b) {
+			if _, err := c.Write(b); err != nil {
+				return
+			}
+		}
+	}()
+	c, err := net.Dial("tcp", l.Addr().String())
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	n, err := io.Copy(io.Discard, c)
+	if n != size {
+		return errors.Join(err, fmt.Errorf("%d bytes arrived", n))
+	}
+	return err
+}
+
+// burn keeps two processors busy for two seconds and holds 200 MB.
+func burn() error {
+	held := bytes.Repeat([]byte{1}, 200<<20)
+	end := time.Now().Add(2 * time.Second)
+	done := make(chan int)
+	for range 2 {
+		go func() {
+			n := 0
+			for time.Now().Before(end) {
+				n++
+			}
+			done <- n
+		}()
+	}
+	<-done
+	<-done
+	runtime.KeepAlive(held)
+	return nil
+}

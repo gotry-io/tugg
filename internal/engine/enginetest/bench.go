@@ -1,0 +1,217 @@
+// Package enginetest holds what every engine has to do (docs/design/engines.md). The tests use
+// the real runner, because an engine is good enough when the runner can rely on it.
+package enginetest
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/gotry-io/tugg/internal/engine"
+	"github.com/gotry-io/tugg/internal/runner"
+)
+
+const (
+	runnerEnvironment = "runner"
+	patience          = 90 * time.Second // for one attempt, on a busy machine
+)
+
+// A bench is a worker with an engine, ready for attempts.
+type bench struct {
+	engine  engine.Engine
+	machine engine.Machine
+	outside Outside
+	probe   []byte
+	count   atomic.Int64
+}
+
+func newBench(t *testing.T, e engine.Engine) *bench {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), patience)
+	defer cancel()
+	m, err := e.Describe(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Processors < 1 || m.Memory < 1<<30 || m.Architecture == "" {
+		t.Fatalf("the engine describes its machine as %+v", m)
+	}
+	b := &bench{engine: e, machine: m}
+	b.probe = build(t, m.Architecture, "./internal/engine/enginetest/probe")
+	if err := e.Import(ctx, runnerEnvironment, runner.InImage, build(t, m.Architecture, "./cmd/tugg-runner")); err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func build(t *testing.T, architecture, name string) []byte {
+	t.Helper()
+	root, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	to := filepath.Join(t.TempDir(), "program")
+	c := exec.Command("go", "build", "-trimpath", "-ldflags", "-s -w", "-o", to, name)
+	c.Dir = strings.TrimSpace(string(root))
+	c.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+architecture)
+	if text, err := c.CombinedOutput(); err != nil {
+		t.Fatalf("building %s: %v\n%s", name, err, text)
+	}
+	program, err := os.ReadFile(to)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return program
+}
+
+// A trial is an attempt in a test.
+type trial struct {
+	*bench
+	t        *testing.T
+	id       string
+	step     runner.Step
+	from     engine.Source
+	memory   int64
+	offline  bool
+	writable bool // the store
+	files    map[string][]byte
+	sent     int // how many files the worker lacked
+}
+
+// try prepares an attempt that runs the probe in an image that has nothing else.
+func (b *bench) try(t *testing.T, args ...string) *trial {
+	c := &trial{
+		bench: b, t: t, id: fmt.Sprintf("attempt-%d", b.count.Add(1)), memory: 256 << 20,
+		from: engine.Source{Environment: runnerEnvironment},
+		step: runner.Step{Command: append([]string{"./probe"}, args...), TimeLimit: time.Minute, LogLimit: 64 << 20},
+	}
+	c.files = map[string][]byte{}
+	c.add("probe", b.probe, true)
+	return c
+}
+
+func (c *trial) add(name string, content []byte, exec bool) {
+	sum := sha256.Sum256(content)
+	f := runner.File{Path: name, Sum: hex.EncodeToString(sum[:]), Size: int64(len(content)), Exec: exec}
+	c.step.Files = append(c.step.Files, f)
+	c.files[f.Sum] = content
+}
+
+func (c *trial) context() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(c.t.Context(), patience)
+}
+
+func (c *trial) mounts(storeReadOnly bool) []engine.Mount {
+	return []engine.Mount{
+		{Volume: "store", Path: runner.Inside.Store, ReadOnly: storeReadOnly},
+		{Volume: c.id, Path: runner.Inside.Attempt},
+	}
+}
+
+// begin sends the files and starts the attempt.
+func (c *trial) begin(again ...string) {
+	c.t.Helper()
+	ctx, cancel := c.context()
+	defer cancel()
+	conn, err := c.engine.Talk(ctx, engine.Talk{Environment: runnerEnvironment, Command: []string{runner.InImage, "receive"}, Mounts: c.mounts(false)})
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	defer conn.Close()
+	program, sent, _, err := runner.Deliver(conn, c.step, again, func(f runner.File) (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(c.files[f.Sum])), nil
+	})
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	if rest, err := io.ReadAll(conn); err != nil || len(rest) > 0 {
+		c.t.Fatalf("after receiving, the runner said %q, %v", rest, err)
+	}
+	c.sent = sent
+	attempt := engine.Attempt{
+		ID: c.id, From: c.from, Command: []string{program, "run"}, Mounts: c.mounts(!c.writable),
+		Memory: c.memory, Processors: []int{0}, Processes: 256, Network: !c.offline,
+	}
+	if c.machine.Processors > 1 {
+		attempt.Processors = []int{0, 1}
+	}
+	// A coordinator that has lost the answer asks a second time.
+	for range 2 {
+		if err := c.engine.Begin(ctx, attempt); err != nil {
+			c.t.Fatal(err)
+		}
+	}
+}
+
+// log follows the attempt to its end.
+func (c *trial) log() string {
+	c.t.Helper()
+	ctx, cancel := c.context()
+	defer cancel()
+	var all strings.Builder
+	if err := c.engine.Follow(ctx, c.id, "", func(e engine.Entry) error { all.Write(e.Text); return nil }); err != nil {
+		c.t.Fatalf("%v\nthe log so far:\n%s", err, all.String())
+	}
+	return all.String()
+}
+
+// ready waits until the probe says that it runs.
+func (c *trial) ready() {
+	c.t.Helper()
+	ctx, cancel := c.context()
+	defer cancel()
+	ready := fmt.Errorf("ready")
+	err := c.engine.Follow(ctx, c.id, "", func(e engine.Entry) error {
+		if strings.Contains(string(e.Text), "ready") {
+			return ready
+		}
+		return nil
+	})
+	if err == nil || !strings.Contains(err.Error(), ready.Error()) {
+		c.t.Fatalf("the probe did not start: %v", err)
+	}
+}
+
+// ending fetches what the runner recorded.
+func (c *trial) ending() (*runner.Ending, *runner.Network, map[string]string) {
+	c.t.Helper()
+	ctx, cancel := c.context()
+	defer cancel()
+	conn, err := c.engine.Talk(ctx, engine.Talk{Environment: runnerEnvironment, Command: []string{runner.InImage, "send"}, Mounts: c.mounts(false)})
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	defer conn.Close()
+	outputs := map[string]string{}
+	end, network, err := runner.Collect(conn, func(f runner.File, r io.Reader) error {
+		b, err := io.ReadAll(r)
+		outputs[f.Path] = string(b)
+		return err
+	})
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return end, network, outputs
+}
+
+// run does all of it.
+func (c *trial) run() (*runner.Ending, string) {
+	c.t.Helper()
+	c.begin()
+	log := c.log()
+	end, _, _ := c.ending()
+	if end == nil {
+		c.t.Fatalf("there is no record of the ending; the log:\n%s", log)
+	}
+	return end, log
+}

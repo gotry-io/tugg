@@ -1,0 +1,436 @@
+// Package docker runs steps with Docker. Nothing outside knows that it does.
+package docker
+
+import (
+	"archive/tar"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/containerd/errdefs"
+	"github.com/distribution/reference"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/mount"
+	"github.com/moby/moby/client"
+
+	"github.com/gotry-io/tugg/internal/engine"
+)
+
+// Everything tugg places has these labels.
+const (
+	labelOwner = "tugg" // the installation
+	labelKind  = "tugg.kind"
+	labelID    = "tugg.id"
+)
+
+const (
+	// talkMemory is enough for the runner to send and receive files.
+	talkMemory = 512 << 20
+	// share is a step's claim on processors that others want too. Docker's default is 1024.
+	share = 256
+)
+
+// The runner bounds what a step writes. This bounds the file the engine keeps of it, well above.
+var logging = container.LogConfig{Type: "local", Config: map[string]string{"max-size": "256m", "max-file": "2"}}
+
+// Engine is Docker on one worker.
+type Engine struct {
+	api   *client.Client
+	owner string
+}
+
+var _ engine.Engine = (*Engine)(nil)
+
+// New uses the Docker that listens on a Unix socket of this machine, which may lead to another
+// one. The installation keeps apart what several installations of tugg place on one worker.
+func New(installation, socket string) (*Engine, error) {
+	if !engine.ValidID(installation) {
+		return nil, fmt.Errorf("not the name of an installation: %q", installation)
+	}
+	var dialer net.Dialer
+	api, err := client.New(
+		client.WithHost("unix://"+socket),
+		client.WithDialContext(func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return dialer.DialContext(ctx, "unix", socket)
+		}))
+	if err != nil {
+		return nil, err
+	}
+	return &Engine{api: api, owner: installation}, nil
+}
+
+// Close ends the connection.
+func (e *Engine) Close() error { return e.api.Close() }
+
+func (e *Engine) labels(kind engine.Kind, id string) map[string]string {
+	return map[string]string{labelOwner: e.owner, labelKind: string(kind), labelID: id}
+}
+
+func (e *Engine) mine() client.Filters {
+	return client.Filters{}.Add("label", labelOwner+"="+e.owner)
+}
+
+func (e *Engine) container(id string) string { return "tugg-" + e.owner + "-" + id }
+func (e *Engine) volume(id string) string    { return "tugg-" + e.owner + "-" + id }
+func (e *Engine) image(kind engine.Kind, id string) string {
+	return "tugg-" + e.owner + "/" + string(kind) + ":" + id
+}
+
+var architectures = map[string]string{"aarch64": "arm64", "arm64": "arm64", "x86_64": "amd64", "amd64": "amd64"}
+
+// Describe says what Docker offers to containers.
+func (e *Engine) Describe(ctx context.Context) (engine.Machine, error) {
+	r, err := e.api.Info(ctx, client.InfoOptions{})
+	if err != nil {
+		return engine.Machine{}, fmt.Errorf("asking Docker about the machine: %w", err)
+	}
+	info := r.Info
+	if info.OSType != "linux" {
+		return engine.Machine{}, fmt.Errorf("this Docker runs %s containers; Linux containers are needed", info.OSType)
+	}
+	if info.CgroupVersion != "2" {
+		return engine.Machine{}, fmt.Errorf("this Docker uses cgroup version %s; version 2 is needed, to see what a memory limit ended", info.CgroupVersion)
+	}
+	arch, ok := architectures[info.Architecture]
+	if !ok {
+		return engine.Machine{}, fmt.Errorf("the processor architecture %s is not supported", info.Architecture)
+	}
+	return engine.Machine{Architecture: arch, Processors: info.NCPU, Memory: info.MemTotal}, nil
+}
+
+// Resolve asks the registry what a tag stands for and fetches that by its checksum, so the
+// tags the machine's owner uses stay as they are.
+func (e *Engine) Resolve(ctx context.Context, name string) (engine.Image, error) {
+	named, err := reference.ParseNormalizedNamed(name)
+	if err != nil {
+		return engine.Image{}, fmt.Errorf("the image %q: %w", name, err)
+	}
+	pinned, ok := named.(reference.Canonical)
+	if !ok {
+		found, err := e.api.DistributionInspect(ctx, reference.TagNameOnly(named).String(), client.DistributionInspectOptions{})
+		if err != nil {
+			return engine.Image{}, fmt.Errorf("asking the registry for %s: %w", name, err)
+		}
+		if pinned, err = reference.WithDigest(reference.TrimNamed(named), found.Descriptor.Digest); err != nil {
+			return engine.Image{}, fmt.Errorf("the image %q: %w", name, err)
+		}
+	}
+	have, err := e.api.ImageInspect(ctx, pinned.String())
+	if errdefs.IsNotFound(err) {
+		if err := e.fetch(ctx, pinned); err != nil {
+			return engine.Image{}, fmt.Errorf("fetching %s: %w", name, err)
+		}
+		have, err = e.api.ImageInspect(ctx, pinned.String())
+	}
+	if err != nil {
+		return engine.Image{}, fmt.Errorf("looking at %s: %w", name, err)
+	}
+	image := engine.Image{Name: pinned.String()}
+	if have.Config != nil {
+		image.User = have.Config.User
+	}
+	return image, nil
+}
+
+// fetch gets an image and gives it a name of tugg's, by which List finds it.
+func (e *Engine) fetch(ctx context.Context, image reference.Canonical) error {
+	r, err := e.api.ImagePull(ctx, image.String(), client.ImagePullOptions{})
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	if err := r.Wait(ctx); err != nil {
+		return err
+	}
+	_, err = e.api.ImageTag(ctx, client.ImageTagOptions{Source: image.String(), Target: e.image(engine.KindImage, image.Digest().Encoded())})
+	return err
+}
+
+// Import makes an image of one file.
+func (e *Engine) Import(ctx context.Context, environment, path string, program []byte) error {
+	if !engine.ValidID(environment) {
+		return fmt.Errorf("not the name of an environment: %q", environment)
+	}
+	name := e.image(engine.KindEnvironment, environment)
+	if _, err := e.api.ImageInspect(ctx, name); err == nil {
+		return nil
+	} else if !errdefs.IsNotFound(err) {
+		return fmt.Errorf("looking for the environment %s: %w", environment, err)
+	}
+	var files bytes.Buffer
+	w := tar.NewWriter(&files)
+	err := w.WriteHeader(&tar.Header{Name: strings.TrimPrefix(path, "/"), Mode: 0o755, Size: int64(len(program)), Typeflag: tar.TypeReg})
+	if err == nil {
+		_, err = w.Write(program)
+	}
+	if err := errors.Join(err, w.Close()); err != nil {
+		return err
+	}
+	r, err := e.api.ImageImport(ctx, client.ImageImportSource{Source: &files, SourceName: "-"}, name,
+		client.ImageImportOptions{Changes: e.changes(engine.KindEnvironment, environment)})
+	if err != nil {
+		return fmt.Errorf("importing the environment %s: %w", environment, err)
+	}
+	defer r.Close()
+	if _, err := io.Copy(io.Discard, r); err != nil {
+		return fmt.Errorf("importing the environment %s: %w", environment, err)
+	}
+	// The answer can contain an error although the request succeeded.
+	if _, err := e.api.ImageInspect(ctx, name); err != nil {
+		return fmt.Errorf("importing the environment %s: %w", environment, err)
+	}
+	return nil
+}
+
+func (e *Engine) changes(kind engine.Kind, id string) []string {
+	var all []string
+	for name, value := range e.labels(kind, id) {
+		all = append(all, "LABEL "+name+"="+value)
+	}
+	slices.Sort(all)
+	return all
+}
+
+func (e *Engine) mounts(mounts []engine.Mount) ([]mount.Mount, error) {
+	var all []mount.Mount
+	for _, m := range mounts {
+		if !engine.ValidID(m.Volume) {
+			return nil, fmt.Errorf("not the name of a volume: %q", m.Volume)
+		}
+		all = append(all, mount.Mount{
+			Type: mount.TypeVolume, Source: e.volume(m.Volume), Target: m.Path, ReadOnly: m.ReadOnly,
+			VolumeOptions: &mount.VolumeOptions{NoCopy: true, Labels: e.labels(engine.KindVolume, m.Volume)},
+		})
+	}
+	return all, nil
+}
+
+// create makes a container that runs a command as root, whatever the image says about how it
+// is to be used.
+func (e *Engine) create(ctx context.Context, kind engine.Kind, id, image string, config *container.Config, host *container.HostConfig) (string, error) {
+	config.Image = image
+	config.User = "0:0"
+	config.WorkingDir = "/"
+	config.StopSignal = "SIGTERM"
+	config.Healthcheck = &container.HealthConfig{Test: []string{"NONE"}}
+	config.Labels = e.labels(kind, id)
+	host.MemorySwap = host.Memory
+	host.CPUShares = share
+	r, err := e.api.ContainerCreate(ctx, client.ContainerCreateOptions{Name: e.container(id), Config: config, HostConfig: host})
+	return r.ID, err
+}
+
+// Begin creates the container and starts it. The engine lets only one have the name.
+func (e *Engine) Begin(ctx context.Context, a engine.Attempt) error {
+	if !engine.ValidID(a.ID) {
+		return fmt.Errorf("not the name of an attempt: %q", a.ID)
+	}
+	if len(a.Command) == 0 || a.Memory <= 0 || a.Processes <= 0 || len(a.Processors) == 0 {
+		return fmt.Errorf("the attempt %s has no command or lacks a limit", a.ID)
+	}
+	mounts, err := e.mounts(a.Mounts)
+	if err != nil {
+		return err
+	}
+	image := a.From.Image
+	if a.From.Environment != "" {
+		image = e.image(engine.KindEnvironment, a.From.Environment)
+	}
+	var set []string
+	for _, p := range a.Processors {
+		set = append(set, strconv.Itoa(p))
+	}
+	network := container.NetworkMode("none")
+	if a.Network {
+		network = "bridge"
+	}
+	host := &container.HostConfig{
+		Mounts: mounts, NetworkMode: network, LogConfig: logging,
+		Resources: container.Resources{Memory: a.Memory, CpusetCpus: strings.Join(set, ","), PidsLimit: &a.Processes},
+	}
+	_, err = e.create(ctx, engine.KindAttempt, a.ID, image, &container.Config{Entrypoint: a.Command[:1], Cmd: a.Command[1:]}, host)
+	switch {
+	case errdefs.IsNotFound(err):
+		return fmt.Errorf("starting the attempt %s from %s: %w", a.ID, image, engine.ErrUnknown)
+	case errdefs.IsConflict(err):
+		// It exists. It may have been created without being started, if the connection broke in between.
+		state, err := e.state(ctx, a.ID)
+		if err != nil {
+			return err
+		}
+		if state.Status != container.StateCreated {
+			return nil
+		}
+	case err != nil:
+		return fmt.Errorf("creating the attempt %s: %w", a.ID, err)
+	}
+	if _, err := e.api.ContainerStart(ctx, e.container(a.ID), client.ContainerStartOptions{}); err != nil {
+		return fmt.Errorf("starting the attempt %s: %w", a.ID, err)
+	}
+	return nil
+}
+
+func (e *Engine) state(ctx context.Context, attempt string) (*container.State, error) {
+	if !engine.ValidID(attempt) {
+		return nil, fmt.Errorf("not the name of an attempt: %q", attempt)
+	}
+	r, err := e.api.ContainerInspect(ctx, e.container(attempt), client.ContainerInspectOptions{})
+	if errdefs.IsNotFound(err) {
+		return nil, fmt.Errorf("the attempt %s: %w", attempt, engine.ErrUnknown)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("looking at the attempt %s: %w", attempt, err)
+	}
+	if r.Container.State == nil {
+		return nil, fmt.Errorf("looking at the attempt %s: Docker does not say what state it is in", attempt)
+	}
+	return r.Container.State, nil
+}
+
+func ended(s *container.State) bool {
+	return s.Status == container.StateExited || s.Status == container.StateDead
+}
+
+// End kills the container.
+func (e *Engine) End(ctx context.Context, attempt string) error {
+	state, err := e.state(ctx, attempt)
+	if err != nil {
+		return err
+	}
+	if ended(state) {
+		return nil
+	}
+	_, err = e.api.ContainerKill(ctx, e.container(attempt), client.ContainerKillOptions{Signal: "KILL"})
+	if err != nil {
+		// It may have ended in between.
+		if state, again := e.state(ctx, attempt); again == nil && ended(state) {
+			return nil
+		}
+		return fmt.Errorf("ending the attempt %s: %w", attempt, err)
+	}
+	waiting := e.api.ContainerWait(ctx, e.container(attempt), client.ContainerWaitOptions{Condition: container.WaitConditionNotRunning})
+	select {
+	case <-waiting.Result:
+		return nil
+	case err := <-waiting.Error:
+		return fmt.Errorf("waiting for the end of the attempt %s: %w", attempt, err)
+	}
+}
+
+// Keep commits the container.
+func (e *Engine) Keep(ctx context.Context, attempt, environment string) error {
+	if !engine.ValidID(environment) {
+		return fmt.Errorf("not the name of an environment: %q", environment)
+	}
+	state, err := e.state(ctx, attempt)
+	if err != nil {
+		return err
+	}
+	if !ended(state) {
+		return fmt.Errorf("keeping the attempt %s: %w", attempt, engine.ErrRunning)
+	}
+	_, err = e.api.ContainerCommit(ctx, e.container(attempt), client.ContainerCommitOptions{
+		Reference: e.image(engine.KindEnvironment, environment), Changes: e.changes(engine.KindEnvironment, environment),
+	})
+	if err != nil {
+		return fmt.Errorf("keeping the attempt %s: %w", attempt, err)
+	}
+	return nil
+}
+
+// List asks for everything with tugg's label, and for the images fetched for it.
+func (e *Engine) List(ctx context.Context) ([]engine.Item, error) {
+	var all []engine.Item
+	containers, err := e.api.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: e.mine()})
+	if err != nil {
+		return nil, fmt.Errorf("listing containers: %w", err)
+	}
+	for _, c := range containers.Items {
+		running := c.State != container.StateExited && c.State != container.StateDead
+		all = append(all, engine.Item{Kind: engine.Kind(c.Labels[labelKind]), ID: c.Labels[labelID], Running: running})
+	}
+	images, err := e.api.ImageList(ctx, client.ImageListOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("listing images: %w", err)
+	}
+	for _, i := range images.Items {
+		if i.Labels[labelOwner] == e.owner {
+			all = append(all, engine.Item{Kind: engine.KindEnvironment, ID: i.Labels[labelID]})
+		}
+		for _, tag := range i.RepoTags {
+			if id, ok := strings.CutPrefix(tag, e.image(engine.KindImage, "")); ok {
+				all = append(all, engine.Item{Kind: engine.KindImage, ID: id})
+			}
+		}
+	}
+	volumes, err := e.api.VolumeList(ctx, client.VolumeListOptions{Filters: e.mine()})
+	if err != nil {
+		return nil, fmt.Errorf("listing volumes: %w", err)
+	}
+	for _, v := range volumes.Items {
+		all = append(all, engine.Item{Kind: engine.KindVolume, ID: v.Labels[labelID]})
+	}
+	return all, nil
+}
+
+// Remove deletes an item.
+func (e *Engine) Remove(ctx context.Context, item engine.Item) error {
+	if !engine.ValidID(item.ID) {
+		return fmt.Errorf("not the name of an item: %q", item.ID)
+	}
+	var err error
+	switch item.Kind {
+	case engine.KindAttempt, engine.KindTalk:
+		// The volumes are the unnamed ones that an image declares.
+		_, err = e.api.ContainerRemove(ctx, e.container(item.ID), client.ContainerRemoveOptions{Force: true, RemoveVolumes: true})
+	case engine.KindEnvironment:
+		err = e.removeEnvironment(ctx, item.ID)
+	case engine.KindImage:
+		err = e.removeImage(ctx, item.ID)
+	case engine.KindVolume:
+		_, err = e.api.VolumeRemove(ctx, e.volume(item.ID), client.VolumeRemoveOptions{})
+	default:
+		return fmt.Errorf("not a kind of item: %q", item.Kind)
+	}
+	if err != nil && !errdefs.IsNotFound(err) {
+		return fmt.Errorf("removing the %s %s: %w", item.Kind, item.ID, err)
+	}
+	return nil
+}
+
+// removeEnvironment also deletes images that lost their name because the environment was made
+// a second time.
+func (e *Engine) removeEnvironment(ctx context.Context, id string) error {
+	images, err := e.api.ImageList(ctx, client.ImageListOptions{Filters: e.mine().Add("label", labelID+"="+id)})
+	if err != nil {
+		return err
+	}
+	for _, i := range images.Items {
+		if _, err := e.api.ImageRemove(ctx, i.ID, client.ImageRemoveOptions{Force: true, PruneChildren: true}); err != nil && !errdefs.IsNotFound(err) {
+			return err
+		}
+	}
+	return nil
+}
+
+// removeImage takes tugg's name away, and deletes the image if the machine's owner has not
+// given it one.
+func (e *Engine) removeImage(ctx context.Context, id string) error {
+	name := e.image(engine.KindImage, id)
+	have, err := e.api.ImageInspect(ctx, name)
+	if err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(have.RepoTags, func(tag string) bool { return tag != name }) {
+		_, err := e.api.ImageRemove(ctx, have.ID, client.ImageRemoveOptions{Force: true, PruneChildren: true})
+		return err
+	}
+	_, err = e.api.ImageRemove(ctx, name, client.ImageRemoveOptions{PruneChildren: true})
+	return err
+}

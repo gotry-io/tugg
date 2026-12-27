@@ -38,6 +38,15 @@ Applies to code, comments, tests and documents.
 
 Understand a problem before changing anything: whether it is one, why it happens, what else shares the cause. Then fix the cause once for the whole class, not the case that was seen. A bug fix starts with a test that reproduces it.
 
+## Commands
+
+```bash
+make check        # format, vet, staticcheck and all tests, with the Docker of this machine
+make interrupted  # shuts down an engine and cuts its power, in a container with all rights
+```
+
+Where Docker Hub cannot be reached, `TUGG_TEST_IMAGE` and `TUGG_TEST_DOCKER_IMAGE` name the images elsewhere. A test that was skipped says so; a check with skipped tests is reported as such.
+
 ## Working with the owner
 
 - The owner does not review code. Explain in plain Chinese what changed, why and how it was verified; say what was not verified.

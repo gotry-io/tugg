@@ -7,12 +7,12 @@ An engine runs attempts on a worker. tugg knows engines through the operations b
 | Operation | What it does |
 |---|---|
 | `Describe` | Processor architecture, processors and memory available to containers |
-| `Resolve` | The checksum of an image's tag |
-| `Import` | Takes the runner as an image |
+| `Resolve` | Finds the checksum an image's tag stands for, makes sure the worker has that image, and says as which user its commands run |
+| `Import` | Makes an environment that holds one executable, the runner |
 | `Talk` | Starts a short container and connects to its input and output, for sending and receiving files |
-| `Begin` | Starts an attempt: environment, command, limits, network, volumes. It goes on without a connection |
+| `Begin` | Starts an attempt: environment, command, limits, network, volumes. It goes on without a connection. The command starts as root, and the runner changes to the image's user |
 | `Follow` | The log from a given position, then that the attempt has ended |
-| `Keep` | Makes an environment out of an ended attempt |
+| `Keep` | Makes an environment out of an ended attempt, without its volumes |
 | `End` | Ends an attempt by force |
 | `List` | What tugg has placed on this worker |
 | `Remove` | Deletes one of these |
@@ -23,7 +23,7 @@ An environment is made by running a command and keeping what it leaves. There is
 
 ## What every engine has to hold
 
-These are tests in `internal/engine/enginetest`. An engine that does not pass them all is not used.
+These are tests in `internal/engine/enginetest`. An engine that does not pass them all is not used. They run with the real runner. `make check` tests all but the shutdown and the power cut; `make interrupted` tests those with an engine inside a container. That is as close as it gets without pulling a plug: what the kernel had not yet written to the disk is not lost.
 
 1. An attempt that did not run to its end leaves no record of an ending, whether tugg ended it, the engine was shut down or the power failed.
 2. A record that exists survives all of these.
@@ -43,10 +43,13 @@ Names of containers and images, the engine's own codes and its error texts stay 
 ## Docker
 
 - The engine's socket is forwarded over SSH. Docker's own command does something similar for `ssh://` addresses, but needs the `docker` command in the worker's search path; forwarding needs only the socket.
-- The log is read again from the last time stamp, and lines already seen are dropped (rule 4).
-- `Keep` is a commit.
+- An image is fetched by its checksum, so the tags the machine's owner uses stay as they are. tugg gives it a name of its own, and removes the image with it if the owner has not named it too.
+- After a broken connection, the log is read again from a minute before its newest entry, and the entries seen are counted off (rule 4). The two outputs of a command are written down side by side, so the times in a log are not quite in order.
+- `Keep` is a commit. It does not contain directories that the base image declares as volumes, such as the data directory of a database image.
+- cgroup version 2 is needed, which every current Linux distribution has.
+- Steps get a quarter of the usual claim on processors, so that the owner's containers come first.
 
-Tested with a prototype in December 2026, with Docker 29.10.2 over SSH from another computer: rule 1 for a requested stop, rules 3, 4 and 7, the count in rule 5, and that a kept environment has all files.
+It passes all tests with Docker 29.10.2, December 2026.
 
 ## Other engines
 

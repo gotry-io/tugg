@@ -32,7 +32,7 @@ A tool that ignores a missing file without a word hides a forgotten input. Descr
 ## Files
 
 - Files are placed in `/work`, the same path everywhere, because tools write absolute paths into what they install.
-- **Every file gets the time at which it is placed.** Go's test cache and make compare times. With a fixed time for all files, Go 1.27 answered `ok (cached)` for a test whose data file had changed at the same length. With the time of placing, everything counts as new, and a cache can only cost time.
+- **All files get the time at which they are placed, the same for all.** Go's test cache and make compare times. With a fixed time for all files, Go 1.27 answered `ok (cached)` for a test whose data file had changed at the same length. With the time of placing, everything counts as new, and a cache can only cost time. Since no file of the project is newer than another, make does not rebuild one that is in the repository because it happened to be written first.
 - A worker keeps the files it has received, and only the missing ones are sent ([runner.md](runner.md#files)).
 
 ## Environment
