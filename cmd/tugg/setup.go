@@ -27,6 +27,7 @@ type service struct {
 	content string
 	start   [][]string
 	stop    [][]string
+	log     string // the command that shows what the coordinator says
 }
 
 func (c *command) service() (service, error) {
@@ -61,6 +62,7 @@ func (c *command) service() (service, error) {
 `,
 			start: [][]string{{"launchctl", "bootstrap", domain, file}},
 			stop:  [][]string{{"launchctl", "bootout", domain + "/" + name}},
+			log:   "cat " + filepath.Join(c.dir, "coordinator.log"),
 		}, nil
 	case "linux":
 		if strings.ContainsAny(program, " \"\\%\n") {
@@ -79,6 +81,7 @@ WantedBy=default.target
 `,
 			start: [][]string{{"systemctl", "--user", "daemon-reload"}, {"systemctl", "--user", "enable", "--now", "tugg.service"}},
 			stop:  [][]string{{"systemctl", "--user", "disable", "--now", "tugg.service"}},
+			log:   "journalctl --user --unit tugg",
 		}, nil
 	}
 	return service{}, fmt.Errorf("tugg cannot set up a service on %s; use: tugg coordinator", runtime.GOOS)
@@ -143,7 +146,10 @@ func (c *command) restart(ctx context.Context, s service) error {
 	var err error
 	for range 20 { // just after it was stopped, launchd can refuse to start it
 		if err = all(ctx, s.start); err == nil {
-			return c.answers(ctx, true, 10*time.Second)
+			if err = c.answers(ctx, true, 10*time.Second); err != nil {
+				err = fmt.Errorf("%w; %s shows what it says", err, s.log)
+			}
+			return err
 		}
 		select {
 		case <-time.After(500 * time.Millisecond):
@@ -151,7 +157,7 @@ func (c *command) restart(ctx context.Context, s service) error {
 			return ctx.Err()
 		}
 	}
-	return err
+	return fmt.Errorf("the service does not start; without it, tugg coordinator runs the coordinator in a terminal: %w", err)
 }
 
 func (c *command) halt(ctx context.Context, s service) error {
@@ -192,7 +198,7 @@ func (c *command) setup(ctx context.Context, args []string) error {
 		return err
 	}
 	if err := c.restart(ctx, s); err != nil {
-		return fmt.Errorf("the coordinator does not start; what it says is in %s: %w", filepath.Join(c.dir, "coordinator.log"), err)
+		return err
 	}
 	if again {
 		c.say("The coordinator runs again. What runs on workers has gone on.")
