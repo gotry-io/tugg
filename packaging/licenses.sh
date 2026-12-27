@@ -3,6 +3,8 @@
 set -eu
 cd "$(dirname "$0")/.."
 
+go mod download # go list names no directory for a module that is not here
+
 show() {
     printf '\n%s\n----------------------------------------\n\n' "$1"
     cat "$2"

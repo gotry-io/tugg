@@ -44,3 +44,5 @@ A job has the permissions it needs and no other. The only secret is the website'
 1. Give the version its section in `CHANGELOG.md`, with the date, and commit.
 2. When CI has passed on that commit: `git tag -s v0.1.0 -m "tugg 0.1.0"`, and push the tag.
 3. When the workflow has ended, install it with the command above and run a task.
+
+A tag whose run failed stays without a release, because tags cannot be moved. After the fix, the changes come out as the next version.

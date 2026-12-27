@@ -4,7 +4,7 @@ User-visible changes by version. Versions follow [Semantic Versioning](https://s
 
 ## [Unreleased]
 
-## [0.1.0] - 2026-12-27
+## [0.1.1] - 2026-12-27
 
 The first version. It runs a command of your project in a container, on one of your machines.
 
