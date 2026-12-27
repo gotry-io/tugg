@@ -15,7 +15,7 @@ The notes are the version's section of `CHANGELOG.md`; without one, there is no 
 ## Installing
 
 ```bash
-curl -fsSL https://github.com/gotry-io/tugg/releases/latest/download/install.sh | sh
+curl -fsSL https://tugg.gotry.io/install.sh | sh
 ```
 
 The script holds the version and the checksums of its archives. It downloads the one for this system, compares, puts the program into `~/.local/bin` in one step and runs `tugg setup`, which shows what it will place and asks. Without a terminal it says how to do that later. It needs neither root nor a package manager, and [the only list](../architecture.md#what-tugg-places-on-a-machine) of what is placed stays as it is.
