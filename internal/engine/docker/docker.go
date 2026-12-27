@@ -5,6 +5,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -47,18 +48,26 @@ type Engine struct {
 
 var _ engine.Engine = (*Engine)(nil)
 
-// New uses the Docker that listens on a Unix socket of this machine, which may lead to another
-// one. The installation keeps apart what several installations of tugg place on one worker.
-func New(installation, socket string) (*Engine, error) {
+// A Dial connects to a Docker.
+type Dial func(context.Context) (net.Conn, error)
+
+// Socket connects to the Docker that listens on a Unix socket of this machine.
+func Socket(path string) Dial {
+	return func(ctx context.Context) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "unix", path)
+	}
+}
+
+// New uses the Docker that a function connects to. The installation keeps apart what several
+// installations of tugg place on one worker.
+func New(installation string, dial Dial) (*Engine, error) {
 	if !engine.ValidID(installation) {
 		return nil, fmt.Errorf("not the name of an installation: %q", installation)
 	}
-	var dialer net.Dialer
 	api, err := client.New(
-		client.WithHost("unix://"+socket),
-		client.WithDialContext(func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return dialer.DialContext(ctx, "unix", socket)
-		}))
+		client.WithHost("unix:///docker"), // without a meaning, since the function connects
+		client.WithDialContext(func(ctx context.Context, _, _ string) (net.Conn, error) { return dial(ctx) }))
 	if err != nil {
 		return nil, err
 	}
@@ -94,14 +103,11 @@ func (e *Engine) Describe(ctx context.Context) (engine.Machine, error) {
 	if info.OSType != "linux" {
 		return engine.Machine{}, fmt.Errorf("this Docker runs %s containers; Linux containers are needed", info.OSType)
 	}
-	if info.CgroupVersion != "2" {
-		return engine.Machine{}, fmt.Errorf("this Docker uses cgroup version %s; version 2 is needed, to see what a memory limit ended", info.CgroupVersion)
-	}
 	arch, ok := architectures[info.Architecture]
 	if !ok {
 		return engine.Machine{}, fmt.Errorf("the processor architecture %s is not supported", info.Architecture)
 	}
-	return engine.Machine{Architecture: arch, Processors: info.NCPU, Memory: info.MemTotal}, nil
+	return engine.Machine{ID: info.ID, Architecture: arch, Processors: info.NCPU, Memory: info.MemTotal}, nil
 }
 
 // Resolve asks the registry what a tag stands for and fetches that by its checksum, so the
@@ -331,6 +337,47 @@ func (e *Engine) End(ctx context.Context, attempt string) error {
 	}
 }
 
+// OutOfMemory reads what Docker has noted. It is told by the kernel at the moment it happens,
+// also about a process whose parent goes on.
+func (e *Engine) OutOfMemory(ctx context.Context, attempt string) (bool, error) {
+	state, err := e.state(ctx, attempt)
+	if err != nil {
+		return false, err
+	}
+	if !ended(state) {
+		return false, fmt.Errorf("the memory of the attempt %s: %w", attempt, engine.ErrRunning)
+	}
+	return state.OOMKilled, nil
+}
+
+// Measure has Docker look twice, one second apart.
+func (e *Engine) Measure(ctx context.Context, attempt string) (engine.Use, error) {
+	if !engine.ValidID(attempt) {
+		return engine.Use{}, fmt.Errorf("not the name of an attempt: %q", attempt)
+	}
+	r, err := e.api.ContainerStats(ctx, e.container(attempt), client.ContainerStatsOptions{IncludePreviousSample: true})
+	if errdefs.IsNotFound(err) {
+		return engine.Use{}, fmt.Errorf("the attempt %s: %w", attempt, engine.ErrUnknown)
+	}
+	if err != nil {
+		return engine.Use{}, fmt.Errorf("measuring the attempt %s: %w", attempt, err)
+	}
+	defer r.Body.Close()
+	var s container.StatsResponse
+	if err := json.NewDecoder(r.Body).Decode(&s); err != nil {
+		return engine.Use{}, fmt.Errorf("measuring the attempt %s: %w", attempt, err)
+	}
+	files, ok := s.MemoryStats.Stats["inactive_file"]
+	if !ok {
+		files = s.MemoryStats.Stats["total_inactive_file"] // the older way of counting
+	}
+	u := engine.Use{Memory: max(0, int64(s.MemoryStats.Usage)-int64(files))}
+	if d := s.Read.Sub(s.PreRead); !s.PreRead.IsZero() && d > 0 && s.CPUStats.CPUUsage.TotalUsage > s.PreCPUStats.CPUUsage.TotalUsage {
+		u.Processors = float64(s.CPUStats.CPUUsage.TotalUsage-s.PreCPUStats.CPUUsage.TotalUsage) / float64(d)
+	}
+	return u, nil
+}
+
 // Keep commits the container.
 func (e *Engine) Keep(ctx context.Context, attempt, environment string) error {
 	if !engine.ValidID(environment) {
@@ -465,15 +512,22 @@ func (e *Engine) removeName(ctx context.Context, name string) error {
 	return nil
 }
 
-// FindSocket is a shell script that writes where Docker listens on a machine.
-const FindSocket = `
+// Find is a shell script that writes how Docker is reached on a machine: "socket" and its path,
+// or "command" and one whose input and output are a connection. The command is for an account
+// that may use Docker only through sudo, and may do so without a password.
+const Find = `
 for s in /var/run/docker.sock "$HOME/.orbstack/run/docker.sock" "$HOME/.docker/run/docker.sock" \
 	"$HOME/.colima/default/docker.sock" "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/docker.sock"; do
 	if [ -S "$s" ]; then
-		if [ -w "$s" ]; then echo "$s"; exit 0; fi
+		if [ -w "$s" ]; then echo "socket $s"; exit 0; fi
 		closed=$s
 	fi
 done
+if [ -n "$closed" ]; then
+	for d in docker /usr/local/bin/docker /usr/bin/docker; do
+		if sudo -n "$d" version >/dev/null 2>&1; then echo "command sudo -n $d system dial-stdio"; exit 0; fi
+	done
+fi
 if [ -n "$closed" ]; then echo "this account may not use the Docker that listens on $closed" >&2
 else echo "no running Docker was found" >&2; fi
 exit 1

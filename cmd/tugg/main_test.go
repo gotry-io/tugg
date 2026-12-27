@@ -3,17 +3,22 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/gotry-io/tugg/internal/api"
 	"github.com/gotry-io/tugg/internal/ledger"
+	"github.com/gotry-io/tugg/internal/ssh"
 )
 
 var program = sync.OnceValues(func() (string, error) {
@@ -53,8 +58,9 @@ func newPlace(t *testing.T, commands string) *place {
 	return newPlaceOn(t, "local", commands)
 }
 
-func newPlaceOn(t *testing.T, worker, commands string, env ...string) *place {
+func newPlaceOn(t *testing.T, address, commands string, env ...string) *place {
 	t.Helper()
+	worker := ssh.Host(address)
 	if _, err := os.Stat("/var/run/docker.sock"); err != nil {
 		t.Skipf("Docker does not run here: %v", err)
 	}
@@ -67,6 +73,7 @@ func newPlaceOn(t *testing.T, worker, commands string, env ...string) *place {
 		t.Fatal(err)
 	}
 	p := &place{t: t, program: to, dir: dir, project: t.TempDir(), env: append(append(os.Environ(), "TUGG_DIR="+dir), env...)}
+	p.idle()
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	image := os.Getenv("TUGG_TEST_IMAGE")
 	if image == "" {
@@ -75,7 +82,8 @@ func newPlaceOn(t *testing.T, worker, commands string, env ...string) *place {
 	p.write("tugg.toml", `
 [environment]
 image = "`+image+`"
-caches = ["/cache"]
+caches = ["/cache", "own"]
+shared-caches = ["/shared"]
 [[environment.install]]
 run = "echo a tool > /usr/local/bin/tool; cat lock >> /usr/local/bin/tool"
 files = ["lock"]
@@ -87,6 +95,9 @@ files = ["lock"]
 	p.start()
 	t.Cleanup(func() {
 		p.t = t
+		if _, err := os.Stat(p.dir); err != nil {
+			return // the test has uninstalled it
+		}
 		if p.coordinator == nil {
 			p.start()
 		}
@@ -102,10 +113,33 @@ files = ["lock"]
 			}
 		}
 	})
-	if out, code := p.tugg("worker", "add", worker, "--memory", "1GB", "--cpus", "2"); code != 0 {
+	if out, code := p.tugg("worker", "add", address, "--memory", "1GB", "--cpus", "2"); code != 0 {
 		t.Fatalf("adding a worker: %s", out)
 	}
 	return p
+}
+
+// idle makes the machine look idle to the coordinator, because a step would wait while these
+// tests, which run side by side, keep it busy. It replaces what tells the load: top on macOS, and
+// on Linux head, which reads /proc/stat.
+func (p *place) idle() {
+	p.t.Helper()
+	bin := p.t.TempDir()
+	for name, script := range map[string]string{
+		"top":  "echo 'CPU usage: 0.0% user, 0.0% sys, 100.0% idle'",
+		"head": "echo cpu 0 0 0 $(date +%s%N) 0 0 0 0 0 0",
+	} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
+			p.t.Fatal(err)
+		}
+	}
+	path := ""
+	for _, one := range p.env {
+		if value, ok := strings.CutPrefix(one, "PATH="); ok {
+			path = value
+		}
+	}
+	p.env = append(p.env, "PATH="+bin+":"+path)
 }
 
 func (p *place) installation() string {
@@ -201,6 +235,9 @@ func TestTasks(t *testing.T) {
 	p := newPlace(t, `
 [command."sh build"]
 outputs = ["dist/**"]
+[command."sh both"]
+memory = "64MB"
+cpus = 1
 [command.short]
 run = "echo began; sleep 60"
 timeout = "1s"
@@ -229,6 +266,27 @@ outputs = ["nowhere/*"]
 	p.expect(0, []string{"one"}, "sh", "-c", "cat data; cp data /cache/")
 	p.write("data", "two")
 	p.expect(0, []string{"onetwo"}, "sh", "-c", "cat /cache/data data")
+
+	// One in the project belongs to one step at a time, and the next one finds what it has left.
+	// One that is shared is there for another project too, and the others are not.
+	p.write("own/seen", "not a part of the project's files\n")
+	p.write(".gitignore", "own\n")
+	p.expect(0, nil, "sh", "-c", "[ ! -e own/seen ] && echo first > own/mine && echo first > /shared/file")
+	p.write("both", "exec 9>>own/lock; flock -n 9 && sleep 2")
+	var both sync.WaitGroup
+	for range 2 {
+		both.Go(func() {
+			p.expect(0, nil, "sh", "both")
+		})
+	}
+	both.Wait()
+	p.expect(0, []string{"first"}, "sh", "-c", "[ ! -e own/lock ] || cat own/mine")
+	other := *p
+	other.project = t.TempDir()
+	if text, err := exec.Command("sh", "-c", `cp "$1/tugg.toml" "$1/lock" "$2" && git -C "$2" init --quiet`, "sh", p.project, other.project).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, text)
+	}
+	other.expect(0, []string{"first"}, "sh", "-c", "[ ! -e own/mine ] && [ ! -e /cache/data ] && cat /shared/file")
 
 	p.expect(7, []string{"to the error output", "exit code 7"}, "sh", "-c", "echo to the error output >&2; exit 7")
 	p.expect(127, []string{"nonsense"}, "nonsense")
@@ -431,4 +489,87 @@ func TestTheCoordinatorIsKilled(t *testing.T) {
 		t.Errorf("who watched saw this, and exit code %d:\n%s", c.ProcessState.ExitCode(), out.String())
 	}
 	p.expect(5, []string{lines, "exit code 5"}, "log", "1")
+}
+
+// Labels say where a command runs, and what the workers do can be seen.
+func TestLabelsAndStatus(t *testing.T) {
+	t.Parallel()
+	p := newPlace(t, "[command.\"echo there\"]\non = [\"fast\"]\n")
+	p.expect(0, []string{"home fast", "local"}, "worker", "add", "local", "--label", "home,fast", "--cpus", "2", "--memory", "1GB")
+	p.expect(0, []string{"there"}, "echo", "there")
+	p.expect(0, []string{"here"}, "--on", "home", "echo", "here")
+	p.expect(0, []string{"here"}, "--on", "local,"+runtime.GOARCH, "echo", "here")
+	p.expect(unfinished, []string{"no worker is labeled gpu", "local (" + runtime.GOARCH + ", home, fast)"}, "run", "--on", "gpu", "--", "echo", "nowhere")
+	p.expect(unfinished, []string{"cannot be the name or a label"}, "worker", "add", "local", "--label", "a b")
+	p.expect(unfinished, []string{"is the name of the worker at local"}, "worker", "add", "worker.example.com", "--name", "local")
+
+	// Both processors are taken, so the second one waits, and says for what.
+	first, second := p.command("sh", "-c", "echo began; while [ ! -e /cache/go-on ]; do :; done"), p.command("echo", "second")
+	if err := first.Start(); err != nil {
+		t.Fatal(err)
+	}
+	p.waitFor("5", "began")
+	if err := second.Start(); err != nil {
+		t.Fatal(err)
+	}
+	p.waitFor("6", "Waiting for other steps on local.")
+	out := p.expect(0, []string{"2 of 2", "1.0 of 1.0 GB", "Task 6: Waiting for other steps on local.", "running the command"}, "status")
+	if !regexp.MustCompile(`local +5 +.*[012]\.[0-9] / 2 +0\.0 / 1\.0 GB`).MatchString(out) {
+		t.Errorf("the status does not say what task 5 uses:\n%s", out)
+	}
+	var data struct {
+		Workers []api.Worker
+		Tasks   []api.Task
+	}
+	if err := json.Unmarshal([]byte(p.expect(0, nil, "status", "--json")), &data); err != nil || len(data.Workers) != 1 || len(data.Tasks) != 6 {
+		t.Errorf("as data: %+v, %v", data, err)
+	} else if s := data.Workers[0].Steps; len(s) != 1 || s[0].Task != 5 || s[0].Now == nil || data.Workers[0].Load.Processors == 0 || data.Tasks[5].State != api.Waiting {
+		t.Errorf("as data: %+v", data)
+	}
+	p.expect(unfinished, []string{"runs a step"}, "worker", "remove", "local")
+	p.expect(unfinished, []string{"runs a step"}, "worker", "add", "local")
+	p.expect(0, nil, "cancel", "5")
+	_ = first.Wait()
+	if err := second.Wait(); err != nil {
+		t.Errorf("the second task ended with %v", err)
+	}
+}
+
+// Uninstalling removes everything, on the workers too, although the coordinator does not run and
+// a task has not ended. If a worker does not answer, nothing is lost.
+func TestUninstall(t *testing.T) {
+	t.Parallel()
+	env, pids := fakeSSH(t)
+	p := newPlaceOn(t, "worker.example.com", "", env...)
+	c := p.command("sh", "-c", "echo began; sleep 100")
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	p.waitFor("1", "began")
+	p.expect(unfinished, []string{"runs in a terminal"}, "uninstall", "--yes")
+	p.stop(os.Kill)
+	_ = c.Process.Kill()
+	_ = c.Wait()
+	away := filepath.Join(pids, "away")
+	if err := os.WriteFile(away, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p.expect(unfinished, []string{"worker.example.com has to answer", "Host is down", "Nothing was deleted on this computer"}, "uninstall", "--yes")
+	if err := os.Remove(away); err != nil {
+		t.Fatal(err)
+	}
+	label := "label=tugg=" + p.installation()
+	if len(askDocker("ps", "--all", "--quiet", "--filter", label)) == 0 {
+		t.Error("the container is gone, although its worker did not answer")
+	}
+	p.expect(0, []string{"on worker.example.com is removed", p.dir}, "uninstall", "--yes")
+	if _, err := os.Stat(p.dir); err == nil {
+		t.Error("its directory is still there")
+	}
+	for _, list := range [][]string{{"ps", "--all"}, {"volume", "ls"}, {"images", "--all"}} {
+		if left := askDocker(append(list, "--quiet", "--filter", label)...); len(left) > 0 {
+			t.Errorf("docker %v still has %s", list, left)
+		}
+	}
+	p.expect(0, []string{"nothing of tugg"}, "uninstall", "--yes")
 }

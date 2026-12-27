@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/gotry-io/tugg/internal/api"
-	"github.com/gotry-io/tugg/internal/engine"
 	"github.com/gotry-io/tugg/internal/ledger"
 	"github.com/gotry-io/tugg/internal/runner"
 )
@@ -141,65 +140,102 @@ func TestExpect(t *testing.T) {
 func TestRoom(t *testing.T) {
 	r := newRoom(10, 4)
 	nobody := func() {}
-	claim := func(n need) (share, func()) {
+	get := func(n need) *claim {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 		defer cancel()
-		s, release, err := r.claim(ctx, n, nobody)
-		if err != nil {
+		c := &claim{}
+		if err := r.claim(ctx, c, n, time.Minute, nobody); err != nil {
 			t.Fatal(err)
 		}
-		return s, release
+		return c
 	}
-	a, releaseA := claim(need{4, 2})
-	b, releaseB := claim(need{4, 1})
-	if a.memory != 4 || !slices.Equal(a.processors, []int{0, 1}) || !slices.Equal(b.processors, []int{2}) {
-		t.Errorf("got %+v and %+v", a, b)
+	a, b := get(need{4, 2}), get(need{4, 1})
+	if a.share.memory != 4 || !slices.Equal(a.share.processors, []int{0, 1}) || !slices.Equal(a.share.spare, []int{2, 3}) ||
+		!slices.Equal(b.share.processors, []int{2}) || !slices.Equal(b.share.spare, []int{3}) {
+		t.Errorf("got %+v and %+v", a.share, b.share)
 	}
 	// A step that nobody has measured waits until it is alone. A small one behind it does not
 	// pass it.
 	order := make(chan string, 2)
-	releases := make(chan func(), 2)
-	for name, n := range map[string]need{"all": {0, 0}} {
-		go func() {
-			s, release, err := r.claim(t.Context(), n, func() { order <- "waiting" })
-			if err != nil || s.memory != 10 || len(s.processors) != 4 {
-				t.Errorf("%s got %+v, %v", name, s, err)
-			}
-			order <- name
-			releases <- release
-		}()
-	}
+	all := &claim{}
+	go func() {
+		if err := r.claim(t.Context(), all, need{}, time.Minute, func() { order <- "waiting" }); err != nil || all.share.memory != 10 || len(all.share.processors) != 4 {
+			t.Errorf("got %+v, %v", all.share, err)
+		}
+		order <- "all"
+	}()
 	if got := <-order; got != "waiting" {
 		t.Fatal(got)
 	}
 	ctx, cancel := context.WithTimeoutCause(t.Context(), 50*time.Millisecond, errCanceled)
 	defer cancel()
-	if _, _, err := r.claim(ctx, need{1, 1}, nobody); !errors.Is(err, errCanceled) {
+	if err := r.claim(ctx, &claim{}, need{1, 1}, 0, nobody); !errors.Is(err, errCanceled) {
 		t.Errorf("a small step passed a large one that waits: %v", err)
 	}
-	releaseA()
-	releaseA() // counts once
+	r.release(a)
+	r.release(a) // counts once
 	select {
 	case got := <-order:
 		t.Fatalf("%s while another step still ran", got)
 	case <-time.After(50 * time.Millisecond):
 	}
-	releaseB()
+	if r.close() {
+		t.Error("it can be closed while steps run")
+	}
+	r.release(b)
 	if got := <-order; got != "all" {
 		t.Fatal(got)
 	}
-	(<-releases)()
+	r.release(all)
 	// More than there is becomes all there is.
-	_, release := claim(need{99, 99})
-	release()
-	release = r.occupy(9)
-	if _, _, err := r.claim(ctx, need{2, 1}, nobody); err == nil {
+	r.release(get(need{99, 99}))
+	before := &claim{}
+	r.occupy(before, 9)
+	if err := r.claim(ctx, &claim{}, need{2, 1}, 0, nobody); err == nil {
 		t.Error("the memory of a step from before a restart was given away")
 	}
-	release()
-	if s, _ := claim(need{10, 1}); s.memory != 10 {
-		t.Errorf("got %+v", s)
+	r.release(before)
+	last := get(need{10, 1})
+	if last.share.memory != 10 {
+		t.Errorf("got %+v", last.share)
+	}
+	r.release(last)
+	limited := &claim{most: 3}
+	if err := r.claim(t.Context(), limited, need{1, 2}, 0, nobody); err != nil || !slices.Equal(limited.share.spare, []int{2}) {
+		t.Errorf("with a limit of 3, it got %+v, %v", limited.share, err)
+	}
+	r.release(limited)
+	if !r.close() || r.expect(&claim{}) {
+		t.Error("an empty one cannot be closed, or takes steps then")
+	}
+}
+
+func TestWhenThereIsRoom(t *testing.T) {
+	r := newRoom(10, 4)
+	for _, c := range []struct {
+		n     need
+		takes time.Duration
+	}{{need{4, 1}, 3 * time.Minute}, {need{5, 1}, time.Minute}} {
+		if err := r.claim(t.Context(), &claim{}, c.n, c.takes, func() {}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	other := &claim{need: need{1, 1}, takes: 10 * time.Minute}
+	for name, c := range map[string]struct {
+		n     need
+		ahead []*claim
+		want  time.Duration
+	}{
+		"it fits":                        {need{1, 2}, nil, 0},
+		"after the short one":            {need{5, 1}, nil, time.Minute},
+		"after both":                     {need{}, nil, 3 * time.Minute},
+		"one before it takes the place":  {need{1, 1}, []*claim{other}, time.Minute},
+		"after both and one before that": {need{}, []*claim{other}, 13 * time.Minute},
+	} {
+		if got := r.when(c.n, c.ahead); (got-c.want).Abs() > time.Second || (got == 0) != (c.want == 0) {
+			t.Errorf("%s: there is room in %v, want %v", name, got, c.want)
+		}
 	}
 }
 
@@ -287,7 +323,7 @@ func away(t *testing.T, dir string) *Coordinator {
 	t.Helper()
 	c, err := Open(Options{
 		Dir:     dir,
-		Connect: func(context.Context, ledger.Worker) (engine.Engine, error) { return nil, errors.New("nobody is there") },
+		Connect: func(context.Context, ledger.Worker) (Machine, error) { return nil, errors.New("nobody is there") },
 		Runner:  func(string) ([]byte, error) { return []byte("a program"), nil },
 	})
 	if err != nil {

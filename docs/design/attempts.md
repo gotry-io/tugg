@@ -36,7 +36,7 @@ The command line can ask at the moment in which the coordinator is killed.
 - **A task.** Whether it was recorded cannot be known without an answer. The command line gives every request a random key and sends it again when the coordinator is back. The same key makes no second task. If no coordinator answers from the beginning, the command line says so and does not wait.
 - **Canceling** is recorded before it is answered. The next coordinator ends the task, whether or not the worker answers.
 - **Outputs** are asked for again until they have arrived.
-- **The connection to a worker** ends together with the coordinator, however that ends: `ssh` runs `cat` on the worker, whose input the system closes. (With `ssh -N`, it stays for good.)
+- **The connection to a worker** ends together with the coordinator, however that ends: `ssh` runs a small loop on the worker, whose input the system closes. (With `ssh -N`, it stays for good.) Each line sent to the loop makes it say how busy the machine is.
 
 ## How an attempt ends
 
@@ -60,9 +60,10 @@ Steps that were done stay done.
 
 ## A worker that does not answer
 
-A closed laptop does not end its containers. They stand still and go on when it is opened. Not answering is therefore not an interruption: the attempt stays, the task says since when the worker has not answered, and the coordinator keeps trying. In stage 1, with one worker, there is nowhere else to go.
+A closed laptop does not end its containers. They stand still and go on when it is opened. Not answering is therefore not an interruption: the attempt stays, the task says that the worker does not answer, and the coordinator keeps trying. A task that has not begun there takes another worker.
 
 - **What the task says** is what `ssh` or the engine reported, and since when. Every step of the order above can be repeated, so the coordinator simply goes on when the worker answers again.
+- **Gone for good.** That is for the owner to say, with `tugg worker remove <name> --lost`. In the same transaction in which the worker is forgotten, its attempts without a result are closed as lost: those that were not begun have done nothing, and of the others it is not known whether they used the network. So a repeatable step goes to another worker, and any other ends its task as interrupted.
 - **Away or busy.** A very busy machine can take so long to accept an SSH connection that it seems to be gone. It is asked for up to 45 seconds each time.
 - **Time limits** count the time a step runs, so a closed laptop should not use them up. The runner enforces them, so they hold while the coordinator is away. Whether the runner's clock stands still while a laptop is closed has to be tested.
 

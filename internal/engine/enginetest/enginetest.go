@@ -44,6 +44,7 @@ func Test(t *testing.T, e engine.Engine, outside Outside) {
 			"apart from the machine":        (*bench).apart,
 			"keeping an environment":        (*bench).keep,
 			"what a step uses":              (*bench).usage,
+			"what a step uses now":          (*bench).measured,
 			"errors of a talk":              (*bench).talkErrors,
 			"what the worker does not have": (*bench).unknown,
 		} {
@@ -311,9 +312,47 @@ func (b *bench) memory(t *testing.T) {
 	if end.Exit != 0 || end.Memory != 1 || end.Succeeded() {
 		t.Errorf("a child ran out of memory and its parent ended well; the record is %+v\n%s", end, log)
 	}
-	if end.Usage.Peak < 80<<20 || end.Usage.Peak > c.memory {
+	if end.Usage.Peak < 80<<20 || end.Usage.Peak > c.memory+1<<20 { // old kernels count a little more
 		t.Errorf("the highest use was %d bytes", end.Usage.Peak)
 	}
+	// Some kernels end the runner too. Then there is no record, and the engine is the one that knows.
+	for range 10 {
+		again := b.try(t, "eat")
+		again.memory = 96 << 20
+		again.begin()
+		log := again.log()
+		end, _, _ := again.ending()
+		if end == nil {
+			ctx, cancel := again.context()
+			defer cancel()
+			out, err := b.engine.OutOfMemory(ctx, again.id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			end = &runner.Ending{}
+			end.Settle(out)
+		}
+		if end.Memory != 1 {
+			t.Errorf("another time, nobody knows that a child ran out of memory: %+v\n%s", end, log)
+		}
+	}
+}
+
+// measured looks at an attempt that keeps a processor busy.
+func (b *bench) measured(t *testing.T) {
+	c := b.try(t, "burn", "4s")
+	c.begin()
+	c.ready()
+	ctx, cancel := c.context()
+	defer cancel()
+	use, err := b.engine.Measure(ctx, c.id)
+	if err != nil || use.Processors < 0.2 || use.Processors > 2.5 || use.Memory < 1<<20 || use.Memory > c.memory {
+		t.Errorf("it uses %+v, %v", use, err)
+	}
+	if _, err := b.engine.Measure(ctx, "unknown"); !errors.Is(err, engine.ErrUnknown) {
+		t.Errorf("one that does not exist: %v", err)
+	}
+	c.log()
 }
 
 var fileLine = regexp.MustCompile(`(?m)^file (\S+) (\S+) (\d+) (.*)$`)

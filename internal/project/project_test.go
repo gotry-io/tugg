@@ -15,9 +15,11 @@ import (
 
 func TestParse(t *testing.T) {
 	p, err := parse([]byte(`
+on = ["arm64"]
 [environment]
 image = "python:3.13"
-caches = ["/root/.cache/uv"]
+caches = ["/root/.cache/uv", ".mypy_cache"]
+shared-caches = ["/root/.npm"]
 [[environment.install]]
 run = "pip install uv==0.9.2"
 [[environment.install]]
@@ -29,11 +31,18 @@ cpus = 4
 timeout = "20m"
 network = false
 outputs = ["dist/**"]
+on = ["arm64", "fast"]
 `))
 	if err != nil {
 		t.Fatal(err)
 	}
 	c := p.Commands["make check"]
+	if !slices.Equal(p.On, []string{"arm64"}) || !slices.Equal(c.On, []string{"arm64", "fast"}) {
+		t.Errorf("it runs on %v, and the command on %v", p.On, c.On)
+	}
+	if !slices.Equal(p.Environment.Caches, []string{"/root/.cache/uv", "/work/.mypy_cache"}) || !slices.Equal(p.Environment.Shared, []string{"/root/.npm"}) {
+		t.Errorf("the environment is %+v", p.Environment)
+	}
 	if len(p.Environment.Install) != 2 || c.Memory != 3<<29 || c.CPUs != 4 || time.Duration(c.Timeout) != 20*time.Minute || c.Network == nil || *c.Network || c.Git != nil {
 		t.Errorf("got %+v", p)
 	}
@@ -50,7 +59,11 @@ func TestParseRefuses(t *testing.T) {
 		"time without unit":   {image + "[command.x]\ntimeout = \"20\"", "20m"},
 		"output outside":      {image + "[command.x]\noutputs = [\"../x\"]", "../x"},
 		"input outside":       {image + "[command.x]\ninputs = [\"/etc/passwd\"]", "/etc/passwd"},
-		"cache not absolute":  {"[environment]\nimage = \"x\"\ncaches = [\"cache\"]", "full path"},
+		"cache outside":       {"[environment]\nimage = \"x\"\ncaches = [\"../cache\"]", "below the project"},
+		"the project":         {"[environment]\nimage = \"x\"\ncaches = [\"/work\"]", "full path"},
+		"in it, with a path":  {"[environment]\nimage = \"x\"\ncaches = [\"/work/x\"]", "below the project"},
+		"shared, in it":       {"[environment]\nimage = \"x\"\nshared-caches = [\"cache\"]", "full path"},
+		"shared or not":       {"[environment]\nimage = \"x\"\ncaches = [\"/c\"]\nshared-caches = [\"/c\"]", "both"},
 		"cache in our place":  {"[environment]\nimage = \"x\"\ncaches = [\"/.tugg/store\"]", "/.tugg/store"},
 		"empty install":       {image + "[[environment.install]]\nrun = \" \"", "empty"},
 		"two spaces":          {image + "[command.\"make  check\"]\ncpus = 1", "single spaces"},
@@ -130,5 +143,36 @@ func TestFiles(t *testing.T) {
 	}
 	if _, err := Find(t.TempDir()); err == nil {
 		t.Error("a project was found where there is none")
+	}
+}
+
+// Two worktrees of a repository are the same project, and two directories of it are not.
+func TestIdentity(t *testing.T) {
+	root := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		if out, err := exec.Command("git", append([]string{"-C", root, "-c", "user.name=x", "-c", "user.email=x@example.com"}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+	}
+	git("init", "--quiet")
+	write(t, root, map[string]string{"a/file": "1", "b/file": "2"})
+	git("add", ".")
+	git("commit", "--quiet", "-m", "x")
+	other := filepath.Join(t.TempDir(), "other")
+	git("worktree", "add", "--quiet", other)
+	is := func(dir string) string {
+		t.Helper()
+		id, err := (&Project{Root: dir}).Identity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	if one, two := is(root), is(other); one != two || one == ":" {
+		t.Errorf("two worktrees are %q and %q", one, two)
+	}
+	if one, two := is(filepath.Join(root, "a")), is(filepath.Join(other, "a")); one != two || !strings.HasSuffix(one, ":a") {
+		t.Errorf("the same directory in two worktrees is %q and %q", one, two)
 	}
 }

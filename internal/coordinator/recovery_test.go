@@ -14,6 +14,7 @@ import (
 	"github.com/gotry-io/tugg/internal/api"
 	"github.com/gotry-io/tugg/internal/engine"
 	"github.com/gotry-io/tugg/internal/ledger"
+	"github.com/gotry-io/tugg/internal/load"
 	"github.com/gotry-io/tugg/internal/runner"
 )
 
@@ -26,8 +27,9 @@ type pretended struct {
 	missing   func() // Begin begins, the answer is lost, and this happens before the environment disappears
 	container string // "", "created" or "ended"
 	volume    runner.Report
-	runs      int // how often the command was started
-	asked     int // how often Begin was called
+	runs      int  // how often the command was started
+	asked     int  // how often Begin was called
+	memory    bool // whether a process ran out of it
 }
 
 func (p *pretended) Describe(context.Context) (engine.Machine, error) { return engine.Machine{}, nil }
@@ -37,8 +39,11 @@ func (p *pretended) Resolve(context.Context, string) (engine.Image, error) {
 func (p *pretended) Import(context.Context, string, string, []byte) error { return nil }
 func (p *pretended) Keep(context.Context, string, string) error           { return nil }
 func (p *pretended) End(context.Context, string) error                    { return nil }
+func (p *pretended) OutOfMemory(context.Context, string) (bool, error)    { return p.memory, nil }
 func (p *pretended) List(context.Context) ([]engine.Item, error)          { return nil, nil }
 func (p *pretended) Close() error                                         { return nil }
+func (p *pretended) Load(context.Context) (load.Load, error)              { return load.Load{}, nil }
+func (p *pretended) Measure(context.Context, string) (engine.Use, error)  { return engine.Use{}, nil }
 
 func (p *pretended) Talk(_ context.Context, t engine.Talk) (io.ReadWriteCloser, error) {
 	here, there := net.Pipe()
@@ -130,6 +135,8 @@ func TestWhatTheNextCoordinatorFinds(t *testing.T) {
 		"the same after a packet":         {"ended", runner.Report{Delivered: true, Network: used}, api.Interrupted, 0, 0, "192.0.2.1"},
 		"a container that is gone":        {"", runner.Report{Delivered: true, Network: unused}, api.Succeeded, 1, 2, "runs again"},
 		"the same after its end":          {"", runner.Report{Delivered: true, Network: used, Ending: &runner.Ending{}}, api.Succeeded, 0, 1, "end of the log is missing"},
+		"it ended, but for the memory":    {"ended", runner.Report{Delivered: true, Network: unused, Ending: &runner.Ending{Unsure: true}}, api.Succeeded, 0, 1, ""},
+		"the same without a container":    {"", runner.Report{Delivered: true, Network: used, Ending: &runner.Ending{Unsure: true, Network: *used}}, api.Interrupted, 0, 0, "192.0.2.1"},
 		"nothing is left":                 {"", runner.Report{}, api.Interrupted, 0, 0, "nothing of the attempt is left"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -139,7 +146,7 @@ func TestWhatTheNextCoordinatorFinds(t *testing.T) {
 			open := func() *Coordinator {
 				k, err := Open(Options{
 					Dir:     dir,
-					Connect: func(context.Context, ledger.Worker) (engine.Engine, error) { return p, nil },
+					Connect: func(context.Context, ledger.Worker) (Machine, error) { return p, nil },
 					Runner:  func(string) ([]byte, error) { return []byte("a program"), nil },
 				})
 				if err != nil {
@@ -176,7 +183,7 @@ func TestWhatTheNextCoordinatorFinds(t *testing.T) {
 				t.Errorf("the task ended as %s, after %d runs, with %q and %q", end.State, p.runs, said, end.Reason)
 			}
 			var attempt int64
-			if done, err := k.ledger.Measured("/p", "run: true", 1); err != nil {
+			if done, err := k.ledger.Measured("/p", "run: true", "", 1); err != nil {
 				t.Error(err)
 			} else if len(done) > 0 {
 				attempt = done[0].ID
@@ -222,7 +229,7 @@ func TestAnEnvironmentThatDisappears(t *testing.T) {
 			p.missing = func() { c.missing(p) }
 			k, err := Open(Options{
 				Dir:     withWorker(t),
-				Connect: func(context.Context, ledger.Worker) (engine.Engine, error) { return p, nil },
+				Connect: func(context.Context, ledger.Worker) (Machine, error) { return p, nil },
 				Runner:  func(string) ([]byte, error) { return []byte("a program"), nil },
 			})
 			if err != nil {
@@ -256,4 +263,37 @@ func outcome(t *testing.T, k *Coordinator, task int64) (api.Task, string) {
 		t.Fatalf("the task did not end: %v\n%s", err, said.String())
 	}
 	return *end, said.String()
+}
+
+// The kernel of a worker does not tell the runner that a process ran out of memory, or it has
+// ended the runner too. In both cases the engine knows.
+func TestOutOfMemory(t *testing.T) {
+	for name, volume := range map[string]runner.Report{
+		"the runner does not know": {Delivered: true, Network: &runner.Network{}, Ending: &runner.Ending{Unsure: true}},
+		"the runner was ended":     {Delivered: true, Network: &runner.Network{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p := &pretended{places: runner.Places{Store: t.TempDir(), Attempt: t.TempDir()}, memory: true}
+			p.missing = func() { p.container, p.volume = "ended", volume }
+			k, err := Open(Options{
+				Dir:     withWorker(t),
+				Connect: func(context.Context, ledger.Worker) (Machine, error) { return p, nil },
+				Runner:  func(string) ([]byte, error) { return []byte("a program"), nil },
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer k.Close()
+			r := ask("a")
+			r.Settings.Memory = 64 << 20
+			task, err := k.Submit(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if end, said := outcome(t, k, task.ID); end.State != api.Failed || !strings.Contains(end.Reason, "out of memory") {
+				t.Errorf("the task ended as %s, with %q and %q", end.State, said, end.Reason)
+			}
+		})
+	}
 }

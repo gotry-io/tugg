@@ -3,8 +3,6 @@ package coordinator
 import (
 	"context"
 	"errors"
-	"fmt"
-	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -13,6 +11,7 @@ import (
 
 	"github.com/gotry-io/tugg/internal/engine"
 	"github.com/gotry-io/tugg/internal/ledger"
+	"github.com/gotry-io/tugg/internal/load"
 )
 
 const (
@@ -21,9 +20,12 @@ const (
 	answerTime   = 45 * time.Second       // a busy laptop can take this long
 	shortestWait = 500 * time.Millisecond // between two attempts to reach a worker
 	longestWait  = 15 * time.Second
-	steady       = 2 * time.Second // after which an operation that fails counts as one that had begun well
-	patience     = 2 * time.Second // before a person is told
-	tries        = 4               // of an operation that fails although the worker answers
+	steady       = 2 * time.Second  // after which an operation that fails counts as one that had begun well
+	patience     = 2 * time.Second  // before a person is told
+	tries        = 4                // of an operation that fails although the worker answers
+	lacksFor     = 10 * time.Minute // until a registry is tried again that did not answer
+	lookEvery    = 5 * time.Second
+	lookCounts   = 2 * longestWait // for a choice; after that, nothing is known
 )
 
 // A worker is a machine and the connection to it, which exists while it is needed.
@@ -35,23 +37,172 @@ type worker struct {
 	link  *link
 	users int
 	quiet *time.Timer
+	gone  context.Context // ends when it is not a worker any more
+	leave context.CancelCauseFunc
 
 	state   sync.Mutex
 	away    time.Time // since when it has not answered
 	problem string
+	looking bool
+	looked  time.Time     // when the last look ended
+	unseen  error         // why the last look saw nothing
+	pause   time.Duration // before the next look
+	load    load.Load
+	without map[string]time.Time // images that it could not get, until when that counts
+	slots   map[string]time.Time // when files can be placed in one again, if that is not long ago
 }
 
-// A link is one connection to an engine. Two links are the same if their pointers are.
-type link struct{ engine.Engine }
+// lacks notes whether the worker can get an image from its registry.
+func (w *worker) lacks(image string, it bool) {
+	w.state.Lock()
+	defer w.state.Unlock()
+	if !it {
+		delete(w.without, image)
+		return
+	}
+	if w.without == nil {
+		w.without = map[string]time.Time{}
+	}
+	w.without[image] = time.Now().Add(lacksFor)
+}
+
+func (w *worker) isWithout(image string) bool {
+	w.state.Lock()
+	defer w.state.Unlock()
+	return time.Now().Before(w.without[image])
+}
+
+func slotName(project string, slot int) string { return project + " " + strconv.Itoa(slot) }
+
+// left notes that a slot is free. A tool that finds its cache there may take a file for the one of
+// the last step because it has the same size and was written in the same second, as mypy does.
+// So the files of the next step are placed in another second.
+func (w *worker) left(project string, slot int, e result) {
+	ready := time.Now().Add(time.Second)
+	if e.Ending != nil {
+		ready = ready.Add(-e.Ending.Usage.Duration)
+	}
+	w.state.Lock()
+	defer w.state.Unlock()
+	for name, at := range w.slots {
+		if time.Since(at) > 0 {
+			delete(w.slots, name)
+		}
+	}
+	if w.slots == nil {
+		w.slots = map[string]time.Time{}
+	}
+	w.slots[slotName(project, slot)] = ready
+}
+
+// settle waits until files can be placed in a slot.
+func (w *worker) settle(ctx context.Context, project string, slot int) error {
+	w.state.Lock()
+	ready := w.slots[slotName(project, slot)]
+	w.state.Unlock()
+	select {
+	case <-time.After(time.Until(ready)):
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// A link is one connection to a machine. Two links are the same if their pointers are.
+type link struct{ Machine }
+
+// errGone is returned for a machine that is not a worker any more.
+var errGone = errors.New("the machine was removed from the workers")
 
 func newWorker(c *Coordinator, w ledger.Worker) *worker {
-	return &worker{Worker: w, c: c, room: newRoom(w.Memory, w.Processors)}
+	one := &worker{Worker: w, c: c, room: newRoom(w.Memory, w.Processors)}
+	one.gone, one.leave = context.WithCancelCause(c.ctx)
+	return one
+}
+
+// within returns a context that ends, too, when the machine is not a worker any more.
+func (w *worker) within(ctx context.Context) (context.Context, func()) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	stop := context.AfterFunc(w.gone, func() { cancel(context.Cause(w.gone)) })
+	return ctx, func() { stop(); cancel(nil) }
+}
+
+func (w *worker) speed() float64 { return max(w.Speed, 1) }
+
+// strength is what so many of the processors do together, zero standing for all.
+func (w *worker) strength(processors int) float64 {
+	if processors == 0 || processors > w.Processors {
+		processors = w.Processors
+	}
+	return w.speed() * float64(processors)
+}
+
+// look reads in the background how busy the machine is, unless that is known.
+func (w *worker) look() {
+	w.state.Lock()
+	defer w.state.Unlock()
+	if w.looking || time.Since(w.looked) < w.pause || w.c.ctx.Err() != nil {
+		return
+	}
+	w.looking = true
+	w.c.all.Go(func() {
+		ctx, done := w.within(w.c.ctx)
+		defer done()
+		ctx, cancel := context.WithTimeout(ctx, answerTime)
+		defer cancel()
+		var now load.Load
+		var err error
+		for range 2 { // the connection can have broken since it was used, and the machine still be there
+			var link *link
+			var release func()
+			if link, release, err = w.connected(ctx); err != nil {
+				break
+			}
+			now, err = link.Load(ctx)
+			release()
+			if err == nil {
+				break
+			}
+			w.drop(link)
+		}
+		if err != nil {
+			w.setAway(err)
+		} else {
+			w.setHere()
+		}
+		w.state.Lock()
+		failed := w.pause
+		if w.unseen == nil {
+			failed = 0
+		}
+		w.looking, w.looked, w.unseen, w.load = false, time.Now(), err, now
+		if err == nil {
+			w.pause = lookEvery
+		} else {
+			w.pause = min(max(failed*2, shortestWait), longestWait)
+		}
+		w.state.Unlock()
+		w.c.change(false)
+	})
+}
+
+// seen returns what the last look saw, if that is not long ago.
+func (w *worker) seen() (now load.Load, known bool, problem error) {
+	w.state.Lock()
+	defer w.state.Unlock()
+	if time.Since(w.looked) > lookCounts {
+		return load.Load{}, false, nil
+	}
+	return w.load, w.unseen == nil, w.unseen
 }
 
 // connected returns a connection. release has to be called when it is not used any more.
 func (w *worker) connected(ctx context.Context) (e *link, release func(), err error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.gone.Err() != nil {
+		return nil, nil, context.Cause(w.gone)
+	}
 	if w.link == nil {
 		ctx, cancel := context.WithTimeout(ctx, answerTime)
 		defer cancel()
@@ -59,7 +210,7 @@ func (w *worker) connected(ctx context.Context) (e *link, release func(), err er
 		if err != nil {
 			return nil, nil, err
 		}
-		if err := w.c.sweep(ctx, w.Name, e); err != nil {
+		if err := w.c.sweep(ctx, w.Name, e, true); err != nil {
 			return nil, nil, errors.Join(err, e.Close())
 		}
 		w.link = &link{e}
@@ -111,15 +262,9 @@ func (w *worker) setHere() {
 	w.away, w.problem = time.Time{}, ""
 }
 
-func (w *worker) whereabouts() (away time.Time, problem string) {
-	w.state.Lock()
-	defer w.state.Unlock()
-	return w.away, w.problem
-}
-
 // final are errors that do not go away by trying again.
 func final(err error) bool {
-	for _, one := range []error{engine.ErrUnknown, engine.ErrRunning, engine.ErrNoImage, errStop} {
+	for _, one := range []error{engine.ErrUnknown, engine.ErrRunning, engine.ErrNoImage, errStop, errGone} {
 		if errors.Is(err, one) {
 			return true
 		}
@@ -131,8 +276,11 @@ func final(err error) bool {
 var errStop = errors.New("the operation cannot be completed")
 
 // do runs an operation, which has to be one that can be repeated. While the worker does not
-// answer, it waits, however long that takes: a closed laptop comes back.
+// answer, it waits, however long that takes: a closed laptop comes back. If its owner says that it
+// will not, the error is errGone.
 func (w *worker) do(ctx context.Context, say func(string, ...any), operation func(context.Context, engine.Engine) error) error {
+	ctx, done := w.within(ctx)
+	defer done()
 	pause := shortestWait
 	failures := 0
 	told := false
@@ -148,6 +296,9 @@ func (w *worker) do(ctx context.Context, say func(string, ...any), operation fun
 			}
 			began := time.Now()
 			err = operation(ctx, link)
+			if errors.Is(context.Cause(ctx), errGone) && err != nil {
+				err = errGone
+			}
 			if err == nil || final(err) || ctx.Err() != nil {
 				release()
 				return err
@@ -195,13 +346,15 @@ func attemptName(id int64) string { return "a" + strconv.FormatInt(id, 10) }
 var attemptNames = regexp.MustCompile(`^a[0-9]+$`)
 
 // sweep removes what a stopped coordinator, or a broken connection, has left on a worker:
-// containers and volumes of attempts that have a result, and all short containers.
-func (c *Coordinator) sweep(ctx context.Context, worker string, e engine.Engine) error {
-	active, err := c.ledger.Active(worker)
+// containers and volumes of attempts that have a result and, on a new connection, all short
+// containers.
+func (c *Coordinator) sweep(ctx context.Context, worker string, e engine.Engine, talks bool) error {
+	items, err := e.List(ctx)
 	if err != nil {
 		return err
 	}
-	items, err := e.List(ctx)
+	// Only now, because an attempt is recorded before anything of it is on the worker.
+	active, err := c.ledger.Active(worker)
 	if err != nil {
 		return err
 	}
@@ -214,7 +367,7 @@ func (c *Coordinator) sweep(ctx context.Context, worker string, e engine.Engine)
 		return -1
 	})
 	for _, item := range items {
-		old := item.Kind == engine.KindTalk ||
+		old := talks && item.Kind == engine.KindTalk ||
 			(item.Kind == engine.KindAttempt || item.Kind == engine.KindVolume && attemptNames.MatchString(item.ID)) &&
 				!slices.ContainsFunc(active, func(a ledger.Attempt) bool { return attemptName(a.ID) == item.ID })
 		if old {
@@ -224,169 +377,4 @@ func (c *Coordinator) sweep(ctx context.Context, worker string, e engine.Engine)
 		}
 	}
 	return nil
-}
-
-// A room is what a worker's owner gives to tugg. Steps get parts of it, in the order in which
-// they asked.
-type room struct {
-	mu         sync.Mutex
-	memory     int64 // free
-	allMemory  int64
-	processors []bool // taken
-	steps      int
-	queue      []*claim
-}
-
-// A need is what a step asks for. Zero memory stands for all of it: nobody knows yet what the
-// step uses.
-type need struct {
-	memory     int64
-	processors int // zero stands for all
-}
-
-type claim struct {
-	need
-	granted chan struct{}
-	share   share
-}
-
-// A share is what a step got.
-type share struct {
-	memory     int64
-	processors []int
-}
-
-func newRoom(memory int64, processors int) *room {
-	return &room{memory: memory, allMemory: memory, processors: make([]bool, processors)}
-}
-
-func (r *room) free() int {
-	n := 0
-	for _, taken := range r.processors {
-		if !taken {
-			n++
-		}
-	}
-	return n
-}
-
-// serve gives the first in the queue what it needs, as long as that is there. Must be called
-// with mu held.
-func (r *room) serve() {
-	for len(r.queue) > 0 {
-		c := r.queue[0]
-		memory, processors := c.memory, c.processors
-		if memory == 0 || memory > r.allMemory {
-			memory = r.allMemory
-		}
-		if processors == 0 || processors > len(r.processors) {
-			processors = len(r.processors)
-		}
-		if r.steps >= maxSteps || memory > r.memory || processors > r.free() {
-			return
-		}
-		c.share.memory = memory
-		for i := range r.processors {
-			if len(c.share.processors) < processors && !r.processors[i] {
-				r.processors[i] = true
-				c.share.processors = append(c.share.processors, i)
-			}
-		}
-		r.memory -= memory
-		r.steps++
-		r.queue = r.queue[1:]
-		close(c.granted)
-	}
-}
-
-// claim waits for room. waiting is called if there is none at once.
-func (r *room) claim(ctx context.Context, n need, waiting func()) (share, func(), error) {
-	c := &claim{need: n, granted: make(chan struct{})}
-	r.mu.Lock()
-	r.queue = append(r.queue, c)
-	r.serve()
-	r.mu.Unlock()
-	select {
-	case <-c.granted:
-	default:
-		waiting()
-	}
-	select {
-	case <-c.granted:
-		return c.share, sync.OnceFunc(func() { r.release(c.share) }), nil
-	case <-ctx.Done():
-		r.mu.Lock()
-		if i := slices.Index(r.queue, c); i >= 0 {
-			r.queue = slices.Delete(r.queue, i, i+1)
-			r.serve()
-			r.mu.Unlock()
-		} else {
-			r.mu.Unlock()
-			r.release(c.share)
-		}
-		return share{}, nil, context.Cause(ctx)
-	}
-}
-
-// occupy counts a step that runs already, from before a restart.
-func (r *room) occupy(memory int64) func() {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.memory -= memory
-	r.steps++
-	return sync.OnceFunc(func() { r.release(share{memory: memory}) })
-}
-
-func (r *room) release(s share) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.memory += s.memory
-	r.steps--
-	for _, p := range s.processors {
-		r.processors[p] = false
-	}
-	r.serve()
-}
-
-// expect says what a step needs, from what its last runs used.
-func expect(runs []ledger.Attempt, declaredMemory int64, declaredCPUs int) need {
-	n := need{memory: declaredMemory, processors: declaredCPUs}
-	var held, peak int64
-	var busy float64
-	network := false
-	for _, a := range runs {
-		u := a.Ending.Usage
-		held, peak, busy = max(held, u.Held), max(peak, u.Peak), max(busy, u.Processors)
-		network = network || a.Ending.Network.Used()
-		if a.Ending.Memory > 0 {
-			return n // it needed more than it had, and nobody knows how much
-		}
-	}
-	if len(runs) == 0 {
-		return n
-	}
-	if n.memory == 0 && peak > 0 {
-		// The highest use counts files that the kernel keeps in memory and could give up. The
-		// other number does not, but may have missed a short moment. A step that used the
-		// network is not run again when it runs out, so it gets the larger amount.
-		const spare = 256 << 20
-		n.memory = max(min(held*6/5+spare, peak*6/5), spare)
-		if network {
-			n.memory = max(peak*6/5, spare)
-		}
-	}
-	if used := max(1, int(math.Ceil(busy))); n.processors == 0 || used < n.processors {
-		n.processors = used
-	}
-	return n
-}
-
-func megabytes(n int64) string {
-	if n >= 10<<30 || n >= 1<<30 && n%(1<<30) == 0 {
-		return fmt.Sprintf("%d GB", n>>30)
-	}
-	if n >= 1<<30 {
-		return fmt.Sprintf("%.1f GB", float64(n)/(1<<30))
-	}
-	return fmt.Sprintf("%d MB", n>>20)
 }

@@ -90,16 +90,28 @@ type Ending struct {
 	Problem string   `json:"problem,omitempty"` // why the runner could not start the command, or not keep its outputs
 	Limit   Limit    `json:"limit,omitempty"`   // the limit because of which the runner ended it
 	Memory  int64    `json:"killed_for_memory,omitempty"`
-	Missing []string `json:"missing,omitempty"` // outputs that are not there
-	Damaged []string `json:"damaged,omitempty"` // checksums whose contents in the store are wrong; the command was not started
+	Unsure  bool     `json:"memory_unwatched,omitempty"` // the kernel does not tell what the memory limit ended; the engine has to
+	Missing []string `json:"missing,omitempty"`          // outputs that are not there
+	Damaged []string `json:"damaged,omitempty"`          // checksums whose contents in the store are wrong; the command was not started
 	Outputs []File   `json:"outputs,omitempty"`
 	Network Network  `json:"network"`
 	Usage   Usage    `json:"usage"`
 }
 
 // Succeeded says whether the step did what it was to do.
-func (e *Ending) Succeeded() bool {
+func (e *Ending) Succeeded() bool { return e.well() && !e.Unsure }
+
+// well leaves out what the runner cannot know on every kernel.
+func (e *Ending) well() bool {
 	return e.Exit == 0 && e.Problem == "" && e.Limit == "" && e.Memory == 0 && len(e.Missing) == 0 && len(e.Damaged) == 0
+}
+
+// Settle adds what the engine knows to an ending of which the runner was not sure.
+func (e *Ending) Settle(outOfMemory bool) {
+	e.Unsure = false
+	if outOfMemory {
+		e.Memory = 1
+	}
 }
 
 // A Limit is one the runner enforces.

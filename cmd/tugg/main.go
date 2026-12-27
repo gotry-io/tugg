@@ -26,19 +26,21 @@ const usage = `tugg runs a command of your project on a machine that has room fo
 
   tugg make check             run a command of the project
   tugg run -- <command>       the same, for a command with the name of one below
-  tugg status                 what runs and what has ended
+  tugg status                 the workers, what runs on them, what waits and why
   tugg log <task>             what a task has written, followed while it runs
   tugg fetch <task> <dir>     bring its outputs into a new directory
   tugg cancel <task>          end a task
-  tugg worker add <machine>   use a machine that ssh knows, or "local" for this one
-  tugg worker list
-  tugg worker remove <machine>
+  tugg worker add <address>   use a machine: a name that ssh knows, [user@]host[:port], or "local"
+  tugg worker list            the workers and what runs on them
+  tugg worker remove <name>   remove everything of tugg from it
   tugg setup                  start the coordinator with this computer
-  tugg uninstall              remove what setup has placed
+  tugg uninstall              remove everything of tugg, here and from all workers
   tugg coordinator            run the coordinator in this terminal
 
 A project has a tugg.toml that names its image and what is installed on it.
-Before a command: --refresh-image looks up again what the image's tag stands for.
+Before a command: --on <label> takes only workers with this name, label or architecture;
+--refresh-image looks up again what the image's tag stands for.
+With status and worker list: --watch goes on, --json prints data.
 `
 
 // An exit ends the program with a code. Its text has been said already.
@@ -75,19 +77,47 @@ func home() (string, error) {
 	return filepath.Join(dir, ".tugg"), err
 }
 
-func run(ctx context.Context, args []string, out, errOut io.Writer) error {
+// Options come before a command.
+type options struct {
+	on      labels
+	refresh bool
+	version bool
+}
+
+// Labels can be given several times, or with commas between them.
+type labels []string
+
+func (l *labels) String() string { return strings.Join(*l, ",") }
+
+func (l *labels) Set(text string) error {
+	*l = append(*l, strings.Split(text, ",")...)
+	return nil
+}
+
+// parse reads the options and returns what follows them.
+func (o *options) parse(args []string) ([]string, error) {
 	flags := flag.NewFlagSet("tugg", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	refresh := flags.Bool("refresh-image", false, "")
-	showVersion := flags.Bool("version", false, "")
-	if err := flags.Parse(args); errors.Is(err, flag.ErrHelp) {
+	flags.Var(&o.on, "on", "")
+	flags.BoolVar(&o.refresh, "refresh-image", false, "")
+	flags.BoolVar(&o.version, "version", false, "")
+	err := flags.Parse(args)
+	if err != nil && !errors.Is(err, flag.ErrHelp) {
+		err = mistake(err.Error() + "; see tugg --help")
+	}
+	return flags.Args(), err
+}
+
+func run(ctx context.Context, args []string, out, errOut io.Writer) error {
+	var o options
+	args, err := o.parse(args)
+	if errors.Is(err, flag.ErrHelp) {
 		fmt.Fprint(out, usage)
 		return nil
 	} else if err != nil {
-		return mistake(err.Error() + "; see tugg --help")
+		return err
 	}
-	args = flags.Args()
-	if *showVersion {
+	if o.version {
 		fmt.Fprintln(out, "tugg", versionText())
 		return nil
 	}
@@ -106,18 +136,15 @@ func run(ctx context.Context, args []string, out, errOut io.Writer) error {
 		fmt.Fprint(out, usage)
 		return nil
 	case "run":
-		if len(rest) > 0 && (rest[0] == "--refresh-image" || rest[0] == "-refresh-image") {
-			*refresh, rest = true, rest[1:]
-		}
-		if len(rest) > 0 && rest[0] == "--" {
-			rest = rest[1:]
+		if rest, err = o.parse(rest); err != nil {
+			return err
 		}
 		if len(rest) == 0 {
 			return mistake("which command? For example: tugg run -- make check")
 		}
-		return c.task(ctx, rest, *refresh)
+		return c.task(ctx, rest, o)
 	case "status":
-		return c.status(ctx)
+		return c.status(ctx, rest)
 	case "log":
 		return c.log(ctx, rest)
 	case "fetch":
@@ -135,7 +162,7 @@ func run(ctx context.Context, args []string, out, errOut io.Writer) error {
 	case "why", "check-steps":
 		return mistake("tugg " + args[0] + " is planned and does not exist yet; for a command of the project with this name: tugg run -- " + strings.Join(args, " "))
 	}
-	return c.task(ctx, args, *refresh)
+	return c.task(ctx, args, o)
 }
 
 func versionText() string {

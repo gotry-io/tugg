@@ -61,7 +61,7 @@ func TestFollowWithTimesOutOfOrder(t *testing.T) {
 	server := &http.Server{Handler: mux}
 	go server.Serve(l)
 	defer server.Close()
-	e, err := New("test", l.Addr().String())
+	e, err := New("test", Socket(l.Addr().String()))
 	if err != nil {
 		t.Fatal(err)
 	}

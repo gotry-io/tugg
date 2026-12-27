@@ -6,12 +6,14 @@ An engine runs attempts on a worker. tugg knows engines through the operations b
 
 | Operation | What it does |
 |---|---|
-| `Describe` | Processor architecture, processors and memory available to containers |
+| `Describe` | Processor architecture, processors and memory available to containers, and an ID by which the same engine is recognized |
 | `Resolve` | Finds the checksum an image's tag stands for, makes sure the worker has that image, and says as which user its commands run |
 | `Import` | Makes an environment that holds one executable, the runner |
 | `Talk` | Starts a short container and connects to its input and output, for sending and receiving files |
 | `Begin` | Starts an attempt: environment, command, limits, network, volumes. It goes on without a connection. The command starts as root, and the runner changes to the image's user |
 | `Follow` | The log from a given position, then that the attempt has ended |
+| `OutOfMemory` | Whether the memory limit ended a process of an attempt, for kernels that do not tell the runner |
+| `Measure` | The processors and the memory that an attempt uses at this moment |
 | `Keep` | Makes an environment out of an ended attempt, without its volumes |
 | `End` | Ends an attempt by force |
 | `List` | What tugg has placed on this worker |
@@ -42,14 +44,14 @@ Names of containers and images, the engine's own codes and its error texts stay 
 
 ## Docker
 
-- The engine's socket is forwarded over SSH. Docker's own command does something similar for `ssh://` addresses, but needs the `docker` command in the worker's search path; forwarding needs only the socket.
+- The engine's socket is forwarded over SSH, which needs nothing but the socket. Where only root may use it and the account may run `docker` with `sudo` without a password, as is usual on a NAS, each connection is a `docker system dial-stdio` through the SSH connection that is there. Docker's own command uses this for `ssh://` addresses. It works where the SSH server does not forward anything.
 - An image is fetched by its checksum, so the tags the machine's owner uses stay as they are. tugg gives it a name of its own, and removes the image with it if the owner has not named it too.
 - After a broken connection, the log is read again from a minute before its newest entry, and the entries seen are counted off (rule 4). The two outputs of a command are written down side by side, so the times in a log are not quite in order.
 - `Keep` is a commit. It does not contain directories that the base image declares as volumes, such as the data directory of a database image.
-- cgroup version 2 is needed, which every current Linux distribution has.
+- cgroup version 1, which older systems have, works too. Kernels before 4.13 do not count what the memory limit ended. There the runner says that it is not sure when a command seems to have succeeded, and Docker is asked, which notices it. If the container is gone by then, the step counts as interrupted. Docker supports version 1 until May 2029.
 - Steps get a quarter of the usual claim on processors, so that the owner's containers come first.
 
-It passes all tests with Docker 29.10.2, December 2026.
+It passes all tests with Docker 29.10.2, and with Docker 24.0.2 on Linux 4.4 with cgroup version 1, December 2026. `TUGG_TEST_THROUGH` lets the tests run with the Docker of another machine.
 
 ## Other engines
 

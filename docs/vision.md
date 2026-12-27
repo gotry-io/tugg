@@ -15,7 +15,7 @@ These are targets. None has been measured yet.
 | Another machine is more computing power | From nothing to the first task in 5 minutes, without setting up an environment by hand |
 | Hand it over and forget it | The computer that submitted a task can be switched off. When the machine running it loses power, the task is still completed. There is never a false success |
 | It does not matter where it runs | The same task gives the same result on another machine |
-| It gets faster with use | A result that exists already is given within 2 seconds. A task that can be split runs at least 1.6 times as fast on two equal machines, and 3 times on four |
+| It gets faster with use | The second run finds its environment and caches, and takes as long as it would where it always ran, plus 2 seconds. A task that can be split runs at least 1.6 times as fast on two equal machines, and 3 times on four |
 | It stays out of the way | A machine's owner and its services come first. Without tasks, tugg uses almost no memory |
 | People and AI agents use it alike | Everything the command line does, the API does. Why a task waits and why it failed can be read by a program |
 

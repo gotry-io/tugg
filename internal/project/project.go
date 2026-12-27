@@ -34,13 +34,15 @@ const FileName = "tugg.toml"
 type Project struct {
 	Root        string
 	Environment Environment
+	On          []string // labels that a worker needs, for commands that do not name their own
 	Commands    map[string]Command
 }
 
 // An Environment is what a command finds besides the project's files.
 type Environment struct {
 	Image   string    `toml:"image"`
-	Caches  []string  `toml:"caches"`
+	Caches  []string  `toml:"caches"` // below the project's directory or, with a full path, elsewhere
+	Shared  []string  `toml:"shared-caches"`
 	Install []Install `toml:"install"`
 }
 
@@ -61,6 +63,7 @@ type Command struct {
 	Network    *bool          `toml:"network"`
 	Repeatable bool           `toml:"repeatable"`
 	Git        *bool          `toml:"git"`
+	On         []string       `toml:"on"`
 	Step       map[string]any `toml:"step"`
 }
 
@@ -123,6 +126,7 @@ func Find(dir string) (*Project, error) {
 
 func parse(b []byte) (*Project, error) {
 	var file struct {
+		On          []string           `toml:"on"`
 		Environment Environment        `toml:"environment"`
 		Command     map[string]Command `toml:"command"`
 	}
@@ -140,9 +144,22 @@ func parse(b []byte) (*Project, error) {
 	if e.Image == "" {
 		return nil, errors.New("[environment] needs an image, such as image = \"python:3.13\"")
 	}
-	for _, dir := range e.Caches {
-		if !path.IsAbs(dir) || path.Clean(dir) != dir || dir == "/" || dir == runner.Inside.Work || strings.HasPrefix(dir, "/.tugg") {
-			return nil, fmt.Errorf("the cache %q has to be the full path of a directory in the container", dir)
+	for i, dir := range e.Caches {
+		if !path.IsAbs(dir) {
+			e.Caches[i] = path.Join(runner.Inside.Work, dir)
+			if path.Clean(dir) != dir || !filepath.IsLocal(dir) || dir == "." {
+				return nil, fmt.Errorf("the cache %q has to be a directory below the project's", dir)
+			}
+		} else if err := outside(dir); err != nil {
+			return nil, err
+		}
+	}
+	for _, dir := range e.Shared {
+		if err := outside(dir); err != nil {
+			return nil, err
+		}
+		if slices.Contains(e.Caches, dir) {
+			return nil, fmt.Errorf("the cache %q is shared or not, and cannot be both", dir)
 		}
 	}
 	for i, in := range e.Install {
@@ -167,7 +184,14 @@ func parse(b []byte) (*Project, error) {
 			return nil, fmt.Errorf("the command %q is described as steps, which this version of tugg cannot run", name)
 		}
 	}
-	return &Project{Environment: e, Commands: file.Command}, nil
+	return &Project{Environment: e, On: file.On, Commands: file.Command}, nil
+}
+
+func outside(dir string) error {
+	if !path.IsAbs(dir) || path.Clean(dir) != dir || dir == "/" || strings.HasPrefix(dir+"/", runner.Inside.Work+"/") || strings.HasPrefix(dir, "/.tugg") {
+		return fmt.Errorf("the cache %q has to be the full path of a directory in the container, or one below the project's", dir)
+	}
+	return nil
 }
 
 func patterns(all []string) error {
@@ -179,18 +203,34 @@ func patterns(all []string) error {
 	return nil
 }
 
+// Identity names the project. All worktrees of a repository have the same one, so that they share
+// caches and what is known of commands.
+func (p *Project) Identity() (string, error) {
+	out, err := p.git("rev-parse", "--path-format=absolute", "--git-common-dir", "--show-prefix")
+	repository, below, _ := strings.Cut(strings.TrimRight(out, "\n"), "\n")
+	return repository + ":" + strings.TrimSuffix(below, "/"), err
+}
+
+func (p *Project) git(args ...string) (string, error) {
+	c := exec.Command("git", args...)
+	c.Dir = p.Root
+	var complaint bytes.Buffer
+	c.Stderr = &complaint
+	out, err := c.Output()
+	if err != nil {
+		return "", fmt.Errorf("asking Git about the project: %w: %s", err, strings.TrimSpace(complaint.String()))
+	}
+	return string(out), nil
+}
+
 // Files lists the project's files with their checksums: those Git tracks and new ones it does
 // not ignore, as they are on disk.
 func (p *Project) Files() ([]runner.File, error) {
-	list := exec.Command("git", "ls-files", "-z", "--cached", "--others", "--exclude-standard")
-	list.Dir = p.Root
-	var complaint bytes.Buffer
-	list.Stderr = &complaint
-	out, err := list.Output()
+	out, err := p.git("ls-files", "-z", "--cached", "--others", "--exclude-standard")
 	if err != nil {
-		return nil, fmt.Errorf("asking Git for the project's files: %w: %s", err, strings.TrimSpace(complaint.String()))
+		return nil, err
 	}
-	names := strings.Split(strings.TrimRight(string(out), "\x00"), "\x00")
+	names := strings.Split(strings.TrimRight(out, "\x00"), "\x00")
 	slices.Sort(names)
 	names = slices.Compact(names) // a file with a conflict is in the list more than once
 	files := make([]runner.File, len(names))

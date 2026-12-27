@@ -21,6 +21,8 @@ func main() {
 		os.Exit(runner.Run(runner.Inside, os.Stdout, os.Stderr))
 	case len(args) == 1 && args[0] == "send":
 		err = runner.Send(runner.Inside, os.Stdout)
+	case len(args) == 1 && args[0] == "speed":
+		_, err = fmt.Printf("%.1f\n", runner.Speed())
 	case len(args) > 2 && args[0] == "start":
 		var code int
 		code, err = runner.Start(args[1], args[2:])

@@ -2,6 +2,7 @@ package ledger
 
 import (
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -81,7 +82,7 @@ func TestAnAttemptHasOneResult(t *testing.T) {
 	task, _, err := l.NewTask(api.Request{})
 	must(t, err)
 	next := func() Attempt {
-		a, err := l.NewAttempt(Attempt{Task: task.ID, Project: "p", Name: "n", Step: "s", Worker: "w", Memory: 7})
+		a, err := l.NewAttempt(Attempt{Task: task.ID, Project: "p", Name: "n", Step: "s", Worker: "w", Memory: 7}, false)
 		must(t, err)
 		return a
 	}
@@ -100,11 +101,11 @@ func TestAnAttemptHasOneResult(t *testing.T) {
 		t.Errorf("the result of an attempt that was never begun: %v, %v", first, err)
 	}
 	must(t, l.BeginAttempt(b.ID)) // too late, and without effect
-	all, err := l.Attempts(task.ID, "s")
+	all, err := l.Attempts(task.ID, "n")
 	if err != nil || len(all) != 2 || all[0].Ending == nil || all[0].Ending.Exit != 1 || all[0].Memory != 7 || all[1].State != Lost || all[1].Ending != nil {
 		t.Errorf("attempts: %+v, %v", all, err)
 	}
-	if measured, err := l.Measured("p", "n", 5); err != nil || len(measured) != 1 || measured[0].ID != a.ID {
+	if measured, err := l.Measured("p", "n", "", 5); err != nil || len(measured) != 1 || measured[0].ID != a.ID {
 		t.Errorf("measured: %+v, %v", measured, err)
 	}
 }
@@ -141,7 +142,7 @@ func TestNothingGoesOnForATaskThatIsOver(t *testing.T) {
 	other, _, err := l.NewTask(api.Request{Key: "b"})
 	must(t, err)
 	next := func(task int64) Attempt {
-		a, err := l.NewAttempt(Attempt{Task: task, Step: "s", Worker: "w"})
+		a, err := l.NewAttempt(Attempt{Task: task, Name: "n", Step: "s", Worker: "w"}, false)
 		must(t, err)
 		return a
 	}
@@ -157,8 +158,107 @@ func TestNothingGoesOnForATaskThatIsOver(t *testing.T) {
 	if active, err := l.Active("w"); err != nil || len(active) != 1 || active[0].ID != still.ID {
 		t.Errorf("active: %+v, %v", active, err)
 	}
-	all, err := l.Attempts(over.ID, "s")
+	all, err := l.Attempts(over.ID, "n")
 	if err != nil || len(all) != 3 || all[0].State != Done || all[1].State != Lost || all[2].State != Lost {
+		t.Errorf("attempts: %+v, %v", all, err)
+	}
+}
+
+// What an attempt on a machine that will not answer again has done is not known, except that one
+// which was not begun has done nothing.
+func TestAWorkerThatIsRemoved(t *testing.T) {
+	l, err := Open(filepath.Join(t.TempDir(), "db"))
+	must(t, err)
+	defer l.Close()
+	task, _, err := l.NewTask(api.Request{})
+	must(t, err)
+	must(t, l.SetWorker(Worker{Name: "w"}))
+	must(t, l.SetWorker(Worker{Name: "other"}))
+	next := func(worker string) Attempt {
+		a, err := l.NewAttempt(Attempt{Task: task.ID, Name: "n", Worker: worker}, false)
+		must(t, err)
+		return a
+	}
+	done, begun, prepared, elsewhere := next("w"), next("w"), next("w"), next("other")
+	_, err = l.EndAttempt(done.ID, Done, &runner.Ending{Exit: 3})
+	must(t, err)
+	must(t, errors.Join(l.BeginAttempt(begun.ID), l.UseEnvironment("w", "e")))
+	if at, err := l.Where(task.ID); err != nil || at != "other" {
+		t.Errorf("its last attempt is on %q, %v", at, err)
+	}
+	must(t, l.RemoveWorker("w"))
+	all, err := l.Attempts(task.ID, "n")
+	if err != nil || len(all) != 4 || all[0].ID != done.ID || all[0].Ending.Exit != 3 || all[1].State != Lost || all[1].Ending == nil || !all[1].Ending.Network.Used() ||
+		all[2].ID != prepared.ID || all[2].State != Lost || all[2].Ending != nil || all[3].ID != elsewhere.ID || all[3].State != Prepared {
+		t.Errorf("attempts: %+v, %v", all, err)
+	}
+	if known, err := l.HasEnvironment("w", "e"); err != nil || known {
+		t.Errorf("its environment is known: %v, %v", known, err)
+	}
+	if left, err := l.Workers(); err != nil || len(left) != 1 || left[0].Name != "other" {
+		t.Errorf("workers: %+v, %v", left, err)
+	}
+}
+
+func TestTasksThatAreListed(t *testing.T) {
+	l, err := Open(filepath.Join(t.TempDir(), "db"))
+	must(t, err)
+	defer l.Close()
+	for i := range 5 {
+		task, _, err := l.NewTask(api.Request{Key: fmt.Sprint(i)})
+		must(t, err)
+		if i > 0 {
+			task.State = api.Succeeded
+			_, err := l.EndTask(task)
+			must(t, err)
+		}
+	}
+	all, err := l.Tasks(2)
+	if err != nil || len(all) != 3 || all[0].ID != 5 || all[1].ID != 4 || all[2].State != api.Waiting {
+		t.Errorf("listed: %+v, %v", all, err)
+	}
+}
+
+func TestSlots(t *testing.T) {
+	l, err := Open(filepath.Join(t.TempDir(), "db"))
+	must(t, err)
+	defer l.Close()
+	task, _, err := l.NewTask(api.Request{})
+	must(t, err)
+	next := func(name string, want int) Attempt {
+		t.Helper()
+		a, err := l.NewAttempt(Attempt{Task: task.ID, Project: "p", Name: name, Worker: "w"}, true)
+		must(t, err)
+		if a.Slot != want {
+			t.Errorf("%s got %d, want %d", name, a.Slot, want)
+		}
+		return a
+	}
+	end := func(a Attempt) {
+		t.Helper()
+		_, err := l.EndAttempt(a.ID, Done, &runner.Ending{})
+		must(t, err)
+	}
+	tests, types, lint := next("tests", 1), next("types", 2), next("lint", 3)
+	end(types)
+	end(tests)
+	types = next("types", 2) // where its cache is
+	end(lint)
+	other := next("other", 1)
+	next("lint", 3)
+	next("more", 4)
+	end(other)
+	end(types)
+	next("new", 1)
+	next("types", 2)
+	for _, a := range []Attempt{{Project: "q", Worker: "w"}, {Project: "p", Worker: "v"}} {
+		a.Task = task.ID
+		if a, err := l.NewAttempt(a, true); err != nil || a.Slot != 1 {
+			t.Errorf("another project or worker got %d, %v", a.Slot, err)
+		}
+	}
+	all, err := l.Attempts(task.ID, "types")
+	if err != nil || len(all) != 3 || all[2].Slot != 2 {
 		t.Errorf("attempts: %+v, %v", all, err)
 	}
 }

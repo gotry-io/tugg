@@ -19,7 +19,9 @@ A step is skipped when a step with the same identity succeeded, its files are st
 
 - Only a success is used again. A failure runs again, since its cause may have been chance.
 - A step that used the network is run again each time, since what it fetched is not part of its identity. The runner [watches for this](runner.md#watching-the-network), and tugg names what was asked for.
-- Tests that read the clock can give another result on another day. `--again` runs them.
+- Tests that read the clock can give another result on another day. An option runs a step all the same.
+
+A whole command is not skipped, also when no file has changed. Somebody who types it expects it to run, and between two runs there is nearly always a change. What makes the next run fast is that it finds its environment and its [caches](#caches). Skipping is for the steps of a command, of which most are not touched by a change; it comes with [them](../roadmap.md).
 
 ## Undeclared files
 
@@ -40,15 +42,27 @@ A tool that ignores a missing file without a word hides a forgotten input. Descr
 An environment is a base image, then the `install` commands in order. Each command starts from what the one before left, together with the files it names, and what it leaves is kept.
 
 - The identity of each stage is a checksum over the identity before it, the command and the content of its files. A changed lock file repeats the command that reads it and those after it.
-- A registry that does not answer is asked again for about a minute, with growing pauses. A task that cannot get its image has not failed: tugg says that the registry could not be reached, and ends with 125. Docker asks the mirrors set in its own configuration first, for tags as well as for images; BuildKit repeats such requests in the same way. (Source of both, read in December 2026.)
+- A registry that does not answer is asked again for about a minute, with growing pauses. If another worker can run the task, it goes there after a few seconds instead ([assignment.md](assignment.md#several-machines-for-one-task)). A task that cannot get its image anywhere has not failed: tugg says that the registry could not be reached, and ends with 125. Docker asks the mirrors set in its own configuration first, for tags as well as for images; BuildKit repeats such requests in the same way. (Source of both, read in December 2026.)
 - The image's tag is resolved to a checksum once, and kept until you ask for a new one with `tugg run --refresh-image`. The identity contains the checksum and the processor architecture.
 - Installing runs like any other step: with a memory limit, a time limit, a log and a record of its ending. Without that record nothing is kept.
-- An environment is a cache. It can be deleted at any time and is made again. A worker keeps the 30 used last, and none that was unused for two weeks. The coordinator notes each one before it is made, so one that a failure left behind is removed too.
+- An environment is a cache. It can be deleted at any time and is made again. All projects with the same recipe use the same one. A worker keeps the 30 used last, and none that was unused for two weeks. The coordinator notes each one before it is made, so one that a failure left behind is removed too.
 
 The same identity means the same recipe. Whether two machines end up with the same bytes depends on the recipe: a lock file fixes versions, `apt-get install` without versions does not.
 
-## Compiler caches
+## Caches
 
-`caches` names directories that are kept between steps. They hold downloads and compiled parts, and a step must give the same result when they are empty. Steps that run at the same time write to the same directory. The tools named below expect that; a script that reads a file there, changes it and writes it back loses what another one wrote meanwhile.
+A cache is a directory that is kept between steps, on each worker. It holds downloads, compiled parts and what a tool remembers of the last run. A step must give the same result when it is empty. Work returns to a worker that has it, as far as [the estimate](assignment.md#choosing-a-machine) says that this is faster.
 
-Caches that look things up by content are safe: Go's build cache, the downloads of uv, pnpm and Cargo, sccache. A directory where a tool compares file times, such as Cargo's `target`, is not meant for this.
+Measured in December 2026 with the type check of a Python project of 971 files, on a laptop: 29 seconds with an empty `.mypy_cache`, 2.4 with the one of the last run and one changed file.
+
+| Kind | Used by | For |
+|---|---|---|
+| With a full path, outside the project | Several steps at the same time | Caches that expect this |
+| Shared | The same, from several projects | Downloads that are found by content, such as those of uv, npm and pnpm |
+| Below the project's directory | One step at a time | What a tool keeps next to the files, such as `.mypy_cache`, `.ruff_cache`, `.pytest_cache` |
+
+**One step at a time.** Steps of a project that run at the same time each get a copy of the directory of their own, which are numbered. A step gets the one it had last, if that is free, and otherwise the first that is. A script that reads a file there, changes it and writes it back is safe. GitLab Runner numbers its caches in the same way, by job slot; BuildKit has `sharing=private` for it.
+
+**In another second.** Some tools take a file for unchanged when its size and its time are the same, and compare the time in whole seconds; mypy does, before it looks at the content. The files of two steps that get the same copy one after the other are therefore placed at least a second apart.
+
+A tool that compares file times with those of its own results, such as Cargo with `target`, builds everything again each time, because all files are new. That is slow, and not wrong.

@@ -1,0 +1,274 @@
+package main
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"slices"
+	"strconv"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/gotry-io/tugg/internal/api"
+	"github.com/gotry-io/tugg/internal/client"
+	"github.com/gotry-io/tugg/internal/project"
+	"github.com/gotry-io/tugg/internal/ssh"
+)
+
+const again = 2 * time.Second // between two pictures with --watch
+
+// A picture is what tugg knows at one moment.
+type picture struct {
+	Workers []api.Worker `json:"workers"`
+	Tasks   []api.Task   `json:"tasks,omitempty"` // the oldest first
+}
+
+// status shows the workers, their steps, and the tasks.
+func (c *command) status(ctx context.Context, args []string) error { return c.show(ctx, args, true) }
+
+func (c *command) show(ctx context.Context, args []string, tasks bool) error {
+	watch, data := false, false
+	for _, a := range args {
+		switch a {
+		case "--watch":
+			watch = true
+		case "--json":
+			data = true
+		default:
+			return mistake("the options are --watch and --json, not " + a)
+		}
+	}
+	from := c.client()
+	for {
+		p, err := look(ctx, from, tasks)
+		if watch && ctx.Err() != nil {
+			return nil
+		}
+		if err != nil {
+			return help(err)
+		}
+		var text bytes.Buffer
+		if data {
+			err = json.NewEncoder(&text).Encode(p)
+		} else {
+			p.write(&text)
+		}
+		if err != nil {
+			return err
+		}
+		if watch && !data {
+			fmt.Fprint(c.out, "\x1b[H\x1b[2J") // a clear screen
+		}
+		if _, err := text.WriteTo(c.out); err != nil || !watch {
+			return err
+		}
+		select {
+		case <-time.After(again):
+		case <-ctx.Done():
+			return nil
+		}
+	}
+}
+
+func look(ctx context.Context, from *client.Client, tasks bool) (p picture, err error) {
+	if p.Workers, err = from.Workers(ctx, true); err != nil || !tasks {
+		return p, err
+	}
+	p.Tasks, err = from.Tasks(ctx)
+	slices.Reverse(p.Tasks)
+	return p, err
+}
+
+func table(out io.Writer, head string) *tabwriter.Writer {
+	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(w, head)
+	return w
+}
+
+func (p picture) write(out io.Writer) {
+	if len(p.Workers) == 0 {
+		fmt.Fprintln(out, "There is no worker. Add one with: tugg worker add <address>, or this computer with: tugg worker add local")
+	} else {
+		writeWorkers(out, p.Workers)
+	}
+	if len(p.Tasks) == 0 {
+		return
+	}
+	fmt.Fprintln(out)
+	w := table(out, "TASK\tPROJECT\tCOMMAND\tSTATE\tWORKER\tTIME\tGIVEN")
+	for _, t := range p.Tasks {
+		took := ""
+		if !t.Started.IsZero() {
+			took = since(t.Started, t.Ended)
+		}
+		fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\t%s\n", t.ID, t.Project, brief(t.Command), t.State, t.Worker, took, t.Created.Local().Format("Jan 2 15:04"))
+	}
+	w.Flush()
+	for _, t := range p.Tasks {
+		if t.Waits != "" {
+			fmt.Fprintf(out, "Task %d: %s\n", t.ID, t.Waits)
+		}
+	}
+}
+
+// writeWorkers says of each worker how much of what tugg may use is set aside for steps, and how
+// much of the whole machine is free, whoever uses the rest.
+func writeWorkers(out io.Writer, all []api.Worker) {
+	w := table(out, "WORKER\tPROCESSORS\tMEMORY\tMACHINE FREE\tLABELS\tSTATE")
+	steps := 0
+	for _, one := range all {
+		steps += len(one.Steps)
+		processors, memory := 0, int64(0)
+		for _, s := range one.Steps {
+			processors, memory = min(processors+s.Processors, one.Processors), memory+s.Memory
+		}
+		free := "?"
+		if l := one.Load; l.Processors > 0 {
+			free = fmt.Sprintf("%.1f of %d", l.Idle, l.Processors)
+			if l.Available > 0 {
+				free += fmt.Sprintf(", %.1f GB", gigabytes(l.Available))
+			}
+		}
+		state := "ok"
+		if !one.AwaySince.IsZero() {
+			state = fmt.Sprintf("has not answered since %s: %s", one.AwaySince.Local().Format("Jan 2 15:04"), one.Problem)
+		}
+		fmt.Fprintf(w, "%s\t%d of %d\t%.1f of %.1f GB\t%s\t%s\t%s\n", one.Name, processors, one.Processors,
+			gigabytes(memory), gigabytes(one.Memory), free, strings.Join(append([]string{one.Architecture}, one.Labels...), " "), state)
+	}
+	w.Flush()
+	if steps == 0 {
+		return
+	}
+	fmt.Fprintln(out)
+	w = table(out, "WORKER\tTASK\tPROJECT\tCOMMAND\tTIME\tPROCESSORS\tMEMORY\tDOING")
+	for _, one := range all {
+		for _, s := range one.Steps {
+			processors, memory := "?", "?"
+			if s.Now != nil {
+				processors, memory = fmt.Sprintf("%.1f", s.Now.Processors), fmt.Sprintf("%.1f", gigabytes(s.Now.Memory))
+			}
+			fmt.Fprintf(w, "%s\t%d\t%s\t%s\t%s\t%s / %d\t%s / %.1f GB\t%s\n", one.Name, s.Task, s.Project, brief(s.Command),
+				since(s.Since, time.Time{}), processors, s.Processors, memory, gigabytes(s.Memory), brief(cmp.Or(s.Doing, "running the command")))
+		}
+	}
+	w.Flush()
+	fmt.Fprintln(out, "Processors and memory: used now / set aside.")
+}
+
+// since says how long something took, or takes, if it has not ended.
+func since(began, ended time.Time) string {
+	if ended.IsZero() {
+		return time.Since(began).Round(time.Second).String()
+	}
+	return ended.Sub(began).Round(time.Second / 10).String()
+}
+
+func brief(text string) string {
+	const most = 50
+	text = strings.Join(strings.Fields(text), " ")
+	if letters := []rune(text); len(letters) > most {
+		return string(letters[:most-3]) + "..."
+	}
+	return text
+}
+
+func gigabytes(n int64) float64 { return float64(n) / (1 << 30) }
+
+func (c *command) worker(ctx context.Context, args []string) error {
+	const how = `tugg worker list, or
+  tugg worker add <address> [--name <name>] [--label <label>] [--memory 8GB] [--cpus 6], or
+  tugg worker remove <name> [--lost]`
+	if len(args) == 0 {
+		return mistake(how)
+	}
+	from := c.client()
+	rest := args[1:]
+	switch args[0] {
+	case "list":
+		return c.show(ctx, rest, false)
+	case "add":
+		w, err := newWorker(rest)
+		if err != nil {
+			return err
+		}
+		if w.Address == "" {
+			return mistake("which machine?\n  " + how)
+		}
+		added, err := from.AddWorker(ctx, w)
+		if err != nil {
+			return help(err)
+		}
+		writeWorkers(c.out, []api.Worker{added})
+		return nil
+	case "remove":
+		at := slices.Index(rest, "--lost")
+		if at >= 0 {
+			rest = slices.Delete(rest, at, at+1)
+		}
+		if len(rest) != 1 || strings.HasPrefix(rest[0], "-") {
+			return mistake("which worker?\n  " + how)
+		}
+		if err := from.RemoveWorker(ctx, rest[0], at >= 0); err != nil {
+			return help(err)
+		}
+		if at >= 0 {
+			c.say("%s is not a worker any more. What tugg has placed there is still on it. If it comes back, add it and remove it again.", rest[0])
+			return nil
+		}
+		c.say("Everything of tugg on %s is removed.", rest[0])
+		return nil
+	}
+	return mistake(how)
+}
+
+// newWorker reads what tugg worker add is given.
+func newWorker(args []string) (api.Worker, error) {
+	var w api.Worker
+	for len(args) > 0 {
+		one := args[0]
+		args = args[1:]
+		if !strings.HasPrefix(one, "-") {
+			if w.Address != "" {
+				return w, mistake("one machine at a time, not " + w.Address + " and " + one)
+			}
+			w.Address = one
+			continue
+		}
+		name, value, ok := strings.Cut(one, "=")
+		if !ok {
+			if len(args) == 0 {
+				return w, mistake(name + " needs a value")
+			}
+			value, args = args[0], args[1:]
+		}
+		switch name {
+		case "--name":
+			w.Name = value
+		case "--label":
+			w.Labels = append(w.Labels, strings.Split(value, ",")...)
+		case "--memory":
+			var size project.Size
+			if err := size.UnmarshalText([]byte(value)); err != nil {
+				return w, err
+			}
+			w.Memory = int64(size)
+		case "--cpus":
+			n, err := strconv.Atoi(value)
+			if err != nil || n < 1 {
+				return w, mistake(value + " is not a number of processors")
+			}
+			w.Processors = n
+		default:
+			return w, mistake("the options are --name, --label, --memory and --cpus, not " + name)
+		}
+	}
+	if w.Name == "" {
+		w.Name = ssh.Host(w.Address)
+	}
+	return w, nil
+}

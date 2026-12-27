@@ -16,39 +16,63 @@ import (
 )
 
 // This program is also the ssh of these tests, when it is started under that name. It knows
-// what tugg asks of ssh: to run a script, and to forward a socket. The other machine is this one.
+// what tugg asks of ssh: to run a command, to forward a socket, and to share a connection. The
+// other machine is this one.
 func init() {
 	if filepath.Base(os.Args[0]) != "ssh" {
 		return
 	}
+	fail := func(a ...any) {
+		fmt.Fprintln(os.Stderr, a...)
+		os.Exit(255)
+	}
 	pids := os.Getenv("TUGG_TEST_SSH_PIDS")
 	if err := os.WriteFile(filepath.Join(pids, strconv.Itoa(os.Getpid())), nil, 0o600); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(255)
+		fail(err)
 	}
 	if _, err := os.Stat(filepath.Join(pids, "away")); err == nil {
-		fmt.Fprintln(os.Stderr, "ssh: connect to host worker.example.com port 22: Host is down")
-		os.Exit(255)
+		fail("ssh: connect to host worker.example.com port 22: Host is down")
 	}
-	i := slices.Index(os.Args, "-L")
-	if i < 0 {
-		c := exec.Command("sh", "-s")
-		c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
-		if c.Run() != nil {
-			os.Exit(1)
+	at := func(prefix string) string {
+		for _, a := range os.Args {
+			if value, ok := strings.CutPrefix(a, prefix); ok {
+				return value
+			}
 		}
-		os.Exit(0)
+		return ""
 	}
-	go func() { // what cat does on the other machine
-		io.Copy(io.Discard, os.Stdin)
-		os.Exit(0)
-	}()
-	here, there, _ := strings.Cut(os.Args[i+1], ":")
-	l, err := net.Listen("unix", here)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(255)
+	if i := slices.Index(os.Args, "-L"); i >= 0 {
+		here, there, _ := strings.Cut(os.Args[i+1], ":")
+		l, err := net.Listen("unix", here)
+		if err != nil {
+			fail(err)
+		}
+		go forward(l, there)
 	}
+	switch shared := at("ControlPath="); at("ControlMaster=") {
+	case "yes":
+		if _, err := net.Listen("unix", shared); err != nil {
+			fail(err)
+		}
+	case "no":
+		if _, err := os.Stat(shared); err != nil && shared != "none" {
+			fail(err)
+		}
+	}
+	rest := os.Args[slices.Index(os.Args, "--")+2:]
+	c := exec.Command("sh", "-c", strings.Join(rest, " "))
+	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if slices.Equal(rest, []string{"sh", "-s"}) && os.Getenv("TUGG_TEST_SSH_COMMAND") != "" { // it is asked for its Docker
+		c = exec.Command("echo", "command docker system dial-stdio")
+		c.Stdout = os.Stdout
+	}
+	if err := c.Run(); err != nil {
+		os.Exit(1)
+	}
+	os.Exit(0)
+}
+
+func forward(l net.Listener, there string) {
 	for {
 		near, err := l.Accept()
 		if err != nil {
@@ -167,5 +191,27 @@ func TestAConnectionThatBreaks(t *testing.T) {
 		if !strings.Contains(out.String(), text) {
 			t.Errorf("nothing said %q:\n%s", text, out.String())
 		}
+	}
+}
+
+// A worker whose Docker is reached only through a command, because it does not forward sockets.
+func TestThroughACommand(t *testing.T) {
+	t.Parallel()
+	env, pids := fakeSSH(t)
+	p := newPlaceOn(t, "me@worker.example.com:2222", "[command.big]\nrun = \"head -c 3000000 /dev/zero > big; sleep 1; echo made\"\noutputs = [\"big\"]\n", append(env, "TUGG_TEST_SSH_COMMAND=1")...)
+	p.expect(0, []string{"made", "Files brought back: 1", "big succeeded on worker.example.com"}, "big")
+	if info, err := os.Stat(filepath.Join(p.project, "big")); err != nil || info.Size() != 3000000 {
+		t.Errorf("the output is %v, %v", info, err)
+	}
+	c := p.command("sh", "-c", "for i in 1 2 3 4 5 6; do echo line $i; sleep 0.5; done")
+	var out strings.Builder
+	c.Stdout = &out
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	p.waitFor("2", "line 2")
+	cut(t, pids)
+	if err := c.Wait(); err != nil || out.String() != "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\n" {
+		t.Errorf("after a cut it ended with %v:\n%s", err, out.String())
 	}
 }

@@ -106,6 +106,9 @@ func TestAtRandom(t *testing.T) {
 	for line := range strings.Lines(p.expect(0, nil, "cat", "/cache/marks")) {
 		marks[strings.TrimSpace(line)]++
 	}
+	if n := marks["two at once"]; n > 0 {
+		t.Errorf("%d times, a step had a cache that another one still used", n)
+	}
 	attempts, records := p.records()
 	ends := map[api.State]int{}
 	for _, j := range jobs {
@@ -130,6 +133,8 @@ func TestAtRandom(t *testing.T) {
 
 const workScript = `
 id=$1 lines=$2 code=$3 net=$4
+exec 9>>own/lock
+flock -n 9 || echo "two at once" >> /cache/marks
 echo "start $id" >> /cache/marks
 if [ $net = net ]; then
 	echo x | nc -u -w1 192.0.2.1 9

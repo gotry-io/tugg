@@ -43,7 +43,10 @@ func newBench(t *testing.T, e engine.Engine) *bench {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m.Processors < 1 || m.Memory < 1<<30 || m.Architecture == "" {
+	if again, err := e.Describe(ctx); err != nil || again.ID != m.ID {
+		t.Fatalf("the second time, the engine describes its machine as %+v, %v", again, err)
+	}
+	if m.ID == "" || m.Processors < 1 || m.Memory < 1<<30 || m.Architecture == "" {
 		t.Fatalf("the engine describes its machine as %+v", m)
 	}
 	b := &bench{engine: e, machine: m}
@@ -216,6 +219,13 @@ func (c *trial) report() (runner.Report, map[string]string) {
 	})
 	if err != nil {
 		c.t.Fatal(err)
+	}
+	if end := report.Ending; end != nil && end.Unsure { // the kernel does not tell the runner what the memory limit ended
+		out, err := c.engine.OutOfMemory(ctx, c.id)
+		if err != nil {
+			c.t.Fatal(err)
+		}
+		end.Settle(out)
 	}
 	return report, outputs
 }

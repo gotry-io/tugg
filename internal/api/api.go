@@ -5,6 +5,7 @@ package api
 import (
 	"time"
 
+	"github.com/gotry-io/tugg/internal/load"
 	"github.com/gotry-io/tugg/internal/runner"
 )
 
@@ -13,7 +14,7 @@ const (
 	PathMissing = "/v1/files/missing" // POST Contents, answered with the Contents that are not there
 	PathFiles   = "/v1/files"         // POST: for each file a line with its Content, then its bytes; GET with ?sum=
 	PathTasks   = "/v1/tasks"         // POST a Request, answered with a Task; GET the latest Tasks
-	PathWorkers = "/v1/workers"       // GET, POST a Worker, DELETE with ?name=
+	PathWorkers = "/v1/workers"       // GET, with ?now=1 for what is used at this moment; POST a Worker; DELETE with ?name=, and &lost=1 if it will not answer again
 	// PathTasks/{id}: GET a Task. PathTasks/{id}/events: GET Events, one per line, until the
 	// task has ended. PathTasks/{id}/cancel: POST.
 )
@@ -40,6 +41,7 @@ type Request struct {
 type Environment struct {
 	Image   string    `json:"image"`
 	Install []Install `json:"install,omitempty"`
+	Shared  []string  `json:"shared,omitempty"` // those of the step's caches that all projects have in common
 }
 
 // Install is a command and the files it needs.
@@ -57,10 +59,11 @@ const (
 
 // Settings are the project's limits for a command. Zero stands for the usual one.
 type Settings struct {
-	Memory     int64 `json:"memory,omitempty"`
-	CPUs       int   `json:"cpus,omitempty"`
-	Offline    bool  `json:"offline,omitempty"`
-	Repeatable bool  `json:"repeatable,omitempty"`
+	Memory     int64    `json:"memory,omitempty"`
+	CPUs       int      `json:"cpus,omitempty"`
+	Offline    bool     `json:"offline,omitempty"`
+	Repeatable bool     `json:"repeatable,omitempty"`
+	On         []string `json:"on,omitempty"` // labels that the worker has to have, all of them
 }
 
 // A State says where a task is.
@@ -89,6 +92,7 @@ type Task struct {
 	Exit    int           `json:"exit"`              // the command's, if it ended by itself
 	Reason  string        `json:"reason,omitempty"`  // of a state other than succeeded
 	Worker  string        `json:"worker,omitempty"`  // where it ran last
+	Waits   string        `json:"waits,omitempty"`   // for what, at this moment
 	Outputs []runner.File `json:"outputs,omitempty"` // to bring back
 	Created time.Time     `json:"created"`
 	Started time.Time     `json:"started,omitzero"`
@@ -115,18 +119,40 @@ const (
 
 // A Worker is a machine that runs steps.
 type Worker struct {
-	Name          string    `json:"name"` // as ssh knows it, or Local
+	Name          string    `json:"name"`
+	Address       string    `json:"address"`          // for ssh, or Local
+	Labels        []string  `json:"labels,omitempty"` // that its owner has given to it
 	Architecture  string    `json:"architecture,omitempty"`
+	Speed         float64   `json:"speed,omitempty"`      // of one processor, compared with others
 	Processors    int       `json:"processors,omitempty"` // that tugg may use
 	Memory        int64     `json:"memory,omitempty"`     // that tugg may use
 	HasProcessors int       `json:"has_processors,omitempty"`
 	HasMemory     int64     `json:"has_memory,omitempty"`
-	Running       int       `json:"running"`
+	Steps         []Step    `json:"steps"`         // that run there, the oldest first
+	Load          load.Load `json:"load,omitzero"` // of the machine, whoever uses it
 	AwaySince     time.Time `json:"away_since,omitzero"`
 	Problem       string    `json:"problem,omitempty"`
 }
 
-// Local names the machine of the coordinator as a worker.
+// A Step is a part of a task that runs on a worker.
+type Step struct {
+	Task       int64     `json:"task"`
+	Project    string    `json:"project"`
+	Command    string    `json:"command"` // the task's
+	Doing      string    `json:"doing"`   // which part of it
+	Since      time.Time `json:"since"`
+	Processors int       `json:"processors"` // set aside for it
+	Memory     int64     `json:"memory"`     // set aside for it
+	Now        *Use      `json:"now,omitempty"`
+}
+
+// Use is what a step uses at one moment.
+type Use struct {
+	Processors float64 `json:"processors"`
+	Memory     int64   `json:"memory"`
+}
+
+// Local is the address of the coordinator's own machine as a worker.
 const Local = "local"
 
 // A Failure is the answer to a request that did not succeed.

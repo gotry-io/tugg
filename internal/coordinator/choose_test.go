@@ -1,0 +1,652 @@
+package coordinator
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/gotry-io/tugg/internal/api"
+	"github.com/gotry-io/tugg/internal/engine"
+	"github.com/gotry-io/tugg/internal/ledger"
+	"github.com/gotry-io/tugg/internal/load"
+	"github.com/gotry-io/tugg/internal/runner"
+)
+
+// A house is several machines, whose steps run for as long as a test wants.
+type house map[string]*machine
+
+type machine struct {
+	places runner.Places
+
+	mu      sync.Mutex
+	is      engine.Machine
+	load    load.Load
+	away    error
+	broken  bool                      // the connection, which the next use of it notices
+	reports map[string]*runner.Report // of attempts, by their volume
+	ended   map[string]chan struct{}
+	items   []engine.Item // what is there from before
+	removed []engine.Item
+	offline bool // it reaches no registry
+	asked   int  // for an image
+}
+
+func (h house) add(t *testing.T, name string, processors int, gigabytes int64) *machine {
+	m := &machine{
+		places:  runner.Places{Store: t.TempDir(), Attempt: t.TempDir()},
+		is:      engine.Machine{ID: "engine of " + name, Architecture: "arm64", Processors: processors, Memory: gigabytes << 30},
+		load:    load.Load{Processors: processors, Idle: float64(processors), Available: gigabytes << 30},
+		reports: map[string]*runner.Report{}, ended: map[string]chan struct{}{},
+	}
+	h[name] = m
+	return m
+}
+
+func (h house) open(t *testing.T, dir string) *Coordinator {
+	t.Helper()
+	c, err := Open(Options{
+		Dir: dir,
+		Connect: func(_ context.Context, w ledger.Worker) (Machine, error) {
+			m := h[w.Address]
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			return m, m.away
+		},
+		Discover: func(_ context.Context, w *ledger.Worker) error {
+			if h[w.Address] == nil {
+				return errors.New("there is no such machine")
+			}
+			w.Socket = "/a/socket"
+			return nil
+		},
+		Runner: func(string) ([]byte, error) { return []byte("a program"), nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func (m *machine) set(change func()) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	change()
+}
+
+func (m *machine) answer() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.away
+}
+
+func (m *machine) Describe(context.Context) (engine.Machine, error) { return m.is, m.answer() }
+func (m *machine) Resolve(context.Context, string) (engine.Image, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.asked++; m.offline {
+		return engine.Image{}, errors.New("403 Forbidden")
+	}
+	return engine.Image{Name: "x@sha256:1"}, m.away
+}
+func (m *machine) Import(context.Context, string, string, []byte) error { return m.answer() }
+func (m *machine) Keep(context.Context, string, string) error           { return m.answer() }
+func (m *machine) End(context.Context, string) error                    { return m.answer() }
+func (m *machine) OutOfMemory(context.Context, string) (bool, error)    { return false, m.answer() }
+func (m *machine) Close() error                                         { return nil }
+func (m *machine) Measure(context.Context, string) (engine.Use, error) {
+	return engine.Use{Processors: 1.5, Memory: 7}, m.answer()
+}
+
+func (m *machine) Load(context.Context) (load.Load, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.broken {
+		m.broken = false
+		return load.Load{}, errors.New("the connection broke")
+	}
+	return m.load, m.away
+}
+
+func (m *machine) List(context.Context) ([]engine.Item, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.items), m.away
+}
+
+func (m *machine) Remove(_ context.Context, item engine.Item) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.items = slices.DeleteFunc(m.items, func(i engine.Item) bool { return i == item })
+	m.removed = append(m.removed, item)
+	return m.away
+}
+
+func (m *machine) Talk(_ context.Context, t engine.Talk) (io.ReadWriteCloser, error) {
+	if err := m.answer(); err != nil {
+		return nil, err
+	}
+	here, there := net.Pipe()
+	go func() {
+		defer there.Close()
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		switch t.Command[1] {
+		case "speed":
+			fmt.Fprintln(there, "50.5")
+		case "send":
+			report := m.reports[t.Mounts[0].Volume]
+			if report == nil {
+				report = &runner.Report{}
+			}
+			_ = json.NewEncoder(there).Encode(report)
+		case "receive":
+			if runner.Receive(m.places, there, there) == nil && m.reports[t.Mounts[0].Volume] == nil {
+				m.reports[t.Mounts[0].Volume] = &runner.Report{Delivered: true}
+			}
+		}
+	}()
+	return here, nil
+}
+
+func (m *machine) Begin(_ context.Context, a engine.Attempt) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.ended[a.ID] == nil {
+		m.ended[a.ID] = make(chan struct{})
+		m.reports[a.ID].Network = &runner.Network{}
+	}
+	return m.away
+}
+
+func (m *machine) Follow(ctx context.Context, attempt string, _ engine.Position, _ func(engine.Entry) error) error {
+	m.mu.Lock()
+	ended := m.ended[attempt]
+	m.mu.Unlock()
+	if ended == nil {
+		return errors.Join(m.answer(), engine.ErrUnknown)
+	}
+	for {
+		select {
+		case <-ended:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(10 * time.Millisecond):
+			if err := m.answer(); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+// end lets the attempts that run succeed.
+func (m *machine) end() (n int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for id, ended := range m.ended {
+		if m.reports[id].Ending == nil {
+			m.reports[id].Ending = &runner.Ending{Usage: runner.Usage{Duration: time.Minute, Processors: 2, Held: 1 << 30, Peak: 1 << 30}}
+			close(ended)
+			n++
+		}
+	}
+	return n
+}
+
+func (m *machine) runs() (n int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for id := range m.ended {
+		if m.reports[id].Ending == nil {
+			n++
+		}
+	}
+	return n
+}
+
+func eventually(t *testing.T, what string, is func() bool) {
+	t.Helper()
+	for end := time.Now().Add(20 * time.Second); !is(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("it is not so that %s", what)
+		}
+	}
+}
+
+func submit(t *testing.T, c *Coordinator, key string, s api.Settings) int64 {
+	t.Helper()
+	r := ask(key)
+	r.Settings = s
+	task, err := c.Submit(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return task.ID
+}
+
+func added(t *testing.T, c *Coordinator, w api.Worker) api.Worker {
+	t.Helper()
+	w, err := c.AddWorker(t.Context(), w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return w
+}
+
+func TestTasksOnSeveralWorkers(t *testing.T) {
+	t.Parallel()
+	h, dir := house{}, t.TempDir()
+	small, large := h.add(t, "small", 4, 8), h.add(t, "large", 8, 16)
+	c := h.open(t, dir)
+	defer func() { c.Close() }()
+	added(t, c, api.Worker{Name: "small", Address: "small"})
+	added(t, c, api.Worker{Name: "large", Address: "large", Labels: []string{"fast"}})
+
+	// Two fit on the large one, one on the small one, and the fourth waits.
+	need := api.Settings{Memory: 5 << 30, CPUs: 3}
+	var tasks []int64
+	for i, running := range [][2]int{{0, 1}, {0, 2}, {1, 2}} {
+		tasks = append(tasks, submit(t, c, fmt.Sprint("t", i), need))
+		eventually(t, fmt.Sprintf("%v run on the small and the large one", running), func() bool { return small.runs() == running[0] && large.runs() == running[1] })
+	}
+	fourth := submit(t, c, "fourth", need)
+	state := func(id int64) api.Task {
+		task, err := c.ledger.Task(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return task
+	}
+	eventually(t, "it says for what it waits", func() bool { return strings.Contains(state(fourth).Waits, "Waiting for other steps on ") })
+	workers := c.Workers(t.Context(), true)
+	if len(workers) != 2 || workers[0].Name != "large" || len(workers[0].Steps) != 2 || workers[0].Steps[0].Task != tasks[0] || workers[0].Steps[0].Now == nil ||
+		workers[0].Steps[0].Memory != 5<<30 || workers[0].Load.Processors != 8 || len(workers[1].Steps) != 1 {
+		t.Errorf("the workers are described as %+v", workers)
+	}
+
+	// The next coordinator finds the steps where they are, and the fourth still waits.
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	c = h.open(t, dir)
+	time.Sleep(300 * time.Millisecond)
+	if small.runs() != 1 || large.runs() != 2 {
+		t.Errorf("after a restart, %d and %d run", small.runs(), large.runs())
+	}
+	if n := small.end(); n != 1 {
+		t.Fatal(n)
+	}
+	eventually(t, "the fourth runs on the small one", func() bool { return small.runs() == 1 })
+	if large.runs() != 2 {
+		t.Error("something started on the large one")
+	}
+	small.end()
+	large.end()
+	for _, id := range append(tasks, fourth) {
+		if end, said := outcome(t, c, id); end.State != api.Succeeded || end.Waits != "" {
+			t.Errorf("task %d ended as %+v: %s", id, end, said)
+		}
+	}
+	// By a label, one gets the worker that it would not have got.
+	submit(t, c, "a", api.Settings{On: []string{"small", "arm64"}, Memory: 1 << 30, CPUs: 1})
+	eventually(t, "it runs on the small one", func() bool { return small.runs() == 1 })
+	submit(t, c, "b", api.Settings{On: []string{"fast"}, Memory: 1 << 30, CPUs: 1})
+	eventually(t, "it runs on the large one", func() bool { return large.runs() == 1 })
+	small.end()
+	large.end()
+}
+
+func TestAWorkerThatIsBusyOrAway(t *testing.T) {
+	t.Parallel()
+	h := house{}
+	one, other := h.add(t, "one", 8, 16), h.add(t, "other", 8, 16)
+	c := h.open(t, t.TempDir())
+	defer func() { c.Close() }()
+	added(t, c, api.Worker{Name: "one", Address: "one"})
+	added(t, c, api.Worker{Name: "other", Address: "other"})
+	small := api.Settings{Memory: 1 << 30, CPUs: 2}
+
+	// Nobody has looked at them for a while, and meanwhile one has become busy and the other has gone.
+	forget := func() {
+		for _, w := range c.list() {
+			w.state.Lock()
+			w.looked = time.Time{}
+			w.state.Unlock()
+		}
+	}
+	one.set(func() { one.load.Idle = 0.2 })
+	other.set(func() { other.away = errors.New("nobody is there") })
+	forget()
+	first := submit(t, c, "a", small)
+	eventually(t, "it waits for the busy one", func() bool {
+		task, err := c.ledger.Task(first)
+		return err == nil && task.Waits == "Waiting for one, which is busy with other programs."
+	})
+	one.set(func() { one.away = errors.New("asleep") })
+	forget()
+	eventually(t, "it says that both are away", func() bool {
+		task, err := c.ledger.Task(first)
+		return err == nil && strings.Contains(task.Waits, "one does not answer: asleep") && strings.Contains(task.Waits, "other does not answer: nobody is there")
+	})
+	if away := c.Workers(t.Context(), false); away[0].AwaySince.IsZero() || away[0].Problem != "asleep" {
+		t.Errorf("the first one is described as %+v", away[0])
+	}
+	other.set(func() { other.away = nil })
+	eventually(t, "it runs on the one that is back", func() bool { return other.runs() == 1 })
+	other.end()
+	if end, said := outcome(t, c, first); end.State != api.Succeeded || end.Worker != "other" || !strings.Contains(said, "It runs on other.") {
+		t.Errorf("it ended as %+v: %s", end, said)
+	}
+	// A connection that broke unnoticed does not make a machine one that is away.
+	other.set(func() { other.broken = true })
+	forget()
+	if all := c.Workers(t.Context(), true); !all[1].AwaySince.IsZero() || all[1].Load.Processors != 8 || other.broken {
+		t.Errorf("after its connection broke, it is described as %+v", all[1])
+	}
+	// Without memory, a step does not start, however many processors are idle.
+	one.set(func() { one.away, one.load = nil, load.Load{Processors: 8, Idle: 8, Available: 100 << 20} })
+	other.set(func() { other.away = errors.New("nobody is there") })
+	forget()
+	second := submit(t, c, "b", small)
+	eventually(t, "it waits for memory", func() bool {
+		task, err := c.ledger.Task(second)
+		return err == nil && strings.Contains(task.Waits, "busy with other programs")
+	})
+	if err := c.Cancel(second); err != nil {
+		t.Fatal(err)
+	}
+	if end, _ := outcome(t, c, second); end.State != api.Canceled || one.runs() != 0 {
+		t.Errorf("it ended as %+v", end)
+	}
+}
+
+// The owner says that a machine will not come back. What may have used the network there is not
+// run again by itself. The rest goes elsewhere.
+func TestAWorkerThatIsLost(t *testing.T) {
+	t.Parallel()
+	h := house{}
+	one, other := h.add(t, "one", 8, 16), h.add(t, "other", 8, 16)
+	c := h.open(t, t.TempDir())
+	defer func() { c.Close() }()
+	added(t, c, api.Worker{Name: "one", Address: "one"})
+	need := api.Settings{Memory: 4 << 30, CPUs: 2}
+	unknown := submit(t, c, "a", need)
+	need.Repeatable = true
+	repeatable := submit(t, c, "b", need)
+	eventually(t, "both run", func() bool { return one.runs() == 2 })
+	need.Memory = 5 << 30
+	waits := submit(t, c, "c", need)
+	eventually(t, "the third waits", func() bool { task, err := c.ledger.Task(waits); return err == nil && task.Waits != "" })
+	added(t, c, api.Worker{Name: "other", Address: "other"})
+	eventually(t, "the third runs on the new one", func() bool { return other.runs() == 1 })
+
+	if err := c.RemoveWorker(t.Context(), "one", false); err == nil || !strings.Contains(err.Error(), "runs a step") {
+		t.Errorf("a worker with steps was removed: %v", err)
+	}
+	if err := c.RemoveWorker(t.Context(), "one", true); err == nil || !strings.Contains(err.Error(), "without --lost") {
+		t.Errorf("a worker that answers was given up: %v", err)
+	}
+	one.set(func() { one.away = errors.New("broken") })
+	eventually(t, "it is noticed", func() bool { return !c.worker("one").describe().AwaySince.IsZero() })
+	if err := c.RemoveWorker(t.Context(), "one", true); err != nil {
+		t.Fatal(err)
+	}
+	if end, said := outcome(t, c, unknown); end.State != api.Interrupted || !strings.Contains(end.Reason, "its worker was removed") {
+		t.Errorf("it ended as %+v: %s", end, said)
+	}
+	eventually(t, "the other one runs again", func() bool { return other.runs() == 2 })
+	other.end()
+	if end, said := outcome(t, c, repeatable); end.State != api.Succeeded || end.Worker != "other" || strings.Count(said, "runs again") != 1 {
+		t.Errorf("it ended as %+v: %s", end, said)
+	}
+	if len(c.list()) != 1 {
+		t.Error("it is still a worker")
+	}
+
+	// It comes back all the same. What was left there goes when it is added again.
+	old := []engine.Item{{Kind: engine.KindVolume, ID: "cache-1"}, {Kind: engine.KindAttempt, ID: "a1", Running: true}}
+	one.set(func() { one.away, one.items, one.removed = nil, slices.Clone(old), nil })
+	added(t, c, api.Worker{Name: "one", Address: "one"})
+	if !slices.Equal(one.removed, []engine.Item{old[1], old[0]}) {
+		t.Errorf("what it removed is %+v", one.removed)
+	}
+}
+
+func TestAddWorker(t *testing.T) {
+	t.Parallel()
+	h := house{}
+	one := h.add(t, "one", 8, 16)
+	h.add(t, "same", 8, 16).is.ID = one.is.ID
+	full := h.add(t, "full", 4, 8)
+	full.load.Available = 100 << 20
+	mac := h.add(t, "mac", 8, 16)
+	mac.load.Available = 0 // not known there
+	c := h.open(t, t.TempDir())
+	defer c.Close()
+	one.load.Available = 10 << 30
+	w := added(t, c, api.Worker{Name: "one", Address: "one"})
+	if w.Processors != 7 || w.Memory != (10<<30)/10*9 || w.Speed != 50.5 || w.Architecture != "arm64" || w.HasMemory != 16<<30 {
+		t.Errorf("it was added as %+v", w)
+	}
+	if w := added(t, c, api.Worker{Name: "mac", Address: "mac"}); w.Memory != 12<<30 {
+		t.Errorf("it was added as %+v", w)
+	}
+	for name, one := range map[string]struct {
+		w    api.Worker
+		says string
+	}{
+		"the same machine":       {api.Worker{Name: "other", Address: "same"}, "is the same machine as the worker one"},
+		"the same name":          {api.Worker{Name: "one", Address: "mac"}, "is the name of the worker at one"},
+		"more than there is":     {api.Worker{Name: "full", Address: "full", Memory: 9 << 30}, "8 GB"},
+		"without memory":         {api.Worker{Name: "full", Address: "full"}, "--memory"},
+		"no such machine":        {api.Worker{Name: "x", Address: "x"}, "no such machine"},
+		"a label that is a list": {api.Worker{Name: "full", Address: "full", Labels: []string{"a b"}}, `"a b"`},
+		"a name like an option":  {api.Worker{Name: "-x", Address: "full"}, `"-x"`},
+	} {
+		if _, err := c.AddWorker(t.Context(), one.w); err == nil || !strings.Contains(err.Error(), one.says) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if left := c.list(); len(left) != 2 {
+		t.Errorf("there are %d workers", len(left))
+	}
+	// Added again, it has the new settings and no others.
+	if w := added(t, c, api.Worker{Name: "one", Address: "one", Labels: []string{"new"}, Processors: 3, Memory: 1 << 30}); w.Processors != 3 || !slices.Equal(w.Labels, []string{"new"}) {
+		t.Errorf("it was changed to %+v", w)
+	}
+	if err := c.RemoveWorker(t.Context(), "one", false); err != nil {
+		t.Error(err)
+	}
+	if err := c.RemoveWorker(t.Context(), "one", false); err == nil {
+		t.Error("it was removed twice")
+	}
+}
+
+func TestPick(t *testing.T) {
+	h := house{}
+	c := h.open(t, t.TempDir())
+	defer c.Close()
+	idle := load.Load{Processors: 8, Idle: 8, Available: 16 << 30}
+	type is struct {
+		prepare, run time.Duration
+		warm         bool
+		running      time.Duration // for so long, a step takes all of it
+		load         load.Load
+		problem      error
+		unknown      bool
+		used         int64 // memory
+		guessed      bool
+	}
+	const m = time.Minute
+	for name, c1 := range map[string]struct {
+		all    map[string]is
+		waited time.Duration
+		want   string
+	}{
+		"the fastest":                          {map[string]is{"a": {run: 5 * m, load: idle}, "b": {run: 2 * m, load: idle}}, 0, "b"},
+		"one that is prepared":                 {map[string]is{"a": {run: 5 * m, load: idle}, "b": {run: 2 * m, prepare: 4 * m, load: idle}}, 0, "a"},
+		"waiting costs less":                   {map[string]is{"a": {run: 9 * m, load: idle}, "b": {run: 2 * m, running: m, load: idle}}, 0, "Waiting for other steps on b."},
+		"waiting costs more":                   {map[string]is{"a": {run: 5 * m, load: idle}, "b": {run: 2 * m, running: 9 * m, load: idle}}, 0, "a"},
+		"waiting because of a guess":           {map[string]is{"a": {run: 9 * m, guessed: true, load: idle}, "b": {run: 2 * m, guessed: true, running: m, load: idle}}, 0, "a"},
+		"close, and warm":                      {map[string]is{"a": {run: 100 * m, load: idle}, "b": {run: 105 * m, warm: true, load: idle}}, 0, "b"},
+		"close, and with more memory":          {map[string]is{"a": {run: 100 * m, used: 1 << 30, load: idle}, "b": {run: 105 * m, load: idle}}, 0, "b"},
+		"not close, although warm":             {map[string]is{"a": {run: 100 * m, load: idle}, "b": {run: 120 * m, warm: true, load: idle}}, 0, "a"},
+		"the other one is busy":                {map[string]is{"a": {run: 2 * m, load: load.Load{Processors: 8, Idle: 0.2}}, "b": {run: 2*m + 20*time.Second, load: idle}}, 0, "b"},
+		"busy, but much faster":                {map[string]is{"a": {run: 2 * m, load: load.Load{Processors: 8, Idle: 0.2}}, "b": {run: 9 * m, load: idle}}, 0, "Waiting for a, which is busy with other programs."},
+		"half busy, so half as fast":           {map[string]is{"a": {run: 5 * m, load: load.Load{Processors: 8, Idle: 1}}, "b": {run: 8 * m, load: idle}}, 0, "b"},
+		"half busy, and still faster":          {map[string]is{"a": {run: 5 * m, load: load.Load{Processors: 8, Idle: 1}}, "b": {run: 15 * m, load: idle}}, 0, "a"},
+		"always busy":                          {map[string]is{"a": {run: 2 * m, load: load.Load{Processors: 8, Idle: 0.2}}}, busyPatience, "a"},
+		"never memory":                         {map[string]is{"a": {run: 2 * m, load: load.Load{Processors: 8, Idle: 8, Available: 1}}}, busyPatience, "Waiting for a, which is busy with other programs."},
+		"nothing is known of one":              {map[string]is{"a": {run: 2 * m, unknown: true}, "b": {run: 9 * m, load: idle}}, 0, ""},
+		"nothing is known of one, for seconds": {map[string]is{"a": {run: 2 * m, unknown: true}, "b": {run: 9 * m, load: idle}}, lookPatience, "b"},
+		"one is away":                          {map[string]is{"a": {run: 2 * m, problem: errors.New("x")}, "b": {run: 9 * m, load: idle}}, 0, "b"},
+		"all are away":                         {map[string]is{"a": {problem: errors.New("x")}, "b": {unknown: true}}, lookPatience, "a does not answer: x; b has not answered yet. The task waits."},
+	} {
+		var options []option
+		for _, at := range slices.Sorted(maps.Keys(c1.all)) {
+			one := c1.all[at]
+			w := newWorker(c, ledger.Worker{Name: at, Processors: 8, Memory: 16 << 30})
+			w.load, w.unseen, w.looked = one.load, one.problem, time.Now()
+			if one.unknown {
+				w.looked = time.Time{}
+			}
+			if one.running > 0 {
+				w.room.occupy(&claim{takes: one.running}, 16<<30)
+			}
+			if one.used > 0 {
+				w.room.occupy(&claim{takes: m}, one.used)
+			}
+			options = append(options, option{w: w, need: need{1 << 30, 2}, prepare: one.prepare, run: one.run, warm: one.warm, guessed: one.guessed})
+		}
+		mine := &claim{}
+		got, why := c.pick(mine, options, c1.waited)
+		if got != nil {
+			why = got.Name
+		}
+		if why != c1.want {
+			t.Errorf("%s: got %q, want %q", name, why, c1.want)
+		}
+	}
+}
+
+func TestOptions(t *testing.T) {
+	h := house{}
+	c := h.open(t, t.TempDir())
+	defer c.Close()
+	for _, w := range []ledger.Worker{
+		{Name: "fast", Speed: 100, Processors: 8, Memory: 16 << 30, Architecture: "arm64"},
+		{Name: "slow", Speed: 25, Processors: 2, Memory: 4 << 30, Architecture: "amd64", Labels: []string{"home"}},
+	} {
+		c.workers[w.Name] = newWorker(c, w)
+	}
+	r := ask("a")
+	r.Environment.Install = []api.Install{{Run: "first"}, {Run: "second"}}
+	record, _, err := c.ledger.NewTask(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	one := &task{c: c, record: record, request: r}
+	get := func() map[string]option {
+		t.Helper()
+		all, err := one.options()
+		if err != nil {
+			t.Fatal(err)
+		}
+		by := map[string]option{}
+		for _, o := range all {
+			by[o.w.Name] = o
+		}
+		return by
+	}
+	ran := func(worker, name string, took time.Duration, processors float64, held int64) {
+		t.Helper()
+		a, err := c.ledger.NewAttempt(ledger.Attempt{Task: record.ID, Project: r.Project, Name: name, Worker: worker}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.ledger.EndAttempt(a.ID, ledger.Done, &runner.Ending{Usage: runner.Usage{Duration: took, Processors: processors, Held: held, Peak: held}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Nothing is known but how strong they are, and everything has to be installed.
+	if o := get(); o["fast"].run != usualRun || o["slow"].run != 16*usualRun || o["fast"].prepare != 2*usualInstall || o["fast"].warm || o["fast"].need != (need{}) {
+		t.Errorf("without a measurement: %+v", o)
+	}
+	// What one has measured says something about the other: a quarter of the speed, and half of
+	// the processors that the step kept busy.
+	ran("fast", "run: true", 10*time.Second, 4, 1<<30)
+	ran("fast", "install: first", 8*time.Second, 1, 1<<20)
+	stages := one.stages("x@sha256:1", "arm64")
+	for _, err := range []error{
+		c.ledger.SetImage("x", "arm64", ledger.Image{Pinned: "x@sha256:1"}), c.ledger.SetImage("x", "amd64", ledger.Image{Pinned: "x@sha256:1"}),
+		c.ledger.UseEnvironment("fast", stages[1].id.Short()),
+	} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	o := get()
+	if f, s := o["fast"], o["slow"]; !f.warm || s.warm || f.run != 10*time.Second || s.run != 80*time.Second || f.prepare != usualInstall || s.prepare != 32*time.Second+usualInstall {
+		t.Errorf("with a measurement: %+v", o)
+	}
+	// A step that needs more than one worker has goes to the one that has it.
+	ran("fast", "run: true", 10*time.Second, 4, 8<<30)
+	if o := get(); len(o) != 1 || o["fast"].w == nil {
+		t.Errorf("with much memory: %+v", o)
+	}
+	one.request.Settings.On = []string{"home", "amd64"}
+	if o := get(); len(o) != 1 || o["slow"].w == nil {
+		t.Errorf("with labels: %+v", o)
+	}
+	one.request.Settings.Memory = 5 << 30
+	if _, err := one.options(); err == nil || !strings.Contains(err.Error(), "slow gives 4 GB") {
+		t.Errorf("with more memory than there is: %v", err)
+	}
+	one.request.Settings.On = []string{"home", "arm64"}
+	if _, err := one.options(); err == nil || !strings.Contains(err.Error(), "labeled home and arm64; there are fast (arm64), slow (amd64, home)") {
+		t.Errorf("with labels that no worker has: %v", err)
+	}
+}
+
+// A worker that reaches no registry is no reason for a task to fail, if there is another one.
+func TestAWorkerWithoutTheImage(t *testing.T) {
+	t.Parallel()
+	h := house{}
+	one, other := h.add(t, "one", 8, 16), h.add(t, "other", 2, 4)
+	one.offline = true
+	c := h.open(t, t.TempDir())
+	c.pause = 10 * time.Millisecond
+	defer func() { c.Close() }()
+	added(t, c, api.Worker{Name: "one", Address: "one"})
+	added(t, c, api.Worker{Name: "other", Address: "other"})
+	for i, asked := range []int{quickTries, quickTries} { // the second time, it is known
+		id := submit(t, c, fmt.Sprint(i), api.Settings{})
+		eventually(t, "it runs on the other one", func() bool { return other.runs() == 1 })
+		other.end()
+		if end, said := outcome(t, c, id); end.State != api.Succeeded || strings.Contains(said, "one cannot run it: the registry of the image x cannot be reached from one: 403 Forbidden. The task looks for another worker.") != (i == 0) {
+			t.Errorf("it ended as %+v: %s", end, said)
+		}
+		if one.asked != asked {
+			t.Errorf("the registry was asked %d times", one.asked)
+		}
+	}
+	other.set(func() { other.offline = true })
+	r := ask("both")
+	r.Environment.Image = "y"
+	task, err := c.Submit(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if end, _ := outcome(t, c, task.ID); end.State != api.Unable || !strings.Contains(end.Reason, "from one: 403") || !strings.Contains(end.Reason, "from other: 403") {
+		t.Errorf("it ended as %+v", end)
+	}
+}

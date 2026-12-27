@@ -52,10 +52,11 @@ CREATE TABLE attempts (
 	step TEXT NOT NULL,
 	worker TEXT NOT NULL,
 	memory INTEGER NOT NULL,
+	slot INTEGER NOT NULL,
 	state TEXT NOT NULL,
 	ending TEXT
 ) STRICT;
-CREATE INDEX attempts_task ON attempts (task, step);
+CREATE INDEX attempts_task ON attempts (task, name);
 CREATE INDEX attempts_measured ON attempts (project, name, id) WHERE state = 'done';
 CREATE TABLE environments (
 	worker TEXT NOT NULL,
@@ -124,13 +125,18 @@ func encode(v any) string {
 
 // A Worker is a machine and what its owner gives to tugg.
 type Worker struct {
-	Name          string `json:"-"`
-	Socket        string `json:"socket"` // of its engine
-	Architecture  string `json:"architecture"`
-	Processors    int    `json:"processors"`
-	Memory        int64  `json:"memory"`
-	HasProcessors int    `json:"has_processors"`
-	HasMemory     int64  `json:"has_memory"`
+	Name          string   `json:"-"`
+	Address       string   `json:"address"`           // for ssh, or that of the coordinator's own machine
+	Socket        string   `json:"socket,omitempty"`  // of its engine
+	Command       []string `json:"command,omitempty"` // or how the engine is reached without it
+	Engine        string   `json:"engine"`            // which one it is
+	Labels        []string `json:"labels,omitempty"`  // that its owner has given to it
+	Architecture  string   `json:"architecture"`
+	Speed         float64  `json:"speed"` // of one processor, compared with others
+	Processors    int      `json:"processors"`
+	Memory        int64    `json:"memory"`
+	HasProcessors int      `json:"has_processors"`
+	HasMemory     int64    `json:"has_memory"`
 }
 
 // SetWorker records a worker, or changes it.
@@ -139,9 +145,14 @@ func (l *Ledger) SetWorker(w Worker) error {
 	return err
 }
 
-// RemoveWorker forgets a worker.
+// RemoveWorker forgets a worker. Nobody will know how its attempts without a result have ended,
+// nor whether those that may have begun have used the network.
 func (l *Ledger) RemoveWorker(name string) error {
 	return l.transaction(func(tx *sql.Tx) error {
+		unknown := encode(runner.Ending{Network: runner.Network{Unwatched: "its worker was removed"}})
+		if _, err := tx.Exec("UPDATE attempts SET ending = CASE state WHEN 'begun' THEN ? END, state = 'lost' WHERE worker = ? AND state IN ('prepared', 'begun')", unknown, name); err != nil {
+			return err
+		}
 		_, err := tx.Exec("DELETE FROM workers WHERE name = ?", name)
 		_, err2 := tx.Exec("DELETE FROM environments WHERE worker = ?", name)
 		return errors.Join(err, err2)
@@ -287,9 +298,9 @@ func (l *Ledger) Task(id int64) (api.Task, error) {
 	return all[0], nil
 }
 
-// Tasks returns the latest tasks, the newest first.
+// Tasks returns the latest tasks and all that have not ended, the newest first.
 func (l *Ledger) Tasks(limit int) ([]api.Task, error) {
-	return query(l.db, "SELECT id, record FROM tasks ORDER BY id DESC LIMIT ?", readTask, limit)
+	return query(l.db, "SELECT id, record FROM tasks WHERE ended = 0 OR id IN (SELECT id FROM tasks ORDER BY id DESC LIMIT ?) ORDER BY id DESC", readTask, limit)
 }
 
 // Open returns the tasks that have not ended, the oldest first.
@@ -317,6 +328,7 @@ type Attempt struct {
 	Step    string // its identity
 	Worker  string
 	Memory  int64
+	Slot    int // which of the directories that one attempt uses at a time, from 1; zero for none
 	State   AttemptState
 	Ending  *runner.Ending
 }
@@ -332,14 +344,28 @@ const (
 	Lost     AttemptState = "lost" // there is none, and Ending has only what is known of the network
 )
 
-// NewAttempt records an attempt before anything of it is on the worker.
-func (l *Ledger) NewAttempt(a Attempt) (Attempt, error) {
-	a.State = Prepared
-	result, err := l.db.Exec("INSERT INTO attempts (task, project, name, step, worker, memory, state) VALUES (?, ?, ?, ?, ?, ?, ?)", a.Task, a.Project, a.Name, a.Step, a.Worker, a.Memory, a.State)
-	if err != nil {
-		return a, err
-	}
-	a.ID, err = result.LastInsertId()
+// NewAttempt records an attempt before anything of it is on the worker. With slot, it gets one
+// that no attempt of the project on this worker has: the one that this step had last, or the
+// first.
+func (l *Ledger) NewAttempt(a Attempt, slot bool) (Attempt, error) {
+	a.State, a.Slot = Prepared, 0
+	err := l.transaction(func(tx *sql.Tx) error {
+		if slot {
+			if err := tx.QueryRow(`WITH taken AS (SELECT slot FROM attempts WHERE worker = ?1 AND project = ?2 AND state IN ('prepared', 'begun'))
+				SELECT coalesce(
+					(SELECT slot FROM (SELECT slot FROM attempts WHERE worker = ?1 AND project = ?2 AND name = ?3 AND slot > 0 ORDER BY id DESC LIMIT 1) WHERE slot NOT IN taken),
+					(SELECT min(slot) + 1 FROM (SELECT 0 AS slot UNION SELECT slot FROM taken) WHERE slot + 1 NOT IN taken))`,
+				a.Worker, a.Project, a.Name).Scan(&a.Slot); err != nil {
+				return err
+			}
+		}
+		result, err := tx.Exec("INSERT INTO attempts (task, project, name, step, worker, memory, slot, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", a.Task, a.Project, a.Name, a.Step, a.Worker, a.Memory, a.Slot, a.State)
+		if err != nil {
+			return err
+		}
+		a.ID, err = result.LastInsertId()
+		return err
+	})
 	return a, err
 }
 
@@ -364,12 +390,12 @@ func (l *Ledger) EndAttempt(id int64, state AttemptState, ending *runner.Ending)
 	return n == 1, err
 }
 
-const attemptColumns = "SELECT id, task, project, name, step, worker, memory, state, ending FROM attempts "
+const attemptColumns = "SELECT id, task, project, name, step, worker, memory, slot, state, ending FROM attempts "
 
 func readAttempt(rows *sql.Rows) (Attempt, error) {
 	var a Attempt
 	var ending sql.NullString
-	if err := rows.Scan(&a.ID, &a.Task, &a.Project, &a.Name, &a.Step, &a.Worker, &a.Memory, &a.State, &ending); err != nil {
+	if err := rows.Scan(&a.ID, &a.Task, &a.Project, &a.Name, &a.Step, &a.Worker, &a.Memory, &a.Slot, &a.State, &ending); err != nil {
 		return a, err
 	}
 	if !ending.Valid {
@@ -379,9 +405,11 @@ func readAttempt(rows *sql.Rows) (Attempt, error) {
 	return a, json.Unmarshal([]byte(ending.String), a.Ending)
 }
 
-// Attempts returns the attempts of a task at a step, the oldest first.
-func (l *Ledger) Attempts(task int64, step string) ([]Attempt, error) {
-	return query(l.db, attemptColumns+"WHERE task = ? AND step = ? ORDER BY id", readAttempt, task, step)
+// Attempts returns the attempts of a task at the step with this name, the oldest first. They can
+// have been made in different environments: a tag of an image can be looked up again meanwhile,
+// and another worker can have another architecture.
+func (l *Ledger) Attempts(task int64, name string) ([]Attempt, error) {
+	return query(l.db, attemptColumns+"WHERE task = ? AND name = ? ORDER BY id", readAttempt, task, name)
 }
 
 // Active returns the attempts on a worker that have no result.
@@ -389,9 +417,26 @@ func (l *Ledger) Active(worker string) ([]Attempt, error) {
 	return query(l.db, attemptColumns+"WHERE worker = ? AND state IN ('prepared', 'begun') ORDER BY id", readAttempt, worker)
 }
 
-// Measured returns the last attempts at a step of this name that have a record, the newest first.
-func (l *Ledger) Measured(project, name string, limit int) ([]Attempt, error) {
-	return query(l.db, attemptColumns+"WHERE project = ? AND name = ? AND state = 'done' ORDER BY id DESC LIMIT ?", readAttempt, project, name, limit)
+// Where returns the worker of the attempt of a task that has no result, "" if there is none.
+func (l *Ledger) Where(task int64) (string, error) {
+	all, err := query(l.db, attemptColumns+"WHERE task = ? AND state IN ('prepared', 'begun') ORDER BY id DESC LIMIT 1", readAttempt, task)
+	if err != nil || len(all) == 0 {
+		return "", err
+	}
+	return all[0].Worker, nil
+}
+
+// Measured returns the last attempts at a step of this name that have a record, the newest
+// first: those on a worker, or with "" those on any.
+func (l *Ledger) Measured(project, name, worker string, limit int) ([]Attempt, error) {
+	return query(l.db, attemptColumns+"WHERE project = ? AND name = ? AND (? = '' OR worker = ?) AND state = 'done' ORDER BY id DESC LIMIT ?",
+		readAttempt, project, name, worker, worker, limit)
+}
+
+// HasEnvironment says whether an environment was made on a worker, or is being made.
+func (l *Ledger) HasEnvironment(worker, id string) (bool, error) {
+	all, err := query(l.db, "SELECT id FROM environments WHERE worker = ? AND id = ?", readID, worker, id)
+	return len(all) > 0, err
 }
 
 // UseEnvironment notes that an environment on a worker was used now.

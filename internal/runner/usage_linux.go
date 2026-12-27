@@ -7,11 +7,19 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
-// cgroup is where a container finds what the kernel counts for it.
+// cgroup is where a container finds what the kernel counts for it. There are two versions of
+// this. In the first, which network storage devices still have, each kind of count has a
+// directory of its own.
 const cgroup = "/sys/fs/cgroup/"
+
+var first = sync.OnceValue(func() bool {
+	_, err := os.Stat(cgroup + "memory/memory.usage_in_bytes")
+	return err == nil
+})
 
 // counters reads a file of lines with a name and a number.
 func counters(name string) (map[string]int64, error) {
@@ -38,19 +46,29 @@ func counter(name string) (int64, error) {
 	return strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
 }
 
-func killedForMemory() (int64, error) {
-	events, err := counters("memory.events")
+// killedForMemory counts the processes that the memory limit has ended. It is not sure on
+// kernels before 4.13, which do not count them.
+func killedForMemory() (n int64, sure bool, err error) {
+	name := "memory.events"
+	if first() {
+		name = "memory/memory.oom_control"
+	}
+	events, err := counters(name)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
-	n, ok := events["oom_kill"]
-	if !ok {
-		return 0, fmt.Errorf("%smemory.events has no oom_kill", cgroup)
+	n, sure = events["oom_kill"]
+	if !sure && !first() {
+		return 0, false, fmt.Errorf("%s%s has no oom_kill", cgroup, name)
 	}
-	return n, nil
+	return n, sure, nil
 }
 
 func processorTime() (time.Duration, error) {
+	if first() {
+		n, err := counter("cpuacct/cpuacct.usage")
+		return time.Duration(n), err
+	}
 	stat, err := counters("cpu.stat")
 	if err != nil {
 		return 0, err
@@ -85,17 +103,28 @@ func (m *meter) look() {
 		m.busy = append(m.busy, float64(used-m.last)/float64(d))
 		m.last, m.at = used, now
 	}
+	m.held = max(m.held, held())
+}
+
+// held is the memory in use without what the kernel gives up when it needs the space: files it
+// keeps there, but for those that exist only in memory.
+func held() int64 {
+	if first() {
+		stat, err := counters("memory/memory.stat")
+		if err != nil {
+			return 0
+		}
+		return stat["total_rss"] + stat["total_shmem"]
+	}
 	current, err := counter("memory.current")
 	if err != nil {
-		return
+		return 0
 	}
 	stat, err := counters("memory.stat")
 	if err != nil {
-		return
+		return 0
 	}
-	// The kernel gives up files it keeps in memory when it needs the space, but not those
-	// that exist only in memory.
-	m.held = max(m.held, current-stat["file"]+stat["shmem"]-stat["slab_reclaimable"])
+	return current - stat["file"] + stat["shmem"] - stat["slab_reclaimable"]
 }
 
 func (m *meter) result(took time.Duration) Usage {
@@ -111,6 +140,10 @@ func (m *meter) result(took time.Duration) Usage {
 		u.Processors = float64(u.Processor) / float64(took)
 	}
 	u.Processors = math.Round(u.Processors*100) / 100
-	u.Peak, _ = counter("memory.peak") // kernels before 5.19 do not have it
+	if first() {
+		u.Peak, _ = counter("memory/memory.max_usage_in_bytes")
+	} else {
+		u.Peak, _ = counter("memory.peak") // kernels before 5.19 do not have it
+	}
 	return u
 }

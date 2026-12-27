@@ -83,7 +83,7 @@ func probe(what string, args []string) error {
 	case "network":
 		return network(args)
 	case "burn":
-		return burn()
+		return burn(args)
 	case "write":
 		if err := os.MkdirAll("out/deep", 0o755); err != nil {
 			return err
@@ -199,7 +199,9 @@ func network(what []string) error {
 		case "inside4":
 			err = talk("127.0.0.1:0")
 		case "inside6":
-			err = talk("[::1]:0")
+			if err = talk("[::1]:0"); errors.Is(err, syscall.EADDRNOTAVAIL) {
+				err = nil // this container has only IPv4
+			}
 		case "own":
 			err = talk(own() + ":0")
 		case "name":
@@ -272,9 +274,17 @@ func talk(address string) error {
 }
 
 // burn keeps two processors busy for two seconds and holds 200 MB.
-func burn() error {
+func burn(args []string) error {
+	lasting := 2 * time.Second
+	if len(args) > 0 {
+		var err error
+		if lasting, err = time.ParseDuration(args[0]); err != nil {
+			return err
+		}
+	}
 	held := bytes.Repeat([]byte{1}, 200<<20)
-	end := time.Now().Add(2 * time.Second)
+	fmt.Println("ready")
+	end := time.Now().Add(lasting)
 	done := make(chan int)
 	for range 2 {
 		go func() {

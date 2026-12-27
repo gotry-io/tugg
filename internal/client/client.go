@@ -337,7 +337,7 @@ func (b body) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// Tasks returns the latest tasks, the newest first.
+// Tasks returns the latest tasks and all that have not ended, the newest first.
 func (c *Client) Tasks(ctx context.Context) (all []api.Task, err error) {
 	err = c.ask(ctx, http.MethodGet, api.PathTasks, nil, &all)
 	return all, err
@@ -354,19 +354,28 @@ func (c *Client) Cancel(ctx context.Context, task int64) error {
 	return c.ask(ctx, http.MethodPost, api.PathTasks+"/"+strconv.FormatInt(task, 10)+"/cancel", nil, nil)
 }
 
-// Workers lists the workers.
-func (c *Client) Workers(ctx context.Context) (all []api.Worker, err error) {
-	err = c.ask(ctx, http.MethodGet, api.PathWorkers, nil, &all)
+// Workers lists the workers. With now, it takes some seconds, and says what is used at this moment.
+func (c *Client) Workers(ctx context.Context, now bool) (all []api.Worker, err error) {
+	path := api.PathWorkers
+	if now {
+		path += "?now=1"
+	}
+	err = c.ask(ctx, http.MethodGet, path, nil, &all)
 	return all, err
 }
 
-// AddWorker adds one, or changes what tugg may use there.
+// AddWorker adds one, or sets everything of it anew.
 func (c *Client) AddWorker(ctx context.Context, w api.Worker) (added api.Worker, err error) {
 	err = c.ask(ctx, http.MethodPost, api.PathWorkers, w, &added)
 	return added, err
 }
 
-// RemoveWorker removes everything of tugg from a worker.
-func (c *Client) RemoveWorker(ctx context.Context, name string) error {
-	return c.ask(ctx, http.MethodDelete, api.PathWorkers+"?name="+url.QueryEscape(name), nil, nil)
+// RemoveWorker removes everything of tugg from a worker, and forgets it. For one that is lost, it
+// does only the latter.
+func (c *Client) RemoveWorker(ctx context.Context, name string, lost bool) error {
+	path := api.PathWorkers + "?name=" + url.QueryEscape(name)
+	if lost {
+		path += "&lost=1"
+	}
+	return c.ask(ctx, http.MethodDelete, path, nil, nil)
 }

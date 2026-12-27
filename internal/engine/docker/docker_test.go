@@ -30,9 +30,17 @@ func socket(t *testing.T) string {
 	return path
 }
 
+// TUGG_TEST_THROUGH is a command that connects to the Docker of another machine, such as
+// "ssh nas.example.com sudo -n docker system dial-stdio". Then the test is about that one.
 func TestEngine(t *testing.T) {
+	var at string
+	if through := strings.Fields(os.Getenv("TUGG_TEST_THROUGH")); len(through) > 0 {
+		at = throughCommand(t, through[0], through[1:]...)
+	} else {
+		at = socket(t)
+	}
 	// Two of these tests can run at the same time on one machine.
-	e, err := New("test-"+strings.ToLower(rand.Text()[:8]), socket(t))
+	e, err := New("test-"+strings.ToLower(rand.Text()[:8]), Socket(at))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +51,7 @@ func TestEngine(t *testing.T) {
 // A coordinator can be killed after Docker has made a container and before it is started.
 // Following such an attempt must not wait for an end that never comes.
 func TestAnAttemptThatWasNotStarted(t *testing.T) {
-	e, err := New("test-"+strings.ToLower(rand.Text()[:8]), socket(t))
+	e, err := New("test-"+strings.ToLower(rand.Text()[:8]), Socket(socket(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +81,7 @@ func TestAnAttemptThatWasNotStarted(t *testing.T) {
 
 // Images that are not tugg's can be made from one that was fetched for it.
 func TestAnImageThatOthersUse(t *testing.T) {
-	e, err := New("test-"+strings.ToLower(rand.Text()[:8]), socket(t))
+	e, err := New("test-"+strings.ToLower(rand.Text()[:8]), Socket(socket(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +126,7 @@ func TestAnImageThatOthersUse(t *testing.T) {
 
 // Docker keeps an image without a name while a container runs from it, and lists it for good.
 func TestAnEnvironmentThatLostItsName(t *testing.T) {
-	e, err := New("test-"+strings.ToLower(rand.Text()[:8]), socket(t))
+	e, err := New("test-"+strings.ToLower(rand.Text()[:8]), Socket(socket(t)))
 	if err != nil {
 		t.Fatal(err)
 	}

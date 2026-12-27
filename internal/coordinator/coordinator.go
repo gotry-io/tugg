@@ -6,9 +6,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -16,6 +19,7 @@ import (
 	"github.com/gotry-io/tugg/internal/api"
 	"github.com/gotry-io/tugg/internal/engine"
 	"github.com/gotry-io/tugg/internal/ledger"
+	"github.com/gotry-io/tugg/internal/load"
 	"github.com/gotry-io/tugg/internal/store"
 )
 
@@ -23,14 +27,21 @@ import (
 type Options struct {
 	Dir string // for its records and files
 
-	// Connect reaches the engine of a worker.
-	Connect func(context.Context, ledger.Worker) (engine.Engine, error)
+	// Connect reaches a worker.
+	Connect func(context.Context, ledger.Worker) (Machine, error)
 
-	// Discover finds the engine's socket on a machine.
-	Discover func(ctx context.Context, worker string) (socket string, err error)
+	// Discover finds out how the engine on the machine with this address is reached, and
+	// records that.
+	Discover func(context.Context, *ledger.Worker) error
 
 	// Runner returns the program for the containers of a processor architecture.
 	Runner func(architecture string) ([]byte, error)
+}
+
+// A Machine is a connection to a worker.
+type Machine interface {
+	engine.Engine
+	Load(context.Context) (load.Load, error)
 }
 
 // A Coordinator runs tasks until it is closed.
@@ -42,11 +53,15 @@ type Coordinator struct {
 	ctx    context.Context
 	stop   context.CancelCauseFunc
 	all    sync.WaitGroup
+	pause  time.Duration // before a registry is asked for the second time
 
 	mu      sync.Mutex
 	workers map[string]*worker
 	tasks   map[int64]*task // that have not ended
 	making  map[string]chan struct{}
+
+	changing sync.Mutex // held while a worker is added or removed
+	waiting  waiting
 }
 
 var (
@@ -78,6 +93,8 @@ func Open(o Options) (*Coordinator, error) {
 		Options: o, ledger: records, store: files, lock: lock,
 		workers: map[string]*worker{}, tasks: map[int64]*task{}, making: map[string]chan struct{}{},
 	}
+	c.pause = time.Second
+	c.waiting.changed = make(chan struct{})
 	c.ctx, c.stop = context.WithCancelCause(context.Background())
 	if err := c.resume(); err != nil {
 		return nil, errors.Join(err, c.Close())
@@ -180,6 +197,20 @@ func (c *Coordinator) start(record api.Task, r api.Request) error {
 	return nil
 }
 
+// worker returns a worker, nil if there is none with this name.
+func (c *Coordinator) worker(name string) *worker {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.workers[name]
+}
+
+// list returns the workers by name.
+func (c *Coordinator) list() []*worker {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.SortedFunc(maps.Values(c.workers), func(a, b *worker) int { return strings.Compare(a.Name, b.Name) })
+}
+
 func (c *Coordinator) task(id int64) *task {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -218,130 +249,6 @@ func (c *Coordinator) Events(ctx context.Context, id int64, each func(api.Event)
 		return errClosed
 	}
 	return each(api.Event{Kind: api.EventEnd, Task: &record})
-}
-
-// Of what a worker has, its owner keeps a processor and a quarter of the memory, unless the
-// owner says something else.
-func offer(m engine.Machine) (processors int, memory int64) {
-	return max(1, m.Processors-1), m.Memory / 4 * 3
-}
-
-// AddWorker looks at a machine and records it as a worker.
-func (c *Coordinator) AddWorker(ctx context.Context, w api.Worker) (api.Worker, error) {
-	c.mu.Lock()
-	for name := range c.workers {
-		if name != w.Name {
-			c.mu.Unlock()
-			return w, fmt.Errorf("this version of tugg uses one worker, and that is %s; remove it first", name)
-		}
-	}
-	c.mu.Unlock()
-	socket, err := c.Discover(ctx, w.Name)
-	if err != nil {
-		return w, err
-	}
-	record := ledger.Worker{Name: w.Name, Socket: socket}
-	link, err := c.Connect(ctx, record)
-	if err != nil {
-		return w, err
-	}
-	defer link.Close()
-	m, err := link.Describe(ctx)
-	if err != nil {
-		return w, err
-	}
-	record.Architecture, record.HasProcessors, record.HasMemory = m.Architecture, m.Processors, m.Memory
-	record.Processors, record.Memory = offer(m)
-	if w.Processors > 0 {
-		record.Processors = w.Processors
-	}
-	if w.Memory > 0 {
-		record.Memory = w.Memory
-	}
-	if record.Processors > m.Processors || record.Memory > m.Memory {
-		return w, fmt.Errorf("containers on %s can have %d processors and %s of memory, not more", w.Name, m.Processors, megabytes(m.Memory))
-	}
-	if _, err := c.Runner(m.Architecture); err != nil {
-		return w, err
-	}
-	if err := c.ledger.SetWorker(record); err != nil {
-		return w, err
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if old := c.workers[w.Name]; old != nil && old.busy() {
-		return w, fmt.Errorf("%s runs a step; the change is used when the coordinator starts again", w.Name)
-	}
-	c.workers[w.Name] = newWorker(c, record)
-	return c.workers[w.Name].describe(), nil
-}
-
-func (w *worker) busy() bool {
-	w.room.mu.Lock()
-	defer w.room.mu.Unlock()
-	return w.room.steps > 0 || len(w.room.queue) > 0
-}
-
-func (w *worker) describe() api.Worker {
-	a := api.Worker{
-		Name: w.Name, Architecture: w.Architecture, Processors: w.Processors, Memory: w.Memory,
-		HasProcessors: w.HasProcessors, HasMemory: w.HasMemory,
-	}
-	a.AwaySince, a.Problem = w.whereabouts()
-	w.room.mu.Lock()
-	defer w.room.mu.Unlock()
-	a.Running = w.room.steps
-	return a
-}
-
-// Workers lists the workers.
-func (c *Coordinator) Workers() []api.Worker {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	all := []api.Worker{}
-	for _, w := range c.workers {
-		all = append(all, w.describe())
-	}
-	return all
-}
-
-// RemoveWorker deletes everything of tugg on a worker and forgets it.
-func (c *Coordinator) RemoveWorker(ctx context.Context, name string) error {
-	c.mu.Lock()
-	w := c.workers[name]
-	c.mu.Unlock()
-	if w == nil {
-		return fmt.Errorf("%s is not a worker", name)
-	}
-	if w.busy() {
-		return fmt.Errorf("%s runs a step; wait for its end or cancel it", name)
-	}
-	link, release, err := w.connected(ctx)
-	if err != nil {
-		return fmt.Errorf("%s has to answer, because what tugg has placed there is removed: %w", name, err)
-	}
-	defer w.drop(link)
-	defer release()
-	for _, kind := range []engine.Kind{engine.KindTalk, engine.KindAttempt, engine.KindVolume, engine.KindEnvironment, engine.KindImage} {
-		items, err := link.List(ctx)
-		if err != nil {
-			return err
-		}
-		for _, item := range items {
-			if item.Kind == kind {
-				if err := link.Remove(ctx, item); err != nil {
-					return err
-				}
-			}
-		}
-	}
-	if err := c.ledger.RemoveWorker(name); err != nil {
-		return err
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	delete(c.workers, name)
-	return nil
 }
 
 // makingOnly lets one task at a time make an environment, while others that need it wait.

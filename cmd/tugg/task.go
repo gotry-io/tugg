@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/gotry-io/tugg/internal/api"
@@ -44,7 +43,7 @@ func help(err error) error {
 }
 
 // task runs a command of the project that the current directory belongs to.
-func (c *command) task(ctx context.Context, args []string, refresh bool) error {
+func (c *command) task(ctx context.Context, args []string, o options) error {
 	given := time.Now() // before the files are read: what changes later is newer than the outputs
 	here, err := os.Getwd()
 	if err != nil {
@@ -58,7 +57,10 @@ func (c *command) task(ctx context.Context, args []string, refresh bool) error {
 	if err != nil {
 		return err
 	}
-	r.Refresh = refresh
+	r.Refresh = o.refresh
+	if len(o.on) > 0 {
+		r.Settings.On = o.on
+	}
 	coordinator := c.client()
 	t, err := coordinator.Submit(ctx, p.Root, r)
 	if err != nil {
@@ -105,19 +107,26 @@ func request(p *project.Project, here string, args []string) (api.Request, error
 	if err != nil {
 		return api.Request{}, err
 	}
+	identity, err := p.Identity()
+	if err != nil {
+		return api.Request{}, err
+	}
 	name := strings.Join(args, " ")
 	settings := p.Commands[strings.Join(strings.Fields(name), " ")]
 	r := api.Request{
-		Project: root, Name: filepath.Base(root), Command: name,
-		Environment: api.Environment{Image: p.Environment.Image},
+		Project: identity, Name: filepath.Base(root), Command: name,
+		Environment: api.Environment{Image: p.Environment.Image, Shared: p.Environment.Shared},
 		Settings: api.Settings{
 			Memory: int64(settings.Memory), CPUs: settings.CPUs, Repeatable: settings.Repeatable,
-			Offline: settings.Network != nil && !*settings.Network,
+			Offline: settings.Network != nil && !*settings.Network, On: p.On,
 		},
 		Step: runner.Step{
-			Command: args, Dir: filepath.ToSlash(dir), Files: files, Outputs: settings.Outputs, Caches: p.Environment.Caches,
+			Command: args, Dir: filepath.ToSlash(dir), Files: files, Outputs: settings.Outputs, Caches: slices.Concat(p.Environment.Shared, p.Environment.Caches),
 			Git: settings.Git == nil || *settings.Git, TimeLimit: api.UsualTime, LogLimit: api.UsualLog, KeepFree: api.UsualKeepFree,
 		},
+	}
+	if settings.On != nil {
+		r.Settings.On = settings.On
 	}
 	if settings.Run != "" {
 		r.Step.Command = []string{"sh", "-c", settings.Run}
@@ -249,118 +258,4 @@ func (c *command) cancel(ctx context.Context, args []string) error {
 		return err
 	}
 	return help(c.client().Cancel(ctx, id))
-}
-
-func (c *command) status(ctx context.Context) error {
-	from := c.client()
-	workers, err := from.Workers(ctx)
-	if err != nil {
-		return help(err)
-	}
-	tasks, err := from.Tasks(ctx)
-	if err != nil {
-		return help(err)
-	}
-	c.workers(workers)
-	if len(tasks) == 0 {
-		return nil
-	}
-	fmt.Fprintln(c.out)
-	w := tabwriter.NewWriter(c.out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "TASK\tPROJECT\tCOMMAND\tSTATE\tTIME\tSTARTED")
-	slices.Reverse(tasks)
-	for _, t := range tasks {
-		took, started := "", ""
-		if !t.Started.IsZero() {
-			end := t.Ended
-			if end.IsZero() {
-				end = time.Now()
-			}
-			took = end.Sub(t.Started).Round(time.Second / 10).String()
-			started = t.Started.Local().Format("Jan 2 15:04")
-		}
-		command := t.Command
-		if len(command) > 50 {
-			command = command[:47] + "..."
-		}
-		fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\n", t.ID, t.Project, command, t.State, took, started)
-	}
-	return w.Flush()
-}
-
-func (c *command) workers(all []api.Worker) {
-	if len(all) == 0 {
-		fmt.Fprintln(c.out, "There is no worker. Add one with: tugg worker add <machine>")
-		return
-	}
-	w := tabwriter.NewWriter(c.out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "WORKER\tPROCESSORS\tMEMORY\tRUNNING\tSTATE")
-	for _, one := range all {
-		state := "ok"
-		if !one.AwaySince.IsZero() {
-			state = fmt.Sprintf("has not answered since %s: %s", one.AwaySince.Local().Format("Jan 2 15:04"), one.Problem)
-		}
-		fmt.Fprintf(w, "%s\t%d of %d\t%.1f of %.1f GB\t%d\t%s\n", one.Name, one.Processors, one.HasProcessors, gigabytes(one.Memory), gigabytes(one.HasMemory), one.Running, state)
-	}
-	w.Flush()
-}
-
-func gigabytes(n int64) float64 { return float64(n) / (1 << 30) }
-
-func (c *command) worker(ctx context.Context, args []string) error {
-	const how = "tugg worker add <machine> [--memory 8GB] [--cpus 6], tugg worker list, or tugg worker remove <machine>"
-	if len(args) == 0 {
-		return mistake(how)
-	}
-	from := c.client()
-	switch args[0] {
-	case "list":
-		all, err := from.Workers(ctx)
-		if err != nil {
-			return help(err)
-		}
-		c.workers(all)
-		return nil
-	case "add":
-		w := api.Worker{}
-		for rest := args[1:]; len(rest) > 0; {
-			switch {
-			case rest[0] == "--memory" && len(rest) > 1:
-				var size project.Size
-				if err := size.UnmarshalText([]byte(rest[1])); err != nil {
-					return err
-				}
-				w.Memory, rest = int64(size), rest[2:]
-			case rest[0] == "--cpus" && len(rest) > 1:
-				n, err := strconv.Atoi(rest[1])
-				if err != nil || n < 1 {
-					return mistake(rest[1] + " is not a number of processors")
-				}
-				w.Processors, rest = n, rest[2:]
-			case w.Name == "" && !strings.HasPrefix(rest[0], "-"):
-				w.Name, rest = rest[0], rest[1:]
-			default:
-				return mistake(how)
-			}
-		}
-		if w.Name == "" {
-			return mistake(how)
-		}
-		added, err := from.AddWorker(ctx, w)
-		if err != nil {
-			return help(err)
-		}
-		c.workers([]api.Worker{added})
-		return nil
-	case "remove":
-		if len(args) != 2 {
-			return mistake(how)
-		}
-		if err := from.RemoveWorker(ctx, args[1]); err != nil {
-			return help(err)
-		}
-		c.say("Everything of tugg on %s is removed.", args[1])
-		return nil
-	}
-	return mistake(how)
 }

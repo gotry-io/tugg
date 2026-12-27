@@ -24,7 +24,9 @@ const (
 	maxInterruptions = 2    // after which a step is not run again by itself
 	maxDamaged       = 2    // times that files are sent again
 	registryTries    = 6
+	quickTries       = 3 // if another worker can run the command
 	cleaningTime     = 30 * time.Second
+	exitKilled       = 137 // what the engines and shells say of a process that was killed
 	storeVolume      = "files-"
 	cacheVolume      = "cache-"
 )
@@ -37,7 +39,13 @@ type task struct {
 	journal *journal
 	ctx     context.Context
 	cancel  context.CancelCauseFunc
+
+	others bool             // whether more than one worker can run it
+	unfit  map[string]error // workers that turned out not to be able to, and why
 }
+
+// An unfitting error says why a command cannot run on one worker, and perhaps can on another.
+type unfitting struct{ error }
 
 // An unable error is a reason why tugg cannot run a command, which says nothing about it.
 type unable struct{ error }
@@ -53,6 +61,7 @@ func (t *task) say(format string, a ...any) {
 func (t *task) run() {
 	ending, err := t.work()
 	record := t.record
+	record.Waits = ""
 	switch cause := context.Cause(t.ctx); {
 	case errors.Is(cause, errClosed) && err != nil:
 		return // the next coordinator goes on with it
@@ -74,12 +83,8 @@ func (t *task) run() {
 	if err != nil {
 		return
 	}
-	t.record = record
 	for _, a := range open {
-		t.c.mu.Lock()
-		w := t.c.workers[a.Worker]
-		t.c.mu.Unlock()
-		if w != nil {
+		if w := t.c.worker(a.Worker); w != nil {
 			t.clean(w, a.ID)
 		}
 	}
@@ -113,12 +118,14 @@ func (t *task) judge(record *api.Task, e *runner.Ending) {
 type plan struct {
 	step.ID
 	name       string // under which earlier runs are found
+	claim      *claim
 	worker     *worker
 	source     engine.Source
 	step       runner.Step
 	settings   api.Settings
 	mounts     []engine.Mount
-	keep       string // the environment to make of it
+	own        []string // directories of which an attempt needs one for itself
+	keep       string   // the environment to make of it
 	repeatable bool
 }
 
@@ -128,17 +135,55 @@ func short(text string) string {
 }
 
 func (t *task) work() (*runner.Ending, error) {
-	w, err := t.worker()
-	if err != nil {
-		return nil, err
+	for {
+		w, mine, err := t.choose()
+		if err != nil {
+			return nil, err
+		}
+		if len(t.c.list()) > 1 {
+			t.say("It runs on %s.", w.Name)
+		}
+		t.record.Worker = w.Name
+		if err := t.waits("Preparing on " + w.Name + "."); err != nil {
+			return nil, err
+		}
+		ending, err := t.workOn(w, mine)
+		w.room.release(mine)
+		t.c.change(false)
+		var why unfitting
+		if errors.As(err, &why) {
+			if t.unfit == nil {
+				t.unfit = map[string]error{}
+			}
+			t.unfit[w.Name] = why.error
+			w.lacks(t.request.Environment.Image, true)
+			if t.others {
+				t.say("%s cannot run it: %v. The task looks for another worker.", w.Name, why)
+			}
+			continue
+		}
+		if !errors.Is(err, errGone) {
+			return ending, err
+		}
+		t.say("%s was removed from the workers. The task looks for another one.", w.Name)
 	}
-	t.record.Worker = w.Name
+}
+
+func (t *task) workOn(w *worker, mine *claim) (*runner.Ending, error) {
 	r := t.request
 	for {
-		p := plan{name: "run: " + r.Command, worker: w, step: r.Step, settings: r.Settings, repeatable: r.Settings.Repeatable}
+		p := plan{name: "run: " + r.Command, claim: mine, worker: w, step: r.Step, settings: r.Settings, repeatable: r.Settings.Repeatable}
 		p.mounts = []engine.Mount{{Volume: storeVolume + short(r.Project), Path: runner.Inside.Store, ReadOnly: true}}
 		for _, dir := range r.Step.Caches {
-			p.mounts = append(p.mounts, engine.Mount{Volume: cacheVolume + short(r.Project) + "-" + short(dir), Path: dir})
+			owner := short(r.Project)
+			switch {
+			case strings.HasPrefix(dir, runner.Inside.Work+"/"):
+				p.own = append(p.own, dir)
+				continue
+			case slices.Contains(r.Environment.Shared, dir):
+				owner = "shared"
+			}
+			p.mounts = append(p.mounts, engine.Mount{Volume: cacheVolume + owner + "-" + short(dir), Path: dir})
 		}
 		base, user, err := t.environment(p)
 		if err != nil {
@@ -153,18 +198,6 @@ func (t *task) work() (*runner.Ending, error) {
 		}
 		return ending, err
 	}
-}
-
-func (t *task) worker() (*worker, error) {
-	t.c.mu.Lock()
-	defer t.c.mu.Unlock()
-	for _, w := range t.c.workers {
-		if t.request.Settings.Memory > w.Memory {
-			return nil, unable{fmt.Errorf("it needs %s of memory, and %s gives %s to tugg", megabytes(t.request.Settings.Memory), w.Name, megabytes(w.Memory))}
-		}
-		return w, nil
-	}
-	return nil, unable{errors.New("there is no worker; add one with: tugg worker add")}
 }
 
 type base struct {
@@ -188,11 +221,7 @@ func (t *task) environment(p plan) (base, string, error) {
 		}
 		t.request.Refresh = false
 	}
-	stages := []base{{step.Base(image.Pinned, w.Architecture), engine.Source{Image: image.Pinned}}}
-	for _, in := range want.Install {
-		id := step.Installed(stages[len(stages)-1].id, in.Run, in.Files)
-		stages = append(stages, base{id, engine.Source{Environment: id.Short()}})
-	}
+	stages := t.stages(image.Pinned, w.Architecture)
 	last := len(stages) - 1
 	done, err := t.c.makingOnly(t.ctx, w.Name+" "+string(stages[last].id))
 	if err != nil {
@@ -229,14 +258,19 @@ func (t *task) environment(p plan) (base, string, error) {
 		in := want.Install[i-1]
 		t.say("Making the environment, %d of %d: %s", i, last, in.Run)
 		q := p
+		q.own = nil
 		q.ID, q.name, q.source, q.keep = stages[i].id, "install: "+in.Run, stages[i-1].source, stages[i].id.Short()
+		q.claim = &claim{task: t, doing: "installing: " + in.Run}
 		q.step = runner.Step{
-			Command: []string{"sh", "-c", in.Run}, Files: in.Files, User: image.User, Caches: p.step.Caches,
+			Command: []string{"sh", "-c", in.Run}, Files: in.Files, User: image.User,
+			Caches: slices.DeleteFunc(slices.Clone(p.step.Caches), func(dir string) bool { return slices.Contains(p.own, dir) }),
+
 			TimeLimit: api.UsualTime, LogLimit: api.UsualLog, KeepFree: api.UsualKeepFree,
 		}
 		// It gets things from the network and puts them into a container, and into nothing else.
 		q.settings, q.repeatable = api.Settings{}, true
 		ending, err := t.finish(q)
+		w.room.release(q.claim)
 		if err != nil {
 			return base{}, "", err
 		}
@@ -252,7 +286,7 @@ func (t *task) environment(p plan) (base, string, error) {
 // image makes sure that the worker has an image. A registry that does not answer is asked
 // again for about a minute, as BuildKit does for some seconds.
 func (t *task) image(w *worker, name string) (ledger.Image, error) {
-	pause := time.Second
+	pause := t.c.pause
 	for try := 1; ; try++ {
 		var image engine.Image
 		told := time.AfterFunc(2*time.Second, func() { t.say("Fetching the image %s.", name) })
@@ -268,13 +302,14 @@ func (t *task) image(w *worker, name string) (ledger.Image, error) {
 		told.Stop()
 		switch {
 		case err == nil:
+			w.lacks(t.request.Environment.Image, false)
 			return ledger.Image{Pinned: image.Name, User: image.User}, nil
 		case errors.Is(err, engine.ErrNoImage):
 			return ledger.Image{}, unable{fmt.Errorf("the image %s cannot be fetched: %w", name, err)}
 		case !errors.Is(err, errStop):
 			return ledger.Image{}, err
-		case try == registryTries:
-			return ledger.Image{}, unable{fmt.Errorf("the registry of the image %s cannot be reached from %s: %w", name, w.Name, err)}
+		case try == registryTries || t.others && try == quickTries:
+			return ledger.Image{}, unfitting{fmt.Errorf("the registry of the image %s cannot be reached from %s: %w", name, w.Name, plain(err))}
 		}
 		t.say("The registry of %s does not answer. Trying again in %v.", name, pause)
 		select {
@@ -284,6 +319,14 @@ func (t *task) image(w *worker, name string) (ledger.Image, error) {
 		}
 		pause *= 2
 	}
+}
+
+// plain leaves out the mark that an error has only for do.
+func plain(err error) error {
+	if all, ok := err.(interface{ Unwrap() []error }); ok && errors.Is(err, errStop) {
+		return errors.Join(slices.DeleteFunc(slices.Clone(all.Unwrap()), func(one error) bool { return one == errStop })...)
+	}
+	return err
 }
 
 // A verdict says what follows from the attempts at a step so far.
@@ -352,65 +395,87 @@ func (t *task) finish(p plan) (*runner.Ending, error) {
 		if made != nil && p.keep != "" && made.Succeeded() {
 			return made, nil
 		}
-		all, err := t.c.ledger.Attempts(t.record.ID, string(p.ID))
+		all, err := t.c.ledger.Attempts(t.record.ID, p.name)
 		if err != nil {
 			return nil, err
+		}
+		if p.keep != "" { // the same command can be a part of another environment
+			all = slices.DeleteFunc(all, func(a ledger.Attempt) bool { return a.Step != string(p.ID) })
 		}
 		v, err := judgeAttempts(all, p)
 		if err != nil || v.ending != nil {
 			return v.ending, err
 		}
+		if p.worker.gone.Err() != nil {
+			return nil, errGone
+		}
 		if v.why != "" {
 			t.say("%s", v.why)
 		}
-		var share share
-		var release func()
+		room := p.worker.room
 		a := ledger.Attempt{Task: t.record.ID, Project: t.request.Project, Name: p.name, Step: string(p.ID), Worker: p.worker.Name}
 		if v.carryOn != nil {
 			a = *v.carryOn
-			release = p.worker.room.occupy(a.Memory)
-			share.memory = a.Memory
-			for i := range p.worker.Processors {
-				share.processors = append(share.processors, i)
+			room.occupy(p.claim, a.Memory)
+			if err := t.waits(""); err != nil {
+				return nil, err
 			}
 		} else {
-			runs, err := t.c.ledger.Measured(t.request.Project, p.name, measuredRuns)
-			if err != nil {
+			if err := t.claim(p, v.everything); err != nil {
 				return nil, err
 			}
-			n := expect(runs, p.settings.Memory, p.settings.CPUs)
-			if v.everything {
-				n.memory = 0
-			}
-			share, release, err = p.worker.room.claim(t.ctx, n, func() { t.say("Waiting for other steps on %s.", p.worker.Name) })
-			if err != nil {
-				return nil, err
-			}
-			a.Memory = share.memory
-			if a, err = t.c.ledger.NewAttempt(a); err != nil {
-				release()
+			a.Memory = p.claim.share.memory
+			if a, err = t.c.ledger.NewAttempt(a, len(p.own) > 0); err != nil {
 				return nil, err
 			}
 		}
+		room.mark(p.claim, a.ID)
 		if t.record.State == api.Waiting {
 			t.record.State, t.record.Started = api.Running, time.Now().UTC()
 			if err := t.c.ledger.SetTask(t.record); err != nil {
-				release()
 				return nil, err
 			}
 		}
-		made, err = t.attempt(p, a, share, v.again)
-		release()
+		made, err = t.attempt(p, a, v.again)
+		room.release(p.claim)
+		t.c.change(false)
 		if err != nil {
 			return nil, err
 		}
 	}
 }
 
+// claim waits for room for a step on its worker.
+func (t *task) claim(p plan, everything bool) error {
+	runs, here, err := t.measured(p.worker, p.name)
+	if err != nil {
+		return err
+	}
+	n := expect(runs, p.settings.Memory, p.settings.CPUs)
+	if everything {
+		n.memory = 0
+	}
+	takes := t.c.lasts(runs, p.worker, here)
+	if takes == 0 {
+		takes = usualRun
+	}
+	p.claim.most = p.settings.CPUs
+	ctx, done := p.worker.within(t.ctx)
+	defer done()
+	err = p.worker.room.claim(ctx, p.claim, n, takes, func() {
+		t.say("%s", waitingFor(p.worker))
+		_ = t.waits(waitingFor(p.worker)) // for people, and nothing depends on it
+	})
+	return errors.Join(err, t.waits(""))
+}
+
 // attempt brings one attempt to its end and records that. The ending is nil if there is no
 // record of it on the worker.
-func (t *task) attempt(p plan, a ledger.Attempt, s share, again []string) (*runner.Ending, error) {
-	ending, err := t.carry(p, a, s, again)
+func (t *task) attempt(p plan, a ledger.Attempt, again []string) (*runner.Ending, error) {
+	ending, err := t.carry(p, a, again)
+	if errors.Is(err, errGone) {
+		return nil, nil // what is known of the attempt was recorded when the worker was removed
+	}
 	if errors.Is(context.Cause(t.ctx), errClosed) && err != nil {
 		return nil, err // the attempt goes on
 	}
@@ -428,6 +493,9 @@ func (t *task) attempt(p plan, a ledger.Attempt, s share, again []string) (*runn
 	}
 	if !first {
 		return nil, fmt.Errorf("the attempt %d has a result already", a.ID)
+	}
+	if a.Slot > 0 {
+		p.worker.left(t.request.Project, a.Slot, ending)
 	}
 	t.clean(p.worker, a.ID)
 	if ending.lost {
@@ -462,13 +530,12 @@ type result struct {
 	lost bool
 }
 
-func (t *task) carry(p plan, a ledger.Attempt, s share, again []string) (result, error) {
+func (t *task) carry(p plan, a ledger.Attempt, again []string) (result, error) {
 	program, err := t.c.Runner(p.worker.Architecture)
 	if err != nil {
 		return result{lost: true}, err
 	}
-	sum := sha256.Sum256(program)
-	c := &carrier{task: t, plan: p, attempt: a, share: s, again: again, program: program, helper: "runner-" + hex.EncodeToString(sum[:8])}
+	c := &carrier{task: t, plan: p, attempt: a, again: again, program: program, helper: helper(program)}
 	start := a.State == ledger.Prepared
 	var report runner.Report
 	gone := false
@@ -512,18 +579,40 @@ func (t *task) carry(p plan, a ledger.Attempt, s share, again []string) (result,
 		// does no harm to ask again: in one volume, the runner begins once.
 		start = !begun(report)
 	}
-	switch {
-	case report.Ending != nil:
-		if gone {
-			t.say("The end of the log is missing, because somebody removed the container.")
-		}
-	case !report.Delivered:
+	if !report.Delivered {
 		// Somebody has removed the volume too.
 		return result{&runner.Ending{Network: runner.Network{Unwatched: "nothing of the attempt is left on the worker"}}, true}, nil
-	case report.Network == nil: // the command was not started
+	}
+	if !begun(report) {
 		return result{lost: true}, nil
-	default:
+	}
+	if (report.Ending == nil || report.Ending.Unsure) && !gone {
+		// The runner does not see on every kernel what the memory limit has ended, and it can be
+		// ended by it too. The engine knows.
+		var out bool
+		err := c.do(func(ctx context.Context, e engine.Engine) (err error) {
+			out, err = e.OutOfMemory(ctx, attemptName(a.ID))
+			return err
+		})
+		switch {
+		case errors.Is(err, engine.ErrUnknown):
+			gone = true
+		case err != nil:
+			return result{lost: true}, err
+		case report.Ending != nil:
+			report.Ending.Settle(out)
+		case out:
+			report.Ending = &runner.Ending{Exit: exitKilled, Network: *report.Network, Memory: 1}
+		}
+	}
+	if report.Ending == nil {
 		return result{&runner.Ending{Network: *report.Network}, true}, nil
+	}
+	if report.Ending.Unsure { // and there is nobody left to ask
+		return result{&runner.Ending{Network: report.Ending.Network}, true}, nil
+	}
+	if gone {
+		t.say("The end of the log is missing, because somebody removed the container.")
 	}
 	if p.keep != "" && report.Ending.Succeeded() {
 		if err := c.do(func(ctx context.Context, e engine.Engine) error { return e.Keep(ctx, attemptName(a.ID), p.keep) }); err != nil {
@@ -536,12 +625,17 @@ func (t *task) carry(p plan, a ledger.Attempt, s share, again []string) (result,
 // begun says whether the runner may have started the command.
 func begun(r runner.Report) bool { return !r.Delivered || r.Ending != nil || r.Network != nil }
 
+// helper names the environment that has only this program.
+func helper(program []byte) string {
+	sum := sha256.Sum256(program)
+	return "runner-" + hex.EncodeToString(sum[:8])
+}
+
 // A carrier does the parts of an attempt that need the worker. Each can be repeated.
 type carrier struct {
 	*task
 	plan    plan
 	attempt ledger.Attempt
-	share   share
 	again   []string
 	program []byte
 	helper  string // the environment that has only the program
@@ -552,10 +646,14 @@ func (c *carrier) do(operation func(context.Context, engine.Engine) error) error
 }
 
 func (c *carrier) mounts(readOnly bool) []engine.Mount {
-	return append([]engine.Mount{
+	all := append([]engine.Mount{
 		{Volume: attemptName(c.attempt.ID), Path: runner.Inside.Attempt},
 		{Volume: c.plan.mounts[0].Volume, Path: runner.Inside.Store, ReadOnly: readOnly},
 	}, c.plan.mounts[1:]...)
+	for _, dir := range c.plan.own {
+		all = append(all, engine.Mount{Volume: fmt.Sprintf("%s%s-%s-%d", cacheVolume, short(c.request.Project), short(dir), c.attempt.Slot), Path: dir})
+	}
+	return all
 }
 
 // talk runs the program that sends and receives, which may have to be brought there first.
@@ -594,11 +692,33 @@ func (c *carrier) start() error {
 		return err
 	}
 	return c.do(func(ctx context.Context, e engine.Engine) error {
+		if c.attempt.Slot > 0 {
+			// The attempt that had this slot before may have been given up while its container goes on.
+			if err := c.c.sweep(ctx, c.plan.worker.Name, e, false); err != nil {
+				return err
+			}
+			if err := c.plan.worker.settle(ctx, c.request.Project, c.attempt.Slot); err != nil {
+				return err
+			}
+		}
 		return e.Begin(ctx, engine.Attempt{
 			ID: attemptName(c.attempt.ID), From: c.plan.source, Command: []string{path, "run"}, Mounts: c.mounts(true),
-			Memory: c.share.memory, Processors: c.share.processors, Processes: processes, Network: !c.plan.settings.Offline,
+			Memory: c.attempt.Memory, Processors: c.processors(), Processes: processes, Network: !c.plan.settings.Offline,
 		})
 	})
+}
+
+// processors are those that the step may use. For one from before a restart, which are taken by
+// others is not known.
+func (c *carrier) processors() []int {
+	if s := c.plan.claim.share; len(s.processors) > 0 {
+		return slices.Concat(s.processors, s.spare)
+	}
+	all := make([]int, c.plan.worker.Processors)
+	for i := range all {
+		all[i] = i
+	}
+	return all
 }
 
 // follow writes down the log, from where the journal ends to its own end.

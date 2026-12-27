@@ -69,7 +69,7 @@ func Run(p Places, out, errOut io.Writer) int {
 		say("How the step ended cannot be recorded: %v", err)
 		return exitProblem
 	}
-	if !end.Succeeded() && end.Exit == 0 {
+	if !end.well() && end.Exit == 0 {
 		return exitProblem
 	}
 	return end.Exit
@@ -151,7 +151,7 @@ func index(files []File, who account) error {
 
 // command runs the step's command within its limits and fills in how it ended.
 func command(p Places, step Step, who account, end *Ending, out, errOut io.Writer) error {
-	killedBefore, err := killedForMemory()
+	killedBefore, sure, err := killedForMemory()
 	if err != nil {
 		return fmt.Errorf("the runner cannot see what the memory limit does: %w", err)
 	}
@@ -253,16 +253,16 @@ func command(p Places, step Step, who account, end *Ending, out, errOut io.Write
 	}
 	end.Network = watched()
 	end.Usage = use.result(took)
-	killed, err := killedForMemory()
+	killed, _, err := killedForMemory()
 	if err != nil {
 		return fmt.Errorf("the runner cannot see what the memory limit did: %w", err)
 	}
-	end.Memory = killed - killedBefore
+	end.Memory, end.Unsure = killed-killedBefore, !sure
 	log.finish()
 	if problem != nil {
 		return problem
 	}
-	if end.Succeeded() {
+	if end.well() {
 		if end.Outputs, end.Missing, err = collect(p, step.Outputs); err != nil {
 			return fmt.Errorf("the outputs cannot be kept: %w", err)
 		}

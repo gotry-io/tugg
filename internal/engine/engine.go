@@ -36,6 +36,13 @@ type Engine interface {
 	// one that was never started.
 	Follow(ctx context.Context, attempt string, from Position, each func(Entry) error) error
 
+	// OutOfMemory says whether the memory limit has ended a process of an ended attempt. It is
+	// asked when the kernel does not tell the runner.
+	OutOfMemory(ctx context.Context, attempt string) (bool, error)
+
+	// Measure says what a running attempt uses at this moment. It takes about a second.
+	Measure(ctx context.Context, attempt string) (Use, error)
+
 	// Keep makes an environment of an ended attempt. It does not contain volumes.
 	Keep(ctx context.Context, attempt, environment string) error
 
@@ -63,8 +70,15 @@ var ErrNoImage = errors.New("the registry does not have it, or does not give it 
 // ErrRunning is returned for what is possible only when an attempt has ended.
 var ErrRunning = errors.New("the attempt has not ended")
 
+// Use is what an attempt uses at one moment.
+type Use struct {
+	Memory     int64   // without the files that the kernel keeps there
+	Processors float64 // that it keeps busy
+}
+
 // A Machine is what a worker offers to containers. On a Mac that is less than the computer has.
 type Machine struct {
+	ID           string // of the engine, and never that of another one
 	Architecture string // as Go names it
 	Processors   int
 	Memory       int64

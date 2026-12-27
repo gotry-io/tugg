@@ -17,7 +17,7 @@ It is 3.5 MB. A prototype of 2.9 MB took 0.2 seconds to hand over.
 | Receive | Its own, for as long as files are sent | Gets the list of a step's files, answers with the checksums it lacks, stores the contents that follow and checks each |
 | Run | The step's | Places the files, starts the command, enforces the time limit, watches the network, writes the ending |
 | Send | Its own, for as long as files are sent | Sends the step's output files, which it stored when the command had ended |
-| Measure (with stage 2) | Its own, for a moment | A short calculation that shows how fast the machine is right now |
+| Speed | Its own, for a moment | Compresses a megabyte of text three times, and says how fast the best was. It runs when a worker is added |
 
 Nothing of it runs when there is no task.
 
@@ -72,7 +72,7 @@ The tests of the engine boundary repeat the main cases. A prototype was tried in
 - **Time.** The runner ends the command and everything it started when the limit is reached, also while nobody is connected.
 - **Disk.** Twice a second it looks at the free space where the volumes are, and ends the command when too little is left. On a Mac this is the disk of the virtual machine in which the engine runs.
 - **Log.** It passes on the first half of the limit as it comes. Of the rest it keeps the last part, and shows that when the command has ended, with a line that says how much is missing. The reason for a failure is usually at the end.
-- **Memory** is limited by the engine. The runner asks the kernel to end the command's processes before itself, so there is a record that says so.
+- **Memory** is limited by the engine. The runner asks the kernel to end the command's processes before itself, so there is a record that says so. Some old kernels do not say it; then the record is marked as unsure, and [the engine is asked](engines.md#docker).
 
 ## Comparable products
 
