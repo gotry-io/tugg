@@ -273,7 +273,8 @@ func talk(address string) error {
 	return err
 }
 
-// burn keeps two processors busy for two seconds and holds 200 MB.
+// burn keeps two processors busy for two seconds, as far as others leave them, and holds 200 MB.
+// It says how much processor time it had.
 func burn(args []string) error {
 	lasting := 2 * time.Second
 	if len(args) > 0 {
@@ -298,5 +299,10 @@ func burn(args []string) error {
 	<-done
 	<-done
 	runtime.KeepAlive(held)
+	var had syscall.Rusage
+	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &had); err != nil {
+		return err
+	}
+	fmt.Println(time.Duration(had.Utime.Nano() + had.Stime.Nano()))
 	return nil
 }

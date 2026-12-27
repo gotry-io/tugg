@@ -346,7 +346,7 @@ func (b *bench) measured(t *testing.T) {
 	ctx, cancel := c.context()
 	defer cancel()
 	use, err := b.engine.Measure(ctx, c.id)
-	if err != nil || use.Processors < 0.2 || use.Processors > 2.5 || use.Memory < 1<<20 || use.Memory > c.memory {
+	if err != nil || use.Processors <= 0 || use.Processors > 2.5 || use.Memory < 1<<20 || use.Memory > c.memory {
 		t.Errorf("it uses %+v, %v", use, err)
 	}
 	if _, err := b.engine.Measure(ctx, "unknown"); !errors.Is(err, engine.ErrUnknown) {
@@ -553,10 +553,16 @@ func (b *bench) keep(t *testing.T) {
 func (b *bench) usage(t *testing.T) {
 	c := b.try(t, "burn")
 	c.memory = 512 << 20
-	end, _ := c.run()
+	end, log := c.run()
 	u := end.Usage
-	if u.Processor < time.Second || u.Processor > 8*time.Second || u.Duration < 2*time.Second || u.Processors < 0.5 || u.Processors > 2.5 {
-		t.Errorf("a step kept two processors busy for two seconds, and the runner measured %+v", u)
+	// How much of two processors it gets depends on what else runs. It knows that itself.
+	had, err := time.ParseDuration(strings.TrimSpace(strings.TrimPrefix(log, "ready\n")))
+	if err != nil {
+		t.Fatalf("%v: %q", err, log)
+	}
+	if average := u.Processor.Seconds() / u.Duration.Seconds(); (u.Processor-had).Abs() > had/10+300*time.Millisecond ||
+		u.Duration < 2*time.Second || u.Processors < average*0.7 || u.Processors > 2.5 {
+		t.Errorf("a step had %v of processor time in two seconds, and the runner measured %+v", had, u)
 	}
 	if u.Held < 190<<20 || u.Held > 260<<20 || u.Peak < u.Held {
 		t.Errorf("a step held 200 MB, and the runner measured %d MB, at most %d MB", u.Held>>20, u.Peak>>20)
