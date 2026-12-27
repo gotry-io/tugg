@@ -1,0 +1,134 @@
+// Package api has the requests and answers between the command line and the coordinator:
+// HTTP and JSON on a Unix socket.
+package api
+
+import (
+	"time"
+
+	"github.com/gotry-io/tugg/internal/runner"
+)
+
+// The paths. Files are sent and fetched by checksum.
+const (
+	PathMissing = "/v1/files/missing" // POST Contents, answered with the Contents that are not there
+	PathFiles   = "/v1/files"         // POST: for each file a line with its Content, then its bytes; GET with ?sum=
+	PathTasks   = "/v1/tasks"         // POST a Request, answered with a Task; GET the latest Tasks
+	PathWorkers = "/v1/workers"       // GET, POST a Worker, DELETE with ?name=
+	// PathTasks/{id}: GET a Task. PathTasks/{id}/events: GET Events, one per line, until the
+	// task has ended. PathTasks/{id}/cancel: POST.
+)
+
+// Content names a file's bytes.
+type Content struct {
+	Sum  string `json:"sum"`
+	Size int64  `json:"size"`
+}
+
+// A Request asks for a command to be run.
+type Request struct {
+	Project     string      `json:"project"` // tells projects apart
+	Name        string      `json:"name"`    // the project's, for people
+	Command     string      `json:"command"` // as typed
+	Environment Environment `json:"environment"`
+	Step        runner.Step `json:"step"`
+	Settings    Settings    `json:"settings"`
+	Refresh     bool        `json:"refresh,omitempty"` // look up what the image's tag stands for
+}
+
+// An Environment is an image and what is installed on it.
+type Environment struct {
+	Image   string    `json:"image"`
+	Install []Install `json:"install,omitempty"`
+}
+
+// Install is a command and the files it needs.
+type Install struct {
+	Run   string        `json:"run"`
+	Files []runner.File `json:"files,omitempty"`
+}
+
+// The limits of a step for which the project sets none (docs/design/assignment.md).
+const (
+	UsualTime     = time.Hour
+	UsualLog      = 64 << 20
+	UsualKeepFree = 5 << 30
+)
+
+// Settings are the project's limits for a command. Zero stands for the usual one.
+type Settings struct {
+	Memory     int64 `json:"memory,omitempty"`
+	CPUs       int   `json:"cpus,omitempty"`
+	Offline    bool  `json:"offline,omitempty"`
+	Repeatable bool  `json:"repeatable,omitempty"`
+}
+
+// A State says where a task is.
+type State string
+
+// The states. The last five are endings (docs/design/attempts.md).
+const (
+	Waiting     State = "waiting"
+	Running     State = "running"
+	Succeeded   State = "succeeded"
+	Failed      State = "failed"
+	Canceled    State = "canceled"
+	Interrupted State = "interrupted"
+	Unable      State = "unable" // tugg could not run it, which says nothing about the command
+)
+
+// Ended says whether a state is an ending.
+func (s State) Ended() bool { return s != Waiting && s != Running }
+
+// A Task is one command of a project.
+type Task struct {
+	ID      int64         `json:"id"`
+	Project string        `json:"project"`
+	Command string        `json:"command"`
+	State   State         `json:"state"`
+	Exit    int           `json:"exit"`              // the command's, if it ended by itself
+	Reason  string        `json:"reason,omitempty"`  // of a state other than succeeded
+	Worker  string        `json:"worker,omitempty"`  // where it ran last
+	Outputs []runner.File `json:"outputs,omitempty"` // to bring back
+	Created time.Time     `json:"created"`
+	Started time.Time     `json:"started,omitzero"`
+	Ended   time.Time     `json:"ended,omitzero"`
+}
+
+// An Event is a part of what a person sees of a task.
+type Event struct {
+	Kind EventKind `json:"kind"`
+	Text []byte    `json:"text,omitempty"`
+	Task *Task     `json:"task,omitempty"` // with EventEnd
+}
+
+// An EventKind says what an event is.
+type EventKind string
+
+// The kinds of events.
+const (
+	EventNote   EventKind = "note" // something tugg says
+	EventOutput EventKind = "out"
+	EventError  EventKind = "err"
+	EventEnd    EventKind = "end"
+)
+
+// A Worker is a machine that runs steps.
+type Worker struct {
+	Name          string    `json:"name"` // as ssh knows it, or Local
+	Architecture  string    `json:"architecture,omitempty"`
+	Processors    int       `json:"processors,omitempty"` // that tugg may use
+	Memory        int64     `json:"memory,omitempty"`     // that tugg may use
+	HasProcessors int       `json:"has_processors,omitempty"`
+	HasMemory     int64     `json:"has_memory,omitempty"`
+	Running       int       `json:"running"`
+	AwaySince     time.Time `json:"away_since,omitzero"`
+	Problem       string    `json:"problem,omitempty"`
+}
+
+// Local names the machine of the coordinator as a worker.
+const Local = "local"
+
+// A Failure is the answer to a request that did not succeed.
+type Failure struct {
+	Error string `json:"error"`
+}

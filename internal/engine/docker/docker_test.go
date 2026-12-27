@@ -31,6 +31,17 @@ func TestEngine(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer e.Close()
+	follows(t, e)
+}
+
+// follows runs the tests that every engine has to pass.
+func follows(t *testing.T, e *Engine) {
+	t.Cleanup(func() { // after the one of the tests, which removes everything that List names
+		images, err := e.api.ImageList(context.Background(), client.ImageListOptions{All: true, Filters: e.mine()})
+		if err != nil || len(images.Items) > 0 {
+			t.Errorf("images that List does not name are left: %+v, %v", images.Items, err)
+		}
+	})
 	enginetest.Test(t, e, enginetest.Outside{
 		Stop: func(ctx context.Context, attempt string) error {
 			_, err := e.api.ContainerStop(ctx, e.container(attempt), client.ContainerStopOptions{})

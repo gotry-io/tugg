@@ -44,22 +44,24 @@ tugg uses Docker, and depends on it in one place. The [engine boundary](design/e
 
 | Package | Contents | May use |
 |---|---|---|
-| `cmd/tugg` | The command line | `client`, `coordinator` |
-| `internal/project` | `tugg.toml`, the project's files | |
-| `internal/client` | Talks to the coordinator | `api` |
-| `internal/api` | The requests and answers | |
+| `cmd/tugg` | The command line. It puts the parts together | `api`, `client`, `coordinator`, `engine`, `engine/docker`, `ledger`, `payload`, `project`, `runner`, `ssh` |
+| `internal/project` | `tugg.toml`, the project's files | `pattern`, `runner` |
+| `internal/client` | Talks to the coordinator | `api`, `runner` |
+| `internal/api` | The requests and answers | `runner` |
 | `internal/coordinator` | Queue, attempts, recovery | `api`, `step`, `ledger`, `store`, `engine`, `runner` |
-| `cmd/tugg-runner` | The program inside containers | `runner` |
-| `internal/runner` | Receiving, running, sending, and the records exchanged with the coordinator | `pattern` |
-| `internal/pattern` | Patterns for the paths of a project | |
-| `internal/lint` | Tests that compare the source with these documents | |
-| `internal/step` | Identities | |
-| `internal/ledger` | Records, in SQLite | |
+| `internal/step` | Identities | `runner` |
+| `internal/ledger` | Records, in SQLite | `api`, `runner` |
 | `internal/store` | Files by checksum | |
+| `internal/ssh` | Reaches other machines with the system's `ssh` | |
+| `internal/payload` | Carries the runner for each architecture | |
+| `cmd/tugg-runner` | The program inside containers | `runner` |
+| `internal/runner` | Receiving, running, sending, and what is exchanged about steps, files and endings | `pattern` |
+| `internal/pattern` | Patterns for the paths of a project | |
 | `internal/engine` | The boundary: its operations and types | |
-| `internal/engine/enginetest` | The tests every engine passes, and an engine in memory for the tests of other packages | `engine`, `runner` |
-| `internal/engine/enginetest/probe` | What those tests run as a step | |
 | `internal/engine/docker` | The Docker engine | `engine` |
+| `internal/engine/enginetest` | The tests every engine passes | `engine`, `runner` |
+| `internal/engine/enginetest/probe` | What those tests run as a step | |
+| `internal/lint` | Tests that compare the source with these documents | |
 
 A test checks this table. Only `internal/engine/docker` imports Docker's packages, only `cmd/tugg` chooses an engine, and what runs inside containers uses nothing outside the standard library.
 
@@ -73,7 +75,7 @@ A test checks this table. Only `internal/engine/docker` imports Docker's package
 | Inside containers | The runner, a static executable from the same source, contained in tugg's ([why](adr/0005-a-program-inside-the-container.md)) |
 | Records | SQLite, through `modernc.org/sqlite` |
 | API | HTTP and JSON on a Unix socket |
-| Project file | TOML |
+| Project file | TOML, through `github.com/BurntSushi/toml` |
 
 A dependency beyond this table needs a reason, a permissive license compatible with Apache-2.0 (MIT, BSD, ISC, Apache-2.0 or MPL-2.0), and a line here.
 

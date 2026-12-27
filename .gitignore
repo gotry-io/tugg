@@ -4,3 +4,4 @@
 # System and editors
 .DS_Store
 *.swp
+/tugg

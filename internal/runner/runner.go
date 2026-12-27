@@ -39,8 +39,10 @@ type File struct {
 // A Step is what the runner needs to know to run one.
 type Step struct {
 	Command []string `json:"command"`
-	Env     []string `json:"env,omitempty"`  // in addition to the image's
-	User    string   `json:"user,omitempty"` // the image's user, as the image names it
+	Env     []string `json:"env,omitempty"`    // in addition to the image's
+	User    string   `json:"user,omitempty"`   // the image's user, as the image names it
+	Dir     string   `json:"dir,omitempty"`    // where the command starts, below Work
+	Caches  []string `json:"caches,omitempty"` // directories that are volumes, and belong to the user
 	Files   []File   `json:"files,omitempty"`
 	Outputs []string `json:"outputs,omitempty"` // patterns
 	Git     bool     `json:"git,omitempty"`     // put the files in a new Git index, if there is Git
@@ -70,6 +72,9 @@ func (s *Step) Validate() error {
 		if f.Link == "" && (!checksum.MatchString(f.Sum) || f.Size < 0) {
 			return fmt.Errorf("%s has no valid checksum or size", f.Path)
 		}
+	}
+	if s.Dir != "" && !filepath.IsLocal(s.Dir) {
+		return fmt.Errorf("not a directory in the project: %q", s.Dir)
 	}
 	for _, o := range s.Outputs {
 		if !pattern.Valid(o) {

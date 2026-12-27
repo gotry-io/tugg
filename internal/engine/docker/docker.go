@@ -109,13 +109,13 @@ func (e *Engine) Describe(ctx context.Context) (engine.Machine, error) {
 func (e *Engine) Resolve(ctx context.Context, name string) (engine.Image, error) {
 	named, err := reference.ParseNormalizedNamed(name)
 	if err != nil {
-		return engine.Image{}, fmt.Errorf("the image %q: %w", name, err)
+		return engine.Image{}, fmt.Errorf("the image %q: %w: %w", name, engine.ErrNoImage, err)
 	}
 	pinned, ok := named.(reference.Canonical)
 	if !ok {
 		found, err := e.api.DistributionInspect(ctx, reference.TagNameOnly(named).String(), client.DistributionInspectOptions{})
 		if err != nil {
-			return engine.Image{}, fmt.Errorf("asking the registry for %s: %w", name, err)
+			return engine.Image{}, fmt.Errorf("asking the registry for %s: %w", name, refused(err))
 		}
 		if pinned, err = reference.WithDigest(reference.TrimNamed(named), found.Descriptor.Digest); err != nil {
 			return engine.Image{}, fmt.Errorf("the image %q: %w", name, err)
@@ -124,7 +124,7 @@ func (e *Engine) Resolve(ctx context.Context, name string) (engine.Image, error)
 	have, err := e.api.ImageInspect(ctx, pinned.String())
 	if errdefs.IsNotFound(err) {
 		if err := e.fetch(ctx, pinned); err != nil {
-			return engine.Image{}, fmt.Errorf("fetching %s: %w", name, err)
+			return engine.Image{}, fmt.Errorf("fetching %s: %w", name, refused(err))
 		}
 		have, err = e.api.ImageInspect(ctx, pinned.String())
 	}
@@ -136,6 +136,14 @@ func (e *Engine) Resolve(ctx context.Context, name string) (engine.Image, error)
 		image.User = have.Config.User
 	}
 	return image, nil
+}
+
+// refused tells an answer of the registry from the lack of one.
+func refused(err error) error {
+	if errdefs.IsNotFound(err) || errdefs.IsUnauthorized(err) || errdefs.IsPermissionDenied(err) || errdefs.IsInvalidArgument(err) {
+		return fmt.Errorf("%w: %w", engine.ErrNoImage, err)
+	}
+	return err
 }
 
 // fetch gets an image and gives it a name of tugg's, by which List finds it.
@@ -404,9 +412,15 @@ func (e *Engine) Remove(ctx context.Context, item engine.Item) error {
 	return nil
 }
 
-// removeEnvironment also deletes images that lost their name because the environment was made
-// a second time.
+// removeEnvironment asks for the image by its name. Docker refuses to delete an image by its ID
+// while others were made from it. By its name, it takes the name away, does not list the image
+// any more, and deletes it together with the last of the others. What then still has the label
+// lost its name before, because the environment was made a second time.
 func (e *Engine) removeEnvironment(ctx context.Context, id string) error {
+	_, err := e.api.ImageRemove(ctx, e.image(engine.KindEnvironment, id), client.ImageRemoveOptions{Force: true, PruneChildren: true})
+	if err != nil && !errdefs.IsNotFound(err) {
+		return err
+	}
 	images, err := e.api.ImageList(ctx, client.ImageListOptions{Filters: e.mine().Add("label", labelID+"="+id)})
 	if err != nil {
 		return err
@@ -434,3 +448,17 @@ func (e *Engine) removeImage(ctx context.Context, id string) error {
 	_, err = e.api.ImageRemove(ctx, name, client.ImageRemoveOptions{PruneChildren: true})
 	return err
 }
+
+// FindSocket is a shell script that writes where Docker listens on a machine.
+const FindSocket = `
+for s in /var/run/docker.sock "$HOME/.orbstack/run/docker.sock" "$HOME/.docker/run/docker.sock" \
+	"$HOME/.colima/default/docker.sock" "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/docker.sock"; do
+	if [ -S "$s" ]; then
+		if [ -w "$s" ]; then echo "$s"; exit 0; fi
+		closed=$s
+	fi
+done
+if [ -n "$closed" ]; then echo "this account may not use the Docker that listens on $closed" >&2
+else echo "no running Docker was found" >&2; fi
+exit 1
+`

@@ -32,9 +32,11 @@ type received struct {
 	Program string `json:"program"`
 }
 
-type collected struct {
-	Ending  *Ending  `json:"ending"`
-	Network *Network `json:"network"`
+// A Report is what a worker knows of an attempt.
+type Report struct {
+	Delivered bool     `json:"delivered"` // the step is there; if not, neither is anything else
+	Ending    *Ending  `json:"ending"`    // nil if there is no record
+	Network   *Network `json:"network"`   // nil if the command was not started; known without a record too
 }
 
 var checksum = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -193,7 +195,10 @@ func settle(p Places) (string, error) {
 
 // Send is the runner's side of Collect.
 func Send(p Places, out io.Writer) error {
-	var c collected
+	var c Report
+	if _, err := os.Stat(p.step()); err == nil {
+		c.Delivered = true
+	}
 	if err := readJSON(p.ending(), &c.Ending); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("reading the record of the ending: %w", err)
 	}
@@ -218,17 +223,15 @@ func Send(p Places, out io.Writer) error {
 	return nil
 }
 
-// Collect gets the record of an attempt's ending, and passes the contents of its outputs to
-// store. The ending is nil if there is no record. What is known about the network is there also
-// then, and is nil if the command was not started.
-func Collect(conn io.Reader, store func(File, io.Reader) error) (*Ending, *Network, error) {
+// Collect gets what is known of an attempt, and passes the contents of its outputs to store.
+func Collect(conn io.Reader, store func(File, io.Reader) error) (Report, error) {
 	in := bufio.NewReaderSize(conn, 256<<10)
-	var c collected
+	var c Report
 	if err := readLine(in, &c); err != nil {
-		return nil, nil, fmt.Errorf("reading the record of the ending: %w", err)
+		return Report{}, fmt.Errorf("reading the record of the ending: %w", err)
 	}
 	if c.Ending == nil {
-		return nil, c.Network, nil
+		return c, nil
 	}
 	seen := map[string]bool{}
 	for _, f := range c.Ending.Outputs {
@@ -237,18 +240,18 @@ func Collect(conn io.Reader, store func(File, io.Reader) error) (*Ending, *Netwo
 		}
 		seen[f.Sum] = true
 		if !checksum.MatchString(f.Sum) || f.Size < 0 {
-			return nil, nil, fmt.Errorf("the output %s has no valid checksum or size", f.Path)
+			return Report{}, fmt.Errorf("the output %s has no valid checksum or size", f.Path)
 		}
 		h := sha256.New()
 		r := io.TeeReader(io.LimitReader(in, f.Size), h)
 		if err := store(f, r); err != nil {
-			return nil, nil, fmt.Errorf("storing the output %s: %w", f.Path, err)
+			return Report{}, fmt.Errorf("storing the output %s: %w", f.Path, err)
 		}
 		if got := hex.EncodeToString(h.Sum(nil)); got != f.Sum {
-			return nil, nil, fmt.Errorf("the output %s did not arrive complete", f.Path)
+			return Report{}, fmt.Errorf("the output %s did not arrive complete", f.Path)
 		}
 	}
-	return c.Ending, &c.Ending.Network, nil
+	return c, nil
 }
 
 func writeLine(w io.Writer, v any) error {

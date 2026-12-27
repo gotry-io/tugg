@@ -19,25 +19,12 @@ import (
 
 // TestInterrupted runs a Docker inside Docker, to shut it down and to cut its power without
 // harm to what runs on this machine. The outer container needs all rights, so the test is
-// asked for by name: make interrupted.
+// asked for by name: make inside.
 func TestInterrupted(t *testing.T) {
-	image := os.Getenv("TUGG_TEST_DOCKER_IMAGE")
-	if image == "" {
-		t.Skip("TUGG_TEST_DOCKER_IMAGE names no image of Docker, such as docker:29-dind")
-	}
-	socket(t)
 	for name, stop := range map[string][]string{"shut down": {"stop", "--time", "60"}, "power cut": {"kill"}} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			inner := "tugg-test-" + strings.ToLower(rand.Text()[:8])
-			t.Cleanup(func() { command(t, "rm", "--force", "--volumes", inner) })
-			command(t, "run", "--detach", "--privileged", "--name", inner, "--memory", "3g", "--env", "DOCKER_TLS_CERTDIR=", image)
-			e, err := New("test", throughCommand(t, "docker", "exec", "--interactive", inner, "docker", "system", "dial-stdio"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer e.Close()
-			answers(t, e)
+			e, inner := inside(t)
 			enginetest.TestInterrupted(t, e, func(t *testing.T) {
 				command(t, append(stop, inner)...)
 				command(t, "start", inner)
@@ -45,6 +32,39 @@ func TestInterrupted(t *testing.T) {
 			})
 		})
 	}
+}
+
+// TestInside runs the tests that every engine has to pass in the inner Docker. A new
+// installation of Docker stores images in another way than one that was updated for years, so
+// this one can differ from the Docker of this machine.
+func TestInside(t *testing.T) {
+	e, _ := inside(t)
+	info, err := e.api.Info(t.Context(), client.InfoOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("images are stored by %s %v", info.Info.Driver, info.Info.DriverStatus)
+	follows(t, e)
+}
+
+// inside starts a Docker inside Docker.
+func inside(t *testing.T) (*Engine, string) {
+	t.Helper()
+	image := os.Getenv("TUGG_TEST_DOCKER_IMAGE")
+	if image == "" {
+		t.Skip("TUGG_TEST_DOCKER_IMAGE names no image of Docker, such as docker:29-dind")
+	}
+	socket(t)
+	inner := "tugg-test-" + strings.ToLower(rand.Text()[:8])
+	t.Cleanup(func() { command(t, "rm", "--force", "--volumes", inner) })
+	command(t, "run", "--detach", "--privileged", "--name", inner, "--memory", "3g", "--env", "DOCKER_TLS_CERTDIR=", image)
+	e, err := New("test", throughCommand(t, "docker", "exec", "--interactive", inner, "docker", "system", "dial-stdio"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { e.Close() })
+	answers(t, e)
+	return e, inner
 }
 
 func command(t *testing.T, args ...string) {
@@ -83,7 +103,8 @@ func throughCommand(t *testing.T, name string, args ...string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { l.Close(); os.RemoveAll(dir) })
+	ctx, stop := context.WithCancel(context.Background()) // t.Context() ends before the cleanups that need this
+	t.Cleanup(func() { l.Close(); stop(); os.RemoveAll(dir) })
 	go func() {
 		for {
 			conn, err := l.Accept()
@@ -92,7 +113,7 @@ func throughCommand(t *testing.T, name string, args ...string) string {
 			}
 			go func() {
 				defer conn.Close()
-				c := exec.CommandContext(t.Context(), name, args...)
+				c := exec.CommandContext(ctx, name, args...)
 				in, err := c.StdinPipe()
 				if err != nil {
 					return

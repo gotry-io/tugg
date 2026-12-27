@@ -23,7 +23,7 @@ An environment is made by running a command and keeping what it leaves. There is
 
 ## What every engine has to hold
 
-These are tests in `internal/engine/enginetest`. An engine that does not pass them all is not used. They run with the real runner. `make check` tests all but the shutdown and the power cut; `make interrupted` tests those with an engine inside a container. That is as close as it gets without pulling a plug: what the kernel had not yet written to the disk is not lost.
+These are tests in `internal/engine/enginetest`. An engine that does not pass them all is not used. They run with the real runner. `make check` tests all but the shutdown and the power cut. `make inside` tests those, and all the others once more, with an engine inside a container: a new installation, which can store images in another way than the one on your machine. That is as close as it gets without pulling a plug: what the kernel had not yet written to the disk is not lost.
 
 1. An attempt that did not run to its end leaves no record of an ending, whether tugg ended it, the engine was shut down or the power failed.
 2. A record that exists survives all of these.
@@ -34,7 +34,7 @@ These are tests in `internal/engine/enginetest`. An engine that does not pass th
 7. The runner can see every packet that leaves the container, and none that stays inside. With the network turned off, none leaves.
 8. The attempt sees no files of the machine, and not the engine's socket. The project's store is read-only for it.
 9. What `Keep` makes contains all files the attempt left, and starting from it twice gives two separate copies.
-10. `List` finds everything tugg has placed, and after `Remove` it is gone.
+10. `List` finds everything tugg has placed, and after `Remove` it is gone. An environment can be removed before those that were made from it, and they still work.
 
 ## What does not cross the boundary
 

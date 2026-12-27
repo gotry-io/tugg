@@ -1,0 +1,371 @@
+// Package ledger keeps the coordinator's records in SQLite: workers, tasks, and every attempt.
+package ledger
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"time"
+
+	_ "modernc.org/sqlite" // the database
+
+	"github.com/gotry-io/tugg/internal/api"
+	"github.com/gotry-io/tugg/internal/runner"
+)
+
+// A Ledger is a database.
+type Ledger struct{ db *sql.DB }
+
+// ErrUnknown is returned for what is not recorded.
+var ErrUnknown = errors.New("there is no record of it")
+
+// The migrations bring a database to the present form. One that was released is not changed.
+var migrations = []string{`
+CREATE TABLE workers (
+	name TEXT PRIMARY KEY,
+	record TEXT NOT NULL
+) STRICT;
+CREATE TABLE images (
+	name TEXT NOT NULL,
+	architecture TEXT NOT NULL,
+	pinned TEXT NOT NULL,
+	user TEXT NOT NULL,
+	PRIMARY KEY (name, architecture)
+) STRICT;
+CREATE TABLE tasks (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	request TEXT NOT NULL,
+	record TEXT NOT NULL,
+	ended INTEGER NOT NULL DEFAULT 0
+) STRICT;
+CREATE INDEX tasks_open ON tasks (ended) WHERE ended = 0;
+CREATE TABLE attempts (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	task INTEGER NOT NULL REFERENCES tasks (id) ON DELETE CASCADE,
+	project TEXT NOT NULL,
+	name TEXT NOT NULL,
+	step TEXT NOT NULL,
+	worker TEXT NOT NULL,
+	memory INTEGER NOT NULL,
+	state TEXT NOT NULL,
+	ending TEXT
+) STRICT;
+CREATE INDEX attempts_task ON attempts (task, step);
+CREATE INDEX attempts_measured ON attempts (project, name, id) WHERE state = 'done';
+CREATE TABLE environments (
+	worker TEXT NOT NULL,
+	id TEXT NOT NULL,
+	used INTEGER NOT NULL,
+	PRIMARY KEY (worker, id)
+) STRICT;
+`}
+
+// Open opens the database, or makes it.
+func Open(path string) (*Ledger, error) {
+	// FULL: what is recorded as done is still there after a power cut.
+	options := url.Values{"_pragma": {"journal_mode(WAL)", "synchronous(FULL)", "foreign_keys(1)", "busy_timeout(5000)", "cache_size(-2000)"}}
+	db, err := sql.Open("sqlite", "file:"+(&url.URL{Path: path}).EscapedPath()+"?"+options.Encode())
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	l := &Ledger{db: db}
+	if err := l.migrate(); err != nil {
+		return nil, errors.Join(fmt.Errorf("opening the records in %s: %w", path, err), db.Close())
+	}
+	return l, nil
+}
+
+// Close closes the database.
+func (l *Ledger) Close() error { return l.db.Close() }
+
+func (l *Ledger) migrate() error {
+	return l.transaction(func(tx *sql.Tx) error {
+		var version int
+		if err := tx.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+			return err
+		}
+		if version > len(migrations) {
+			return errors.New("a newer version of tugg has written them")
+		}
+		for _, m := range migrations[version:] {
+			if _, err := tx.Exec(m); err != nil {
+				return err
+			}
+		}
+		_, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", len(migrations)))
+		return err
+	})
+}
+
+func (l *Ledger) transaction(do func(*sql.Tx) error) error {
+	tx, err := l.db.Begin()
+	if err != nil {
+		return err
+	}
+	if err := do(tx); err != nil {
+		return errors.Join(err, tx.Rollback())
+	}
+	return tx.Commit()
+}
+
+func encode(v any) string {
+	b, err := json.Marshal(v)
+	if err != nil {
+		panic(err) // records consist of types that can always be encoded
+	}
+	return string(b)
+}
+
+// A Worker is a machine and what its owner gives to tugg.
+type Worker struct {
+	Name          string `json:"-"`
+	Socket        string `json:"socket"` // of its engine
+	Architecture  string `json:"architecture"`
+	Processors    int    `json:"processors"`
+	Memory        int64  `json:"memory"`
+	HasProcessors int    `json:"has_processors"`
+	HasMemory     int64  `json:"has_memory"`
+}
+
+// SetWorker records a worker, or changes it.
+func (l *Ledger) SetWorker(w Worker) error {
+	_, err := l.db.Exec("INSERT INTO workers (name, record) VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET record = excluded.record", w.Name, encode(w))
+	return err
+}
+
+// RemoveWorker forgets a worker.
+func (l *Ledger) RemoveWorker(name string) error {
+	return l.transaction(func(tx *sql.Tx) error {
+		_, err := tx.Exec("DELETE FROM workers WHERE name = ?", name)
+		_, err2 := tx.Exec("DELETE FROM environments WHERE worker = ?", name)
+		return errors.Join(err, err2)
+	})
+}
+
+// Workers lists them by name.
+func (l *Ledger) Workers() ([]Worker, error) {
+	return query(l.db, "SELECT name, record FROM workers ORDER BY name", func(rows *sql.Rows) (Worker, error) {
+		var name, record string
+		var w Worker
+		if err := rows.Scan(&name, &record); err != nil {
+			return w, err
+		}
+		err := json.Unmarshal([]byte(record), &w)
+		w.Name = name
+		return w, err
+	})
+}
+
+func query[T any](db *sql.DB, text string, read func(*sql.Rows) (T, error), args ...any) ([]T, error) {
+	rows, err := db.QueryContext(context.Background(), text, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var all []T
+	for rows.Next() {
+		one, err := read(rows)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, one)
+	}
+	return all, rows.Err()
+}
+
+// An Image is what a tag stood for when it was looked up.
+type Image struct{ Pinned, User string }
+
+// Image returns what is recorded for a tag.
+func (l *Ledger) Image(name, architecture string) (Image, error) {
+	var i Image
+	err := l.db.QueryRow("SELECT pinned, user FROM images WHERE name = ? AND architecture = ?", name, architecture).Scan(&i.Pinned, &i.User)
+	if errors.Is(err, sql.ErrNoRows) {
+		return i, ErrUnknown
+	}
+	return i, err
+}
+
+// SetImage records what a tag stands for.
+func (l *Ledger) SetImage(name, architecture string, i Image) error {
+	_, err := l.db.Exec("INSERT INTO images (name, architecture, pinned, user) VALUES (?, ?, ?, ?) ON CONFLICT DO UPDATE SET pinned = excluded.pinned, user = excluded.user", name, architecture, i.Pinned, i.User)
+	return err
+}
+
+// NewTask records a task that waits.
+func (l *Ledger) NewTask(r api.Request) (api.Task, error) {
+	t := api.Task{Project: r.Name, Command: r.Command, State: api.Waiting, Created: time.Now().UTC()}
+	result, err := l.db.Exec("INSERT INTO tasks (request, record) VALUES (?, ?)", encode(r), encode(t))
+	if err != nil {
+		return t, err
+	}
+	t.ID, err = result.LastInsertId()
+	return t, err
+}
+
+// SetTask records where a task is. One that has ended stays as it is.
+func (l *Ledger) SetTask(t api.Task) error {
+	ended := 0
+	if t.State.Ended() {
+		ended = 1
+	}
+	_, err := l.db.Exec("UPDATE tasks SET record = ?, ended = ? WHERE id = ? AND ended = 0", encode(t), ended, t.ID)
+	return err
+}
+
+func readTask(rows *sql.Rows) (api.Task, error) {
+	var id int64
+	var record string
+	var t api.Task
+	if err := rows.Scan(&id, &record); err != nil {
+		return t, err
+	}
+	err := json.Unmarshal([]byte(record), &t)
+	t.ID = id
+	return t, err
+}
+
+// Task returns one task.
+func (l *Ledger) Task(id int64) (api.Task, error) {
+	all, err := query(l.db, "SELECT id, record FROM tasks WHERE id = ?", readTask, id)
+	if err != nil || len(all) == 0 {
+		return api.Task{}, errors.Join(err, ErrUnknown)
+	}
+	return all[0], nil
+}
+
+// Tasks returns the latest tasks, the newest first.
+func (l *Ledger) Tasks(limit int) ([]api.Task, error) {
+	return query(l.db, "SELECT id, record FROM tasks ORDER BY id DESC LIMIT ?", readTask, limit)
+}
+
+// Open returns the tasks that have not ended, the oldest first.
+func (l *Ledger) Open() ([]api.Task, error) {
+	return query(l.db, "SELECT id, record FROM tasks WHERE ended = 0 ORDER BY id", readTask)
+}
+
+// Request returns what a task was asked to do.
+func (l *Ledger) Request(task int64) (api.Request, error) {
+	var text string
+	var r api.Request
+	if err := l.db.QueryRow("SELECT request FROM tasks WHERE id = ?", task).Scan(&text); err != nil {
+		return r, err
+	}
+	err := json.Unmarshal([]byte(text), &r)
+	return r, err
+}
+
+// An Attempt is one run of a step.
+type Attempt struct {
+	ID      int64
+	Task    int64
+	Project string
+	Name    string // of the step, for finding what earlier runs used
+	Step    string // its identity
+	Worker  string
+	Memory  int64
+	State   AttemptState
+	Ending  *runner.Ending
+}
+
+// AttemptState says what is known of an attempt.
+type AttemptState string
+
+// The states of attempts.
+const (
+	Prepared AttemptState = "prepared" // the engine was not asked to start it
+	Begun    AttemptState = "begun"
+	Done     AttemptState = "done" // there is a record of its ending
+	Lost     AttemptState = "lost" // there is none, and Ending has only what is known of the network
+)
+
+// NewAttempt records an attempt before anything of it is on the worker.
+func (l *Ledger) NewAttempt(a Attempt) (Attempt, error) {
+	a.State = Prepared
+	result, err := l.db.Exec("INSERT INTO attempts (task, project, name, step, worker, memory, state) VALUES (?, ?, ?, ?, ?, ?, ?)", a.Task, a.Project, a.Name, a.Step, a.Worker, a.Memory, a.State)
+	if err != nil {
+		return a, err
+	}
+	a.ID, err = result.LastInsertId()
+	return a, err
+}
+
+// BeginAttempt records that the engine is about to be asked to start an attempt.
+func (l *Ledger) BeginAttempt(id int64) error {
+	_, err := l.db.Exec("UPDATE attempts SET state = ? WHERE id = ? AND state = ?", Begun, id, Prepared)
+	return err
+}
+
+// EndAttempt records the result of an attempt that has none. It reports whether this was the
+// first result.
+func (l *Ledger) EndAttempt(id int64, state AttemptState, ending *runner.Ending) (bool, error) {
+	var text any
+	if ending != nil {
+		text = encode(ending)
+	}
+	result, err := l.db.Exec("UPDATE attempts SET state = ?, ending = ? WHERE id = ? AND state IN (?, ?)", state, text, id, Prepared, Begun)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n == 1, err
+}
+
+const attemptColumns = "SELECT id, task, project, name, step, worker, memory, state, ending FROM attempts "
+
+func readAttempt(rows *sql.Rows) (Attempt, error) {
+	var a Attempt
+	var ending sql.NullString
+	if err := rows.Scan(&a.ID, &a.Task, &a.Project, &a.Name, &a.Step, &a.Worker, &a.Memory, &a.State, &ending); err != nil {
+		return a, err
+	}
+	if !ending.Valid {
+		return a, nil
+	}
+	a.Ending = &runner.Ending{}
+	return a, json.Unmarshal([]byte(ending.String), a.Ending)
+}
+
+// Attempts returns the attempts of a task at a step, the oldest first.
+func (l *Ledger) Attempts(task int64, step string) ([]Attempt, error) {
+	return query(l.db, attemptColumns+"WHERE task = ? AND step = ? ORDER BY id", readAttempt, task, step)
+}
+
+// Active returns the attempts on a worker that have no result.
+func (l *Ledger) Active(worker string) ([]Attempt, error) {
+	return query(l.db, attemptColumns+"WHERE worker = ? AND state IN ('prepared', 'begun') ORDER BY id", readAttempt, worker)
+}
+
+// Measured returns the last attempts at a step of this name that have a record, the newest first.
+func (l *Ledger) Measured(project, name string, limit int) ([]Attempt, error) {
+	return query(l.db, attemptColumns+"WHERE project = ? AND name = ? AND state = 'done' ORDER BY id DESC LIMIT ?", readAttempt, project, name, limit)
+}
+
+// UseEnvironment notes that an environment on a worker was used now.
+func (l *Ledger) UseEnvironment(worker, id string) error {
+	_, err := l.db.Exec("INSERT INTO environments (worker, id, used) VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET used = excluded.used", worker, id, time.Now().Unix())
+	return err
+}
+
+// Unused returns environments of a worker that were not used since a time, and those beyond
+// the number that is kept.
+func (l *Ledger) Unused(worker string, since time.Time, keep int) ([]string, error) {
+	return query(l.db, `SELECT id FROM (SELECT id, used, row_number() OVER (ORDER BY used DESC) AS place FROM environments WHERE worker = ?)
+		WHERE used < ? OR place > ?`, readID, worker, since.Unix(), keep)
+}
+
+func readID(rows *sql.Rows) (string, error) {
+	var id string
+	err := rows.Scan(&id)
+	return id, err
+}
+
+// ForgetEnvironment removes the note.
+func (l *Ledger) ForgetEnvironment(worker, id string) error {
+	_, err := l.db.Exec("DELETE FROM environments WHERE worker = ? AND id = ?", worker, id)
+	return err
+}

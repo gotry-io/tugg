@@ -40,9 +40,10 @@ A tool that ignores a missing file without a word hides a forgotten input. Descr
 An environment is a base image, then the `install` commands in order. Each command starts from what the one before left, together with the files it names, and what it leaves is kept.
 
 - The identity of each stage is a checksum over the identity before it, the command and the content of its files. A changed lock file repeats the command that reads it and those after it.
+- A registry that does not answer is asked again for about a minute, with growing pauses. A task that cannot get its image has not failed: tugg says that the registry could not be reached, and ends with 125. Docker asks the mirrors set in its own configuration first, for tags as well as for images; BuildKit repeats such requests in the same way. (Source of both, read in December 2026.)
 - The image's tag is resolved to a checksum once, and kept until you ask for a new one with `tugg run --refresh-image`. The identity contains the checksum and the processor architecture.
 - Installing runs like any other step: with a memory limit, a time limit, a log and a record of its ending. Without that record nothing is kept.
-- An environment is a cache. It can be deleted at any time and is made again. Their total size on a worker is limited, and the ones unused for longest go first.
+- An environment is a cache. It can be deleted at any time and is made again. A worker keeps the 30 used last, and none that was unused for two weeks. The coordinator notes each one before it is made, so one that a failure left behind is removed too.
 
 The same identity means the same recipe. Whether two machines end up with the same bytes depends on the recipe: a lock file fixes versions, `apt-get install` without versions does not.
 

@@ -44,7 +44,7 @@ type Engine interface {
 	List(ctx context.Context) ([]Item, error)
 
 	// Remove deletes one of these, also when it is running. If it does not exist, that is
-	// not an error.
+	// not an error. An environment can go before those that were made from it.
 	Remove(ctx context.Context, item Item) error
 
 	// Close ends the connection, and nothing on the worker.
@@ -53,6 +53,10 @@ type Engine interface {
 
 // ErrUnknown is returned for an attempt or an environment that the worker does not have.
 var ErrUnknown = errors.New("the worker does not have it")
+
+// ErrNoImage is returned when the registry says that there is no such image, or that it is not
+// for everyone. Any other failure to get one can be over in a moment.
+var ErrNoImage = errors.New("the registry does not have it, or does not give it to everyone")
 
 // ErrRunning is returned for what is possible only when an attempt has ended.
 var ErrRunning = errors.New("the attempt has not ended")

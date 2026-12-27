@@ -1,0 +1,267 @@
+// Package project reads what a project says about itself: tugg.toml and its files
+// (docs/design/project-file.md).
+package project
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/BurntSushi/toml"
+
+	"github.com/gotry-io/tugg/internal/pattern"
+	"github.com/gotry-io/tugg/internal/runner"
+)
+
+// FileName is the project file.
+const FileName = "tugg.toml"
+
+// A Project is a directory with a project file.
+type Project struct {
+	Root        string
+	Environment Environment
+	Commands    map[string]Command
+}
+
+// An Environment is what a command finds besides the project's files.
+type Environment struct {
+	Image   string    `toml:"image"`
+	Caches  []string  `toml:"caches"`
+	Install []Install `toml:"install"`
+}
+
+// Install is a command that adds to the environment.
+type Install struct {
+	Run   string   `toml:"run"`
+	Files []string `toml:"files"`
+}
+
+// A Command has settings that differ from the usual ones.
+type Command struct {
+	Run        string         `toml:"run"`
+	Inputs     []string       `toml:"inputs"`
+	Outputs    []string       `toml:"outputs"`
+	Memory     Size           `toml:"memory"`
+	CPUs       int            `toml:"cpus"`
+	Timeout    Duration       `toml:"timeout"`
+	Network    *bool          `toml:"network"`
+	Repeatable bool           `toml:"repeatable"`
+	Git        *bool          `toml:"git"`
+	Step       map[string]any `toml:"step"`
+}
+
+// Size is a number of bytes, written like "6GB".
+type Size int64
+
+// UnmarshalText reads a size.
+func (s *Size) UnmarshalText(b []byte) error {
+	text := strings.ToUpper(strings.TrimSpace(string(b)))
+	for unit, factor := range map[string]float64{"GB": 1 << 30, "MB": 1 << 20} {
+		if number, ok := strings.CutSuffix(text, unit); ok {
+			n, err := strconv.ParseFloat(strings.TrimSpace(number), 64)
+			if err != nil || n <= 0 || n > 1<<20 {
+				break
+			}
+			*s = Size(n * factor)
+			return nil
+		}
+	}
+	return fmt.Errorf("%q is not a size like 6GB or 512MB", b)
+}
+
+// Duration is a time, written like "90s", "20m" or "2h".
+type Duration time.Duration
+
+// UnmarshalText reads a duration.
+func (d *Duration) UnmarshalText(b []byte) error {
+	t, err := time.ParseDuration(string(b))
+	if err != nil || t <= 0 {
+		return fmt.Errorf("%q is not a time like 90s, 20m or 2h", b)
+	}
+	*d = Duration(t)
+	return nil
+}
+
+// Find looks for the project file in a directory and those above it.
+func Find(dir string) (*Project, error) {
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	for at := dir; ; at = filepath.Dir(at) {
+		b, err := os.ReadFile(filepath.Join(at, FileName))
+		if err == nil {
+			p, err := parse(b)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", filepath.Join(at, FileName), err)
+			}
+			p.Root = at
+			return p, nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
+		if at == filepath.Dir(at) {
+			return nil, fmt.Errorf("there is no %s in %s or above it", FileName, dir)
+		}
+	}
+}
+
+func parse(b []byte) (*Project, error) {
+	var file struct {
+		Environment Environment        `toml:"environment"`
+		Command     map[string]Command `toml:"command"`
+	}
+	known, err := toml.Decode(string(b), &file)
+	if err != nil {
+		return nil, err
+	}
+	for _, key := range known.Undecoded() {
+		if len(key) > 2 && key[0] == "command" && key[2] == "step" {
+			continue // refused below, with a better reason
+		}
+		return nil, fmt.Errorf("the key %s is not known", key)
+	}
+	e := file.Environment
+	if e.Image == "" {
+		return nil, errors.New("[environment] needs an image, such as image = \"python:3.13\"")
+	}
+	for _, dir := range e.Caches {
+		if !path.IsAbs(dir) || path.Clean(dir) != dir || dir == "/" || dir == runner.Inside.Work || strings.HasPrefix(dir, "/.tugg") {
+			return nil, fmt.Errorf("the cache %q has to be the full path of a directory in the container", dir)
+		}
+	}
+	for i, in := range e.Install {
+		if strings.TrimSpace(in.Run) == "" {
+			return nil, fmt.Errorf("the install command %d is empty", i+1)
+		}
+		if err := patterns(in.Files); err != nil {
+			return nil, fmt.Errorf("the install command %d: %w", i+1, err)
+		}
+	}
+	for name, c := range file.Command {
+		if name != strings.Join(strings.Fields(name), " ") || name == "" {
+			return nil, fmt.Errorf("the command %q has to be written with single spaces", name)
+		}
+		if err := errors.Join(patterns(c.Inputs), patterns(c.Outputs)); err != nil {
+			return nil, fmt.Errorf("the command %q: %w", name, err)
+		}
+		if c.CPUs < 0 {
+			return nil, fmt.Errorf("the command %q: cpus cannot be negative", name)
+		}
+		if len(c.Step) > 0 {
+			return nil, fmt.Errorf("the command %q is described as steps, which this version of tugg cannot run", name)
+		}
+	}
+	return &Project{Environment: e, Commands: file.Command}, nil
+}
+
+func patterns(all []string) error {
+	for _, p := range all {
+		if !pattern.Valid(p) {
+			return fmt.Errorf("%q does not name files in the project", p)
+		}
+	}
+	return nil
+}
+
+// Files lists the project's files with their checksums: those Git tracks and new ones it does
+// not ignore, as they are on disk.
+func (p *Project) Files() ([]runner.File, error) {
+	list := exec.Command("git", "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+	list.Dir = p.Root
+	var complaint bytes.Buffer
+	list.Stderr = &complaint
+	out, err := list.Output()
+	if err != nil {
+		return nil, fmt.Errorf("asking Git for the project's files: %w: %s", err, strings.TrimSpace(complaint.String()))
+	}
+	names := strings.Split(strings.TrimRight(string(out), "\x00"), "\x00")
+	slices.Sort(names)
+	names = slices.Compact(names) // a file with a conflict is in the list more than once
+	files := make([]runner.File, len(names))
+	problems := make([]error, len(names))
+	var workers sync.WaitGroup
+	next := make(chan int)
+	for range runtime.NumCPU() {
+		workers.Go(func() {
+			for i := range next {
+				files[i], problems[i] = p.look(names[i])
+			}
+		})
+	}
+	for i := range names {
+		next <- i
+	}
+	close(next)
+	workers.Wait()
+	if err := errors.Join(problems...); err != nil {
+		return nil, err
+	}
+	// What Git tracks and is deleted, and other repositories inside this one, have no contents.
+	return slices.DeleteFunc(files, func(f runner.File) bool { return f.Path == "" }), nil
+}
+
+func (p *Project) look(name string) (runner.File, error) {
+	full := filepath.Join(p.Root, filepath.FromSlash(name))
+	info, err := os.Lstat(full)
+	if errors.Is(err, fs.ErrNotExist) || name == "" {
+		return runner.File{}, nil
+	}
+	if err != nil {
+		return runner.File{}, err
+	}
+	switch {
+	case info.IsDir():
+		return runner.File{}, nil
+	case info.Mode()&fs.ModeSymlink != 0:
+		to, err := os.Readlink(full)
+		return runner.File{Path: name, Link: to}, err
+	case !info.Mode().IsRegular():
+		return runner.File{}, fmt.Errorf("%s is not a file", name)
+	}
+	f, err := os.Open(full)
+	if err != nil {
+		return runner.File{}, err
+	}
+	defer f.Close()
+	h := sha256.New()
+	n, err := io.Copy(h, f)
+	return runner.File{Path: name, Sum: hex.EncodeToString(h.Sum(nil)), Size: n, Exec: info.Mode()&0o100 != 0}, err
+}
+
+// Select returns the files that fit one of the patterns. A pattern that nothing fits is an
+// error: it is a typing mistake, or a file that Git ignores.
+func Select(files []runner.File, patterns []string) ([]runner.File, error) {
+	used := make([]bool, len(patterns))
+	var all []runner.File
+	for _, f := range files {
+		fits := false
+		for i, p := range patterns {
+			if pattern.Match(p, f.Path) {
+				used[i], fits = true, true
+			}
+		}
+		if fits {
+			all = append(all, f)
+		}
+	}
+	if i := slices.Index(used, false); i >= 0 {
+		return nil, fmt.Errorf("no file of the project fits %q; files that Git ignores do not count", patterns[i])
+	}
+	return all, nil
+}

@@ -217,20 +217,21 @@ func TestCollect(t *testing.T) {
 	}
 	got := map[string]string{}
 	whole := sent.Bytes()
-	end, _, err := Collect(bytes.NewReader(whole), func(f File, r io.Reader) error {
+	report, err := Collect(bytes.NewReader(whole), func(f File, r io.Reader) error {
 		b, err := io.ReadAll(r)
 		got[f.Path] = string(b)
 		return err
 	})
+	end := report.Ending
 	if err != nil || len(end.Outputs) != 3 || got["dist/a"] != "a" || got["dist/x/b"] != "b" {
 		t.Errorf("collected %v and %+v, %v", got, end, err)
 	}
 	ignore := func(_ File, r io.Reader) error { _, err := io.Copy(io.Discard, r); return err }
-	if _, _, err := Collect(bytes.NewReader(whole[:len(whole)-1]), ignore); err == nil {
+	if _, err := Collect(bytes.NewReader(whole[:len(whole)-1]), ignore); err == nil {
 		t.Error("the last byte is missing, and nobody noticed")
 	}
 	whole[len(whole)-1]++
-	if _, _, err := Collect(bytes.NewReader(whole), ignore); err == nil {
+	if _, err := Collect(bytes.NewReader(whole), ignore); err == nil {
 		t.Error("the last byte is wrong, and nobody noticed")
 	}
 }
@@ -245,9 +246,9 @@ func TestSendWithoutARecord(t *testing.T) {
 	if err := Send(p, &sent); err != nil {
 		t.Fatal(err)
 	}
-	end, network, err := Collect(&sent, nil)
-	if end != nil || network == nil || !network.Used() || err != nil {
-		t.Errorf("got %+v, %+v, %v", end, network, err)
+	report, err := Collect(&sent, nil)
+	if report.Ending != nil || report.Network == nil || !report.Network.Used() || report.Delivered || err != nil {
+		t.Errorf("got %+v, %v", report, err)
 	}
 	if err := os.WriteFile(p.ending(), []byte(`{"exit":0`), 0o644); err != nil {
 		t.Fatal(err)

@@ -42,7 +42,7 @@ Understand a problem before changing anything: whether it is one, why it happens
 
 ```bash
 make check        # format, vet, staticcheck and all tests, with the Docker of this machine
-make interrupted  # shuts down an engine and cuts its power, in a container with all rights
+make inside       # all tests of an engine, a shutdown and a power cut, with a Docker in a container that has all rights
 ```
 
 Where Docker Hub cannot be reached, `TUGG_TEST_IMAGE` and `TUGG_TEST_DOCKER_IMAGE` name the images elsewhere. A test that was skipped says so; a check with skipped tests is reported as such.

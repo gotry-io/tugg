@@ -1,0 +1,122 @@
+package ledger
+
+import (
+	"errors"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/gotry-io/tugg/internal/api"
+	"github.com/gotry-io/tugg/internal/runner"
+)
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRecordsOutliveTheProgram(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "with space?and#signs.db")
+	l, err := Open(path)
+	must(t, err)
+	must(t, l.SetWorker(Worker{Name: "a.example.com", Memory: 5, Processors: 2}))
+	must(t, l.SetWorker(Worker{Name: "a.example.com", Memory: 6, Processors: 2}))
+	must(t, l.SetImage("x:1", "arm64", Image{"x@1", "app"}))
+	task, err := l.NewTask(api.Request{Command: "make check", Name: "project"})
+	must(t, err)
+	must(t, l.Close())
+
+	l, err = Open(path)
+	must(t, err)
+	defer l.Close()
+	if w, err := l.Workers(); err != nil || len(w) != 1 || w[0].Name != "a.example.com" || w[0].Memory != 6 {
+		t.Errorf("workers: %+v, %v", w, err)
+	}
+	if i, err := l.Image("x:1", "arm64"); err != nil || i.User != "app" {
+		t.Errorf("image: %+v, %v", i, err)
+	}
+	if _, err := l.Image("x:1", "amd64"); !errors.Is(err, ErrUnknown) {
+		t.Errorf("an image for another architecture: %v", err)
+	}
+	open, err := l.Open()
+	if err != nil || len(open) != 1 || open[0].ID != task.ID || open[0].Command != "make check" {
+		t.Fatalf("open tasks: %+v, %v", open, err)
+	}
+	if r, err := l.Request(task.ID); err != nil || r.Command != "make check" {
+		t.Errorf("request: %+v, %v", r, err)
+	}
+	task.State = api.Succeeded
+	must(t, l.SetTask(task))
+	task.State = api.Failed
+	must(t, l.SetTask(task))
+	if got, err := l.Task(task.ID); err != nil || got.State != api.Succeeded {
+		t.Errorf("a task that had ended is now %+v, %v", got, err)
+	}
+	if open, err := l.Open(); err != nil || len(open) != 0 {
+		t.Errorf("open tasks: %+v, %v", open, err)
+	}
+	if _, err := l.Task(99); !errors.Is(err, ErrUnknown) {
+		t.Errorf("a task that does not exist: %v", err)
+	}
+}
+
+func TestAnAttemptHasOneResult(t *testing.T) {
+	l, err := Open(filepath.Join(t.TempDir(), "db"))
+	must(t, err)
+	defer l.Close()
+	task, err := l.NewTask(api.Request{})
+	must(t, err)
+	next := func() Attempt {
+		a, err := l.NewAttempt(Attempt{Task: task.ID, Project: "p", Name: "n", Step: "s", Worker: "w", Memory: 7})
+		must(t, err)
+		return a
+	}
+	a, b := next(), next()
+	must(t, l.BeginAttempt(a.ID))
+	if active, err := l.Active("w"); err != nil || len(active) != 2 || active[0].State != Begun || active[1].State != Prepared {
+		t.Errorf("active: %+v, %v", active, err)
+	}
+	if first, err := l.EndAttempt(a.ID, Done, &runner.Ending{Exit: 1}); err != nil || !first {
+		t.Errorf("the first result: %v, %v", first, err)
+	}
+	if first, err := l.EndAttempt(a.ID, Done, &runner.Ending{}); err != nil || first {
+		t.Errorf("a second result was accepted: %v, %v", first, err)
+	}
+	if first, err := l.EndAttempt(b.ID, Lost, nil); err != nil || !first {
+		t.Errorf("the result of an attempt that was never begun: %v, %v", first, err)
+	}
+	must(t, l.BeginAttempt(b.ID)) // too late, and without effect
+	all, err := l.Attempts(task.ID, "s")
+	if err != nil || len(all) != 2 || all[0].Ending == nil || all[0].Ending.Exit != 1 || all[0].Memory != 7 || all[1].State != Lost || all[1].Ending != nil {
+		t.Errorf("attempts: %+v, %v", all, err)
+	}
+	if measured, err := l.Measured("p", "n", 5); err != nil || len(measured) != 1 || measured[0].ID != a.ID {
+		t.Errorf("measured: %+v, %v", measured, err)
+	}
+}
+
+func TestUnusedEnvironments(t *testing.T) {
+	l, err := Open(filepath.Join(t.TempDir(), "db"))
+	must(t, err)
+	defer l.Close()
+	for i, id := range []string{"a", "b", "c", "d"} {
+		must(t, l.UseEnvironment("w", id))
+		_, err := l.db.Exec("UPDATE environments SET used = ? WHERE id = ?", 1000+i, id)
+		must(t, err)
+	}
+	must(t, l.UseEnvironment("other", "z"))
+	for _, c := range []struct {
+		since int64
+		keep  int
+		want  []string
+	}{{0, 10, nil}, {1002, 10, []string{"a", "b"}}, {0, 1, []string{"a", "b", "c"}}} {
+		got, err := l.Unused("w", time.Unix(c.since, 0), c.keep)
+		slices.Sort(got)
+		if err != nil || !slices.Equal(got, c.want) {
+			t.Errorf("not used since %d or beyond %d: %v, %v; want %v", c.since, c.keep, got, err, c.want)
+		}
+	}
+}

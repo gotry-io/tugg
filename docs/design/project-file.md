@@ -48,7 +48,7 @@ memory = "4GB"
 
 Most projects need none of the limits: [every step has them anyway](assignment.md#limits-of-one-step).
 
-An unknown key is an error. So is a pattern in `inputs` that matches nothing.
+A command runs in the directory in which you typed it. An unknown key is an error. So is a pattern in `inputs` that matches nothing.
 
 **The network.** Nothing has to be set. A step that did not use the network can be skipped the next time and is repeated after an interruption. One that did is run every time, and tugg says what it asked for ([why](../adr/0006-the-network-is-watched.md)). `network = false` makes sure that a step does not use it. Installing an environment may use the network, since dependencies come from there.
 
@@ -65,13 +65,14 @@ An unknown key is an error. So is a pattern in `inputs` that matches nothing.
 | `tugg check-steps <command>` | Runs a command whole and as steps, and compares ([why](steps.md#undeclared-files)) |
 | `tugg worker add`, `list`, `remove` | The machines that run tasks |
 | `tugg setup`, `tugg uninstall` | Puts the coordinator on this machine, and removes it |
+| `tugg coordinator` | Runs the coordinator in a terminal, without placing a service |
 
 - `--again` runs steps even when a result exists.
 - `--refresh-image` looks up again what the image's tag stands for.
 - `--json` prints the same as data.
 - Ctrl-C stops watching and says how to look again. The task goes on.
 
-tugg ends with the command's exit code. It ends with 125 when tugg itself could not finish the task, as `docker run` does, so a script can tell a failed check from a check that did not happen.
+tugg ends with the command's exit code. It ends with 125 when tugg itself could not finish the task, as `docker run` does, so a script can tell a failed check from a check that did not happen. A command that ended with 0 and failed all the same, for example because a part of it ran out of memory, gives 1.
 
 ### Adding a worker
 
@@ -79,5 +80,7 @@ tugg ends with the command's exit code. It ends with 125 when tugg itself could 
 
 - an SSH server that accepts your key (on a Mac: Remote Login in the system settings);
 - a running container engine that your account may use.
+
+The machine of the coordinator is added as `tugg worker add local`. `--memory 8GB` and `--cpus 6` change what tugg may use.
 
 A worker that does not answer is not replaced by the computer you work on. The task waits, and tugg says since when the worker has not answered.

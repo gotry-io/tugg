@@ -1,6 +1,19 @@
 STATICCHECK := honnef.co/go/tools/cmd/staticcheck
 
-.PHONY: check fmt vet lint test interrupted
+RUNNERS := internal/payload/runners
+
+.PHONY: build runners check fmt vet lint test inside
+
+# A release sets VERSION. Without it, tugg names the commit it was built from.
+build: runners
+	CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$(VERSION)" -o tugg ./cmd/tugg
+
+# The same source gives the same bytes, so a worker that has this runner is not sent it again.
+runners:
+	@for arch in arm64 amd64; do \
+		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build -trimpath -buildvcs=false -ldflags "-s -w -buildid=" -o $(RUNNERS)/$$arch ./cmd/tugg-runner && \
+		gzip -9 -n -f $(RUNNERS)/$$arch || exit 1; \
+	done
 
 check: fmt vet lint test
 
@@ -19,6 +32,7 @@ lint:
 test:
 	go test -race ./...
 
-# Shuts down a Docker inside Docker and cuts its power. Needs a container with all rights.
-interrupted:
-	TUGG_TEST_DOCKER_IMAGE=$${TUGG_TEST_DOCKER_IMAGE:-docker:29-dind} go test -count=1 -run TestInterrupted -v ./internal/engine/docker
+# Runs a Docker inside Docker: all the tests of an engine on a new installation, then a shutdown
+# and a power cut. Needs a container with all rights.
+inside:
+	TUGG_TEST_DOCKER_IMAGE=$${TUGG_TEST_DOCKER_IMAGE:-docker:29-dind} go test -count=1 -run "TestInside|TestInterrupted" -v ./internal/engine/docker

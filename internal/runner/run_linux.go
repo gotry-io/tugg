@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"syscall"
@@ -95,7 +96,11 @@ func run(p Places, end *Ending, out, errOut io.Writer) error {
 	if len(end.Damaged) > 0 {
 		return nil
 	}
-	os.Setenv("PWD", p.Work)
+	for _, dir := range step.Caches {
+		if err := os.Chown(dir, who.uid, who.gid); err != nil {
+			return fmt.Errorf("the cache cannot be used: %w", err)
+		}
+	}
 	if err := os.Chdir(p.Work); err != nil {
 		return fmt.Errorf("the command cannot be started: %w", err)
 	}
@@ -104,6 +109,11 @@ func run(p Places, end *Ending, out, errOut io.Writer) error {
 			return fmt.Errorf("the files cannot be put into a Git index: %w", err)
 		}
 	}
+	dir := filepath.Join(p.Work, step.Dir)
+	if err := os.Chdir(dir); err != nil {
+		return fmt.Errorf("the command cannot be started: %w", err)
+	}
+	os.Setenv("PWD", dir)
 	return command(p, step, who, end, out, errOut)
 }
 

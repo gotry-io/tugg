@@ -4,9 +4,9 @@ Running a step once is an attempt. Attempts of a step are numbered, and only the
 
 ## Order of work
 
-1. Record the attempt.
+1. Record the attempt as prepared.
 2. Send the files the worker lacks.
-3. Begin the attempt on the worker, under a name made from its number. The engine refuses a second one of that name.
+3. Record it as begun, then begin it on the worker, under a name made from its number. The engine refuses a second one of that name.
 4. Follow the log and write it down.
 5. When the container has ended, fetch the runner's [record of the ending](runner.md#the-ending) and the outputs, and store them under their checksums.
 6. Record the result in one transaction. This is the moment the step is done.
@@ -16,7 +16,8 @@ If the coordinator stops at any point, it compares its records with what the wor
 
 | Found | Meaning | Then |
 |---|---|---|
-| An attempt, no container | Stopped between 1 and 3, or the worker lost it | Interrupted |
+| An attempt that is prepared | Stopped between 1 and 3; the engine was not asked to start it | Continue at 2, with the same attempt |
+| An attempt that is begun, no container, and its volume without a record | The worker lost it, or stopped in the middle of 3 | Interrupted. The volume says whether the command had started and used the network; if the volume is gone as well, the network counts as used |
 | A running container | The coordinator was away | Follow it |
 | An ended container without a result | Stopped between 4 and 6 | Continue at 5 |
 | A container whose result is recorded | Stopped between 6 and 7 | Remove it |
@@ -46,7 +47,8 @@ Steps that were done stay done.
 
 A closed laptop does not end its containers. They stand still and go on when it is opened. Not answering is therefore not an interruption: the attempt stays, the task says since when the worker has not answered, and the coordinator keeps trying. In stage 1, with one worker, there is nowhere else to go.
 
-- **Away or busy.** A very busy machine can take so long to accept an SSH connection that it seems to be gone. When the machine accepts the network connection but SSH does not get through, it is reported as busy; when nothing answers, as away.
+- **What the task says** is what `ssh` or the engine reported, and since when. Every step of the order above can be repeated, so the coordinator simply goes on when the worker answers again.
+- **Away or busy.** A very busy machine can take so long to accept an SSH connection that it seems to be gone. It is asked for up to 45 seconds each time.
 - **Time limits** count the time a step runs, so a closed laptop should not use them up. The runner enforces them, so they hold while the coordinator is away. Whether the runner's clock stands still while a laptop is closed has to be tested.
 
 ## Queue

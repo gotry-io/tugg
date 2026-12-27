@@ -27,10 +27,11 @@ Each stage is useful by itself and carries nothing that only a later one needs.
 Built in this order:
 
 1. [x] The [engine boundary](design/engines.md) with its tests, Docker behind it, and the [runner](design/runner.md)
-2. [ ] One command from start to end
+2. [x] One command from start to end
 3. [ ] Recovery, with connections cut and processes killed at random moments
 4. [ ] Skipping whole commands
 5. [ ] Steps
+6. [ ] A size limit for what is kept: files, logs and outputs on the coordinator, files and compiler caches on a worker
 
 Done when:
 

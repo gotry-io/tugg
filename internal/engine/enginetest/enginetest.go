@@ -50,7 +50,8 @@ func Test(t *testing.T, e engine.Engine, outside Outside) {
 		}
 	})
 	t.Run("an image from a registry", b.image)
-	t.Run("list and remove", b.listed)
+	t.Run("an environment under another", b.under)
+	t.Run("list and remove", b.listed) // the last one, it removes everything
 }
 
 // TestInterrupted checks what remains when the engine stops. The function interrupts it, in
@@ -601,6 +602,64 @@ func (b *bench) listed(t *testing.T) {
 		t.Errorf("a talk was not removed after its end: %+v", all[i])
 	}
 	b.clean(t)
+}
+
+// under removes an environment before the one that was made from it, as a coordinator does when
+// only the lower one was not used for long.
+func (b *bench) under(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), patience)
+	defer cancel()
+	lower, upper := engine.Item{Kind: engine.KindEnvironment, ID: "lower"}, engine.Item{Kind: engine.KindEnvironment, ID: "upper"}
+	keep := func(from string, as engine.Item) {
+		t.Helper()
+		c := b.try(t, "leave")
+		c.from = engine.Source{Environment: from}
+		c.run()
+		if err := b.engine.Keep(ctx, c.id, as.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.engine.Remove(ctx, engine.Item{Kind: engine.KindAttempt, ID: c.id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	listed := func(want ...engine.Item) {
+		t.Helper()
+		all, err := b.engine.List(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, item := range []engine.Item{lower, upper} {
+			if slices.Contains(all, item) != slices.Contains(want, item) {
+				t.Errorf("listed are %+v, want of these two %+v", all, want)
+			}
+		}
+	}
+	remove := func(item engine.Item) {
+		t.Helper()
+		if err := b.engine.Remove(ctx, item); err != nil {
+			t.Error(err)
+		}
+	}
+	keep(runnerEnvironment, lower)
+	keep("lower", upper)
+	listed(lower, upper)
+	remove(lower)
+	listed(upper)
+	remove(lower) // it does not exist
+
+	c := b.try(t, "exit", "0")
+	c.from = engine.Source{Environment: "upper"}
+	if end, log := c.run(); !end.Succeeded() {
+		t.Errorf("in the environment that is left: %+v\n%s", end, log)
+	}
+	remove(engine.Item{Kind: engine.KindAttempt, ID: c.id})
+
+	keep(runnerEnvironment, lower) // made again
+	listed(lower, upper)
+	remove(upper)
+	listed(lower)
+	remove(lower)
+	listed()
 }
 
 // clean removes everything, containers first, and expects nothing to be left.

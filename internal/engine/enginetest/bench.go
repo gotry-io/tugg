@@ -193,7 +193,7 @@ func (c *trial) ending() (*runner.Ending, *runner.Network, map[string]string) {
 	}
 	defer conn.Close()
 	outputs := map[string]string{}
-	end, network, err := runner.Collect(conn, func(f runner.File, r io.Reader) error {
+	report, err := runner.Collect(conn, func(f runner.File, r io.Reader) error {
 		b, err := io.ReadAll(r)
 		outputs[f.Path] = string(b)
 		return err
@@ -201,7 +201,7 @@ func (c *trial) ending() (*runner.Ending, *runner.Network, map[string]string) {
 	if err != nil {
 		c.t.Fatal(err)
 	}
-	return end, network, outputs
+	return report.Ending, report.Network, outputs
 }
 
 // run does all of it.
