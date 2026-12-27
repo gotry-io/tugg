@@ -116,7 +116,7 @@ var errGone = errors.New("the machine was removed from the workers")
 
 func newWorker(c *Coordinator, w ledger.Worker) *worker {
 	one := &worker{Worker: w, c: c, room: newRoom(w.Memory, w.Processors)}
-	one.gone, one.leave = context.WithCancelCause(c.ctx)
+	one.gone, one.leave = context.WithCancelCause(context.Background()) // not of the coordinator, whose end is another matter
 	return one
 }
 

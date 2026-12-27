@@ -2,7 +2,6 @@ package coordinator
 
 import (
 	"cmp"
-	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -59,14 +58,11 @@ func (c *Coordinator) change(workers bool) {
 // choose finds the worker on which the task's command ends first, and waits until there is room
 // for it (docs/design/assignment.md). The claim is for the command, and has to be released.
 func (t *task) choose() (*worker, *claim, error) {
+	if there := t.there; there != nil {
+		t.there = nil
+		return there.wants, there, nil
+	}
 	mine := &claim{task: t}
-	name, err := t.c.ledger.Where(t.record.ID)
-	if err != nil {
-		return nil, nil, err
-	}
-	if w := t.c.worker(name); w != nil && w.room.expect(mine) { // an attempt goes on there
-		return w, mine, nil
-	}
 	q := &t.c.waiting
 	q.mu.Lock()
 	q.claims = append(q.claims, mine)
@@ -78,6 +74,7 @@ func (t *task) choose() (*worker, *claim, error) {
 		t.c.change(false)
 	}()
 	var options []option
+	var err error
 	var thought time.Time
 	began, seen, said := time.Now(), -1, ""
 	for {
@@ -110,7 +107,7 @@ func (t *task) choose() (*worker, *claim, error) {
 		case <-changed:
 		case <-time.After(tick):
 		case <-t.ctx.Done():
-			return nil, nil, context.Cause(t.ctx)
+			return nil, nil, t.cause()
 		}
 	}
 }
@@ -269,6 +266,7 @@ func (t *task) options() ([]option, error) {
 		if o.need.memory > w.Memory && w != largest && largest.Memory > w.Memory {
 			continue
 		}
+		o.need = o.need.on(warm, r.Settings.Memory)
 		o.run = t.c.lasts(runs, w, warm)
 		if o.run == 0 {
 			o.run, o.guessed = time.Duration(float64(usualRun)*strongest/w.strength(r.Settings.CPUs)), true

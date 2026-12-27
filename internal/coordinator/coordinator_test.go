@@ -49,7 +49,9 @@ func TestJudgeAttempts(t *testing.T) {
 		"repeatable, but three times":      {[]ledger.Attempt{lost(used), lost(used), lost(used)}, func(p *plan) { p.repeatable = true }, "interrupted"},
 		"success after an interruption":    {[]ledger.Attempt{lost(runner.Network{}), done(runner.Ending{})}, nil, "result"},
 		"more memory than expected":        {[]ledger.Attempt{done(runner.Ending{Memory: 1})}, nil, "everything"},
-		"the same after a packet":          {[]ledger.Attempt{done(runner.Ending{Memory: 1, Network: used})}, nil, "result"},
+		"the same after a packet":          {[]ledger.Attempt{done(runner.Ending{Memory: 1, Network: used})}, nil, "unable"},
+		"the same, but it is repeatable":   {[]ledger.Attempt{done(runner.Ending{Memory: 1, Network: used})}, func(p *plan) { p.repeatable = true }, "everything"},
+		"more than declared, after one":    {[]ledger.Attempt{done(runner.Ending{Memory: 1, Network: used})}, func(p *plan) { p.settings.Memory = 1 << 30 }, "result"},
 		"more memory than declared":        {[]ledger.Attempt{done(runner.Ending{Memory: 1})}, func(p *plan) { p.settings.Memory = 1 << 30 }, "result"},
 		"more memory than there is":        {[]ledger.Attempt{{State: ledger.Done, Memory: all, Ending: &runner.Ending{Memory: 1}}}, nil, "result"},
 		"damaged files":                    {[]ledger.Attempt{done(runner.Ending{Damaged: []string{"x"}})}, nil, "resend"},
@@ -67,6 +69,8 @@ func TestJudgeAttempts(t *testing.T) {
 		switch {
 		case errors.As(err, &interrupted{}):
 			got = "interrupted"
+		case errors.As(err, &unable{}) && strings.Contains(err.Error(), "after it had used the network (192.0.2.1)"):
+			got = "unable"
 		case err != nil:
 			got = err.Error()
 		case v.carryOn != nil && v.again != nil:

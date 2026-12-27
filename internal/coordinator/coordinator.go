@@ -114,12 +114,24 @@ func (c *Coordinator) resume() error {
 	if err != nil {
 		return err
 	}
+	// What runs already keeps its room before any task that waits looks for some.
+	there := map[int64]*claim{}
+	for _, record := range open {
+		name, err := c.ledger.Where(record.ID)
+		if err != nil {
+			return err
+		}
+		if w := c.workers[name]; w != nil {
+			there[record.ID] = &claim{wants: w}
+			w.room.expect(there[record.ID])
+		}
+	}
 	for _, record := range open {
 		request, err := c.ledger.Request(record.ID)
 		if err != nil {
 			return err
 		}
-		if err := c.start(record, request); err != nil {
+		if err := c.start(record, request, there[record.ID]); err != nil {
 			return err
 		}
 	}
@@ -157,7 +169,7 @@ func (c *Coordinator) Submit(r api.Request) (api.Task, error) {
 	if err != nil || !first {
 		return record, err
 	}
-	if err := c.start(record, r); err != nil {
+	if err := c.start(record, r, nil); err != nil {
 		record.State, record.Reason, record.Ended = api.Unable, err.Error(), time.Now().UTC()
 		_, ending := c.ledger.EndTask(record)
 		return api.Task{}, errors.Join(err, ending)
@@ -165,12 +177,16 @@ func (c *Coordinator) Submit(r api.Request) (api.Task, error) {
 	return record, nil
 }
 
-func (c *Coordinator) start(record api.Task, r api.Request) error {
+// start works on a task. The claim is that of an attempt from before a restart, if there is one.
+func (c *Coordinator) start(record api.Task, r api.Request, there *claim) error {
 	j, err := openJournal(c.journalPath(record.ID))
 	if err != nil {
 		return err
 	}
-	t := &task{c: c, record: record, request: r, journal: j}
+	t := &task{c: c, record: record, request: r, journal: j, there: there}
+	if there != nil {
+		there.task = t
+	}
 	t.ctx, t.cancel = context.WithCancelCause(c.ctx)
 	c.mu.Lock()
 	c.tasks[record.ID] = t

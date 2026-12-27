@@ -85,7 +85,7 @@ What these parts weigh, measured with the checks of a Go project of 3,658 files 
 - Half the processors made it 1.5 times as long, not twice.
 - Two steps that each keep most processors busy were done after 58 seconds side by side. One after the other takes 48.
 
-- **Memory** set aside for a step is the highest use measured, plus a fifth. A step without a measurement runs alone the first time. If a step exceeds a measured amount, it runs again with more. If it exceeds the limit its project declares, it has failed.
+- **Memory** set aside for a step is the highest use measured, plus a fifth. The first run on each worker gets all of it, since the caches are empty there: filling them can take several times as much as using them. If a step exceeds a measured amount, it runs again with more. If it exceeds the limit its project declares, it has failed.
 - **Processors** set aside for a step are those it kept busy in earlier runs. One that waits for a clock or a server hardly counts.
 - **Idle processors are used.** A step also gets those that nobody has when it starts, unless `cpus` limits it. A later step gets them as well, and then both use them.
 - **Inside a step** there is often more: a test runner starts as many processes as it sees processors. A step therefore sees only the processors it was given. With Docker this takes a set of processors; a limit on processor time leaves tools seeing all of them.
@@ -97,7 +97,7 @@ Every step has limits, set or not, so that a mistake in one cannot take the mach
 
 | Limit | Without a setting | When it is reached |
 |---|---|---|
-| Memory | The amount set aside for it; the first run: all the worker offers | Ended. Run again with more, up to what the worker offers. With `memory` set, or after using the network, it has failed instead |
+| Memory | The amount set aside for it; the first run on a worker: all it offers | Ended, and run again with all the worker offers. If it had used the network, it is not repeated: tugg says so and ends with 125, because the amount was its own guess. With `memory` set, or when it had all there is, it has failed |
 | Processors | Those it was given | It gets slower |
 | Time | 1 hour | Failed |
 | Processes | 4,096 | Starting another one fails inside the step |

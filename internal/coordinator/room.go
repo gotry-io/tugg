@@ -46,7 +46,7 @@ type claim struct {
 	task    *task
 	doing   string        // which part of the task it is, for people
 	takes   time.Duration // as far as anyone can tell
-	wants   *worker       // the best one at the moment, as long as it has not chosen
+	wants   *worker       // the one it has chosen, or would choose at the moment
 	granted chan struct{}
 	share   share
 	since   time.Time // when it got its share
@@ -266,6 +266,15 @@ func expect(runs []ledger.Attempt, declaredMemory int64, declaredCPUs int) need 
 	}
 	if used := max(1, int(math.Ceil(busy))); n.processors == 0 || used < n.processors {
 		n.processors = used
+	}
+	return n
+}
+
+// on is the need on a worker. If the step has not run there, its caches are empty and nobody knows
+// how much memory it takes to fill them, unless its project says how much it may use.
+func (n need) on(ranHere bool, declaredMemory int64) need {
+	if !ranHere && declaredMemory == 0 {
+		n.memory = 0
 	}
 	return n
 }

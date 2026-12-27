@@ -40,6 +40,7 @@ type task struct {
 	ctx     context.Context
 	cancel  context.CancelCauseFunc
 
+	there  *claim           // for the worker on which an attempt goes on
 	others bool             // whether more than one worker can run it
 	unfit  map[string]error // workers that turned out not to be able to, and why
 }
@@ -58,11 +59,21 @@ func (t *task) say(format string, a ...any) {
 	_ = t.journal.add(entry{Kind: api.EventNote}, fmt.Appendf(nil, format, a...))
 }
 
+// cause says why the task's context has ended. That the coordinator stops counts from the moment
+// at which that begins, although one task learns of it before another. Otherwise a task that does
+// not know yet takes the room that another one leaves, or takes the end of its attempt for a loss.
+func (t *task) cause() error {
+	if t.c.ctx.Err() != nil {
+		return context.Cause(t.c.ctx)
+	}
+	return context.Cause(t.ctx)
+}
+
 func (t *task) run() {
 	ending, err := t.work()
 	record := t.record
 	record.Waits = ""
-	switch cause := context.Cause(t.ctx); {
+	switch cause := t.cause(); {
 	case errors.Is(cause, errClosed) && err != nil:
 		return // the next coordinator goes on with it
 	case errors.Is(cause, errCanceled) && err != nil:
@@ -185,14 +196,14 @@ func (t *task) workOn(w *worker, mine *claim) (*runner.Ending, error) {
 			}
 			p.mounts = append(p.mounts, engine.Mount{Volume: cacheVolume + owner + "-" + short(dir), Path: dir})
 		}
+		var ending *runner.Ending
 		base, user, err := t.environment(p)
-		if err != nil {
-			return nil, err
+		if err == nil {
+			p.source, p.step.User = base.source, user
+			p.ID = step.Of(base.id, p.step)
+			ending, err = t.finish(p)
 		}
-		p.source, p.step.User = base.source, user
-		p.ID = step.Of(base.id, p.step)
-		ending, err := t.finish(p)
-		if errors.Is(err, engine.ErrUnknown) {
+		if errors.Is(err, engine.ErrUnknown) { // each time counts as an interruption, so this ends
 			t.say("The environment has disappeared from %s and is made again.", w.Name)
 			continue
 		}
@@ -315,7 +326,7 @@ func (t *task) image(w *worker, name string) (ledger.Image, error) {
 		select {
 		case <-time.After(pause):
 		case <-t.ctx.Done():
-			return ledger.Image{}, context.Cause(t.ctx)
+			return ledger.Image{}, t.cause()
 		}
 		pause *= 2
 	}
@@ -336,6 +347,16 @@ type verdict struct {
 	again      []string        // send these contents again
 	everything bool            // run it with all the memory there is
 	why        string          // why it runs again
+}
+
+func usedNetwork(n runner.Network) string {
+	switch {
+	case n.Packets == 0 && n.Unwatched != "":
+		return "and it is not known whether it had used the network (" + n.Unwatched + ")"
+	case n.First != "":
+		return "after it had used the network (" + n.First + ")"
+	}
+	return "after it had used the network"
 }
 
 func judgeAttempts(all []ledger.Attempt, p plan) (verdict, error) {
@@ -361,14 +382,7 @@ func judgeAttempts(all []ledger.Attempt, p plan) (verdict, error) {
 		return v, nil
 	case ledger.Lost:
 		if last.Ending != nil && last.Ending.Network.Used() && !p.repeatable {
-			n, what := last.Ending.Network, "after it had used the network"
-			if n.First != "" {
-				what += " (" + n.First + ")"
-			}
-			if n.Packets == 0 && n.Unwatched != "" {
-				what = "and it is not known whether it had used the network (" + n.Unwatched + ")"
-			}
-			return verdict{}, interrupted{fmt.Errorf("it was interrupted %s. It may have changed something there; run it again if that does no harm", what)}
+			return verdict{}, interrupted{fmt.Errorf("it was interrupted %s. It may have changed something there; run it again if that does no harm", usedNetwork(last.Ending.Network))}
 		}
 		if lost > maxInterruptions {
 			return verdict{}, interrupted{fmt.Errorf("it was interrupted %d times", lost)}
@@ -379,7 +393,11 @@ func judgeAttempts(all []ledger.Attempt, p plan) (verdict, error) {
 	switch {
 	case len(e.Damaged) > 0 && damaged <= maxDamaged:
 		return verdict{again: e.Damaged, why: "Files on the worker were damaged. They are sent again."}, nil
-	case e.Memory > 0 && p.settings.Memory == 0 && last.Memory < p.worker.Memory && (p.repeatable || !e.Network.Used()):
+	case e.Memory > 0 && p.settings.Memory == 0 && last.Memory < p.worker.Memory: // the limit was a guess of tugg's, and says nothing about the command
+		if e.Network.Used() && !p.repeatable {
+			return verdict{}, unable{fmt.Errorf("it needed more than the %s of memory that tugg had set aside for it, as much as earlier runs had used, and was ended %s. It may have changed something there; run it again if that does no harm, and it gets %s",
+				megabytes(last.Memory), usedNetwork(e.Network), megabytes(p.worker.Memory))}
+		}
 		return verdict{everything: true, why: fmt.Sprintf("It needed more than %s of memory, and runs again with %s.", megabytes(last.Memory), megabytes(p.worker.Memory))}, nil
 	case p.keep != "" && e.Succeeded():
 		return verdict{}, nil // the environment that it made is gone
@@ -451,7 +469,7 @@ func (t *task) claim(p plan, everything bool) error {
 	if err != nil {
 		return err
 	}
-	n := expect(runs, p.settings.Memory, p.settings.CPUs)
+	n := expect(runs, p.settings.Memory, p.settings.CPUs).on(here, p.settings.Memory)
 	if everything {
 		n.memory = 0
 	}
@@ -466,6 +484,9 @@ func (t *task) claim(p plan, everything bool) error {
 		t.say("%s", waitingFor(p.worker))
 		_ = t.waits(waitingFor(p.worker)) // for people, and nothing depends on it
 	})
+	if err == nil && t.c.ctx.Err() != nil { // the room can be that of a step that goes on
+		err = t.cause()
+	}
 	return errors.Join(err, t.waits(""))
 }
 
@@ -476,7 +497,7 @@ func (t *task) attempt(p plan, a ledger.Attempt, again []string) (*runner.Ending
 	if errors.Is(err, errGone) {
 		return nil, nil // what is known of the attempt was recorded when the worker was removed
 	}
-	if errors.Is(context.Cause(t.ctx), errClosed) && err != nil {
+	if errors.Is(t.cause(), errClosed) && err != nil {
 		return nil, err // the attempt goes on
 	}
 	state := ledger.Done

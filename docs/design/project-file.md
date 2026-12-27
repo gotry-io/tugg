@@ -49,7 +49,7 @@ memory = "4GB"
 | `inputs` | The files the step sees | All files of the project |
 | `outputs` | Files to bring back into the project after a success | None |
 | `needs` | Steps that come first; their outputs are visible | None |
-| `memory` | The most it may use; more is a failure | Set aside from what earlier runs used; the first run has the worker to itself |
+| `memory` | The most it may use; more is a failure | Set aside from what earlier runs used; the first run on a worker has it to itself |
 | `cpus` | The most processors it gets | What is free, as far as it can use them |
 | `timeout` | The longest it may run | 1 hour |
 | `network` | Whether it may use the network | Yes, and tugg watches whether it does |

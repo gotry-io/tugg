@@ -38,6 +38,7 @@ type machine struct {
 	removed []engine.Item
 	offline bool // it reaches no registry
 	asked   int  // for an image
+	taken   int  // how often somebody removes the image before an attempt begins
 }
 
 func (h house) add(t *testing.T, name string, processors int, gigabytes int64) *machine {
@@ -160,6 +161,10 @@ func (m *machine) Talk(_ context.Context, t engine.Talk) (io.ReadWriteCloser, er
 func (m *machine) Begin(_ context.Context, a engine.Attempt) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.taken > 0 {
+		m.taken--
+		return engine.ErrUnknown
+	}
 	if m.ended[a.ID] == nil {
 		m.ended[a.ID] = make(chan struct{})
 		m.reports[a.ID].Network = &runner.Network{}
@@ -303,6 +308,45 @@ func TestTasksOnSeveralWorkers(t *testing.T) {
 	eventually(t, "it runs on the large one", func() bool { return large.runs() == 1 })
 	small.end()
 	large.end()
+}
+
+// A coordinator that stops leaves its workers as they are. If it looked to a task as if its worker
+// had been removed, a moment before the task learns of the stop, its attempt would count as lost
+// and its command would run a second time.
+func TestStoppingRemovesNoWorker(t *testing.T) {
+	t.Parallel()
+	h := house{}
+	h.add(t, "one", 8, 16)
+	c := h.open(t, t.TempDir())
+	added(t, c, api.Worker{Name: "one", Address: "one"})
+	w := c.worker("one")
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if w.gone.Err() != nil {
+		t.Errorf("the worker is gone: %v", context.Cause(w.gone))
+	}
+}
+
+// When a coordinator stops, one task learns of it before another. What the first one leaves is
+// not for the second one: the step of the first goes on there.
+func TestStoppingMakesNoRoom(t *testing.T) {
+	t.Parallel()
+	h := house{}
+	h.add(t, "one", 8, 16)
+	c := h.open(t, t.TempDir())
+	defer c.Close()
+	added(t, c, api.Worker{Name: "one", Address: "one"})
+	w := c.worker("one")
+	first, second := &claim{}, &task{c: c, ctx: t.Context(), request: ask("a")} // which is not told
+	if err := w.room.claim(t.Context(), first, need{}, time.Minute, func() {}); err != nil {
+		t.Fatal(err)
+	}
+	c.stop(errClosed)
+	w.room.release(first)
+	if err := second.claim(plan{worker: w, claim: &claim{}, name: "run: true"}, false); !errors.Is(err, errClosed) || !errors.Is(second.cause(), errClosed) {
+		t.Errorf("the other gets the room: %v", err)
+	}
 }
 
 func TestAWorkerThatIsBusyOrAway(t *testing.T) {
@@ -598,6 +642,10 @@ func TestOptions(t *testing.T) {
 	if f, s := o["fast"], o["slow"]; !f.warm || s.warm || f.run != 10*time.Second || s.run != 80*time.Second || f.prepare != usualInstall || s.prepare != 32*time.Second+usualInstall {
 		t.Errorf("with a measurement: %+v", o)
 	}
+	// It is known how much memory it takes where it has run, with the caches it has there.
+	if f, s := o["fast"].need, o["slow"].need; f.memory == 0 || s.memory != 0 || f.processors != 4 || s.processors != 4 {
+		t.Errorf("with a measurement, they need %+v and %+v", f, s)
+	}
 	// A step that needs more than one worker has goes to the one that has it.
 	ran("fast", "run: true", 10*time.Second, 4, 8<<30)
 	if o := get(); len(o) != 1 || o["fast"].w == nil {
@@ -614,6 +662,42 @@ func TestOptions(t *testing.T) {
 	one.request.Settings.On = []string{"home", "arm64"}
 	if _, err := one.options(); err == nil || !strings.Contains(err.Error(), "labeled home and arm64; there are fast (arm64), slow (amd64, home)") {
 		t.Errorf("with labels that no worker has: %v", err)
+	}
+}
+
+// Somebody can remove an image between the moment when tugg has fetched it and the first command
+// that installs something on it. It is fetched again, and not for ever.
+func TestAnImageThatDisappears(t *testing.T) {
+	t.Parallel()
+	for times, want := range map[int]api.State{0: api.Succeeded, 1: api.Succeeded, maxInterruptions: api.Succeeded, 1000: api.Interrupted} {
+		h := house{}
+		one := h.add(t, "one", 8, 16)
+		one.taken = times
+		c := h.open(t, t.TempDir())
+		defer c.Close()
+		added(t, c, api.Worker{Name: "one", Address: "one"})
+		r := ask("a")
+		r.Environment.Install = []api.Install{{Run: "install"}}
+		task, err := c.Submit(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		finished := make(chan struct{})
+		go func() {
+			for {
+				select {
+				case <-finished:
+					return
+				case <-time.After(5 * time.Millisecond):
+					one.end()
+				}
+			}
+		}()
+		end, said := outcome(t, c, task.ID)
+		close(finished)
+		if again := strings.Count(said, "is made again"); end.State != want || again != min(times, maxInterruptions+1) {
+			t.Errorf("removed %d times, it ended as %+v after %d more tries: %s", times, end, again, said)
+		}
 	}
 }
 
