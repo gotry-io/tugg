@@ -1,0 +1,93 @@
+# Architecture
+
+What tugg is for is in the [vision](vision.md). This document covers stage 1 of the [roadmap](roadmap.md): tests and builds, on one worker. Details are in [design/](design/README.md).
+
+## Parts
+
+| Part | Where it runs | What it does |
+|---|---|---|
+| Command line | The computer you work on | Reads the project, sends a task, shows its log, ends with its exit code |
+| Coordinator | One machine that stays on | Keeps the queue, the record of every attempt, the results and the files. It runs no tasks itself unless its machine is also a worker |
+| Worker | A machine with room | Runs steps in containers. It has a container engine and an SSH server, and [nothing of tugg is installed](adr/0004-nothing-installed-on-workers.md) |
+| Runner | Inside the containers on a worker | Receives files, starts a step's command and writes down [how it ended](design/runner.md). The coordinator brings it along |
+
+You install one executable, which contains all of it. The three machines can be the same one.
+
+```
+you ── tugg make check ──▶ coordinator ── SSH ──▶ container engine on the worker
+                           queue, records,         one container per attempt
+                           results, files
+```
+
+## A task from start to end
+
+1. The command line reads `tugg.toml` and lists the project's files with their checksums. The coordinator names the ones it does not have, and gets those.
+2. The coordinator computes the [identity](design/steps.md#identity) of each step. A step that succeeded before under the same identity is answered with that result.
+3. The others wait until the worker answers and has enough memory free.
+4. The worker gets the files it does not have. The environment is made if it does not exist yet.
+5. The step runs in a container of its own, with the files it declares. The runner places them, starts the command, enforces the time limit and watches whether the network is used. If the connection breaks, the container goes on, and the log is picked up where it stopped.
+6. The runner records how the command ended. The coordinator fetches that record and the output files, stores them, then records the result, then removes the container.
+7. The command line prints the result and ends with the command's exit code. If you closed it in between, `tugg log` shows the same.
+
+## What can be replaced
+
+tugg uses Docker, and depends on it in one place. The [engine boundary](design/engines.md) says what tugg needs from whatever runs a step. It is written from tugg's needs, not from Docker's API, and comes with tests that every engine has to pass.
+
+| What outlives a change of engine | Why |
+|---|---|
+| Commands and `tugg.toml` | They name images in the standard OCI format, and no engine |
+| Results, logs and output files | The coordinator keeps them, and identities do not contain the engine |
+| How a step is started and how it ended | The runner does this, the same way in every engine |
+| Environments, caches and the files on a worker | They are made or sent again; losing them costs time only |
+
+## Packages
+
+| Package | Contents | May use |
+|---|---|---|
+| `cmd/tugg` | The command line | `client`, `coordinator` |
+| `internal/project` | `tugg.toml`, the project's files | |
+| `internal/client` | Talks to the coordinator | `api` |
+| `internal/api` | The requests and answers | |
+| `internal/coordinator` | Queue, attempts, recovery | `api`, `step`, `ledger`, `store`, `engine`, `runner` |
+| `cmd/tugg-runner` | The program inside containers | `runner` |
+| `internal/runner` | Receiving, running, sending, and the records exchanged with the coordinator | The standard library only |
+| `internal/step` | Identities | |
+| `internal/ledger` | Records, in SQLite | |
+| `internal/store` | Files by checksum | |
+| `internal/engine` | The boundary: its operations and types | |
+| `internal/engine/enginetest` | The tests every engine passes, and an engine in memory for the tests of other packages | `engine` |
+| `internal/engine/docker` | The Docker engine | `engine` |
+
+A test checks this table. Only `internal/engine/docker` imports Docker's packages, and only `cmd/tugg` chooses an engine.
+
+## Technology
+
+| Layer | Choice |
+|---|---|
+| Language | Go, without cgo ([why](adr/0002-go-and-one-executable.md)) |
+| Containers | The Docker Engine API, through `github.com/moby/moby/client` ([why](adr/0003-an-engine-boundary-of-our-own.md)) |
+| Reaching a worker | The system's `ssh`, forwarding the engine's socket |
+| Inside containers | The runner, a static executable from the same source, contained in tugg's ([why](adr/0005-a-program-inside-the-container.md)) |
+| Records | SQLite, through `modernc.org/sqlite` |
+| API | HTTP and JSON on a Unix socket |
+| Project file | TOML |
+
+A dependency beyond this table needs a reason, a permissive license compatible with Apache-2.0 (MIT, BSD, ISC, Apache-2.0 or MPL-2.0), and a line here.
+
+## What tugg places on a machine
+
+This is the only list.
+
+| Machine | What | Removed by |
+|---|---|---|
+| Coordinator | The directory `~/.tugg` (settings, records, files, socket); one service of the user, a launch agent on macOS or a systemd user unit on Linux | `tugg uninstall` |
+| Worker | Containers, images and volumes in the container engine, all labeled `tugg` | `tugg worker remove` |
+| The computer you work on | The executable | Deleting it |
+
+`tugg setup` shows what it will place before it does.
+
+## Security
+
+- The coordinator listens on a Unix socket that only its user can open. From another computer it is reached over SSH, like a worker.
+- Whoever may use Docker on a Linux machine controls that machine. tugg uses an account you name, and gives a step neither the engine's socket nor files of the machine.
+- A container keeps tasks apart; it is not meant for hostile code. tugg runs the code of its user.

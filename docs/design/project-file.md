@@ -1,0 +1,83 @@
+# The project file and the commands
+
+## tugg.toml
+
+```toml
+[environment]
+image = "python:3.13"
+caches = ["/root/.cache/uv"]
+
+[[environment.install]]
+run = "pip install uv==0.9.2"
+
+[[environment.install]]
+run = "uv sync --frozen"
+files = ["pyproject.toml", "uv.lock"]
+
+[command."make check"]
+memory = "6GB"
+```
+
+That is enough for `tugg make check`: the command runs as one step that reads every file of the project. The project's files are those Git tracks, and new ones it does not ignore, as they are on disk.
+
+To skip parts of a command, describe it as steps. The command you type stays the same:
+
+```toml
+[command."make check".step.lint]
+run = "make lint"
+inputs = ["Makefile", "pyproject.toml", "src/**"]
+
+[command."make check".step.test]
+run = "make test"
+inputs = ["Makefile", "pyproject.toml", "src/**", "tests/**"]
+memory = "4GB"
+```
+
+| Key | Meaning | Without it |
+|---|---|---|
+| `run` | The command, given to `sh -c` | |
+| `inputs` | The files the step sees | All files of the project |
+| `outputs` | Files to bring back into the project after a success | None |
+| `needs` | Steps that come first; their outputs are visible | None |
+| `memory` | The most it may use; more is a failure | Set aside from what earlier runs used; the first run has the worker to itself |
+| `cpus` | The most processors it gets | What is free, as far as it can use them |
+| `timeout` | The longest it may run | 1 hour |
+| `network` | Whether it may use the network | Yes, and tugg watches whether it does |
+| `repeatable` | Whether an interrupted step may be run again by itself although it used the network | No |
+| `git` | Whether the files are put in a new Git index first, for commands such as `git diff` or `git ls-files` | Yes, if the image has Git |
+
+Most projects need none of the limits: [every step has them anyway](assignment.md#limits-of-one-step).
+
+An unknown key is an error. So is a pattern in `inputs` that matches nothing.
+
+**The network.** Nothing has to be set. A step that did not use the network can be skipped the next time and is repeated after an interruption. One that did is run every time, and tugg says what it asked for ([why](../adr/0006-the-network-is-watched.md)). `network = false` makes sure that a step does not use it. Installing an environment may use the network, since dependencies come from there.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `tugg <command>` | Runs a command of the project |
+| `tugg run -- <command>` | The same, for a command that has the name of one below |
+| `tugg status` | What runs, what waits and why |
+| `tugg why <task>` | Why a step ran, was skipped or waits, and why on that machine |
+| `tugg log <task>` | The log, followed while the task runs |
+| `tugg cancel <task>` | Ends a task |
+| `tugg check-steps <command>` | Runs a command whole and as steps, and compares ([why](steps.md#undeclared-files)) |
+| `tugg worker add`, `list`, `remove` | The machines that run tasks |
+| `tugg setup`, `tugg uninstall` | Puts the coordinator on this machine, and removes it |
+
+- `--again` runs steps even when a result exists.
+- `--refresh-image` looks up again what the image's tag stands for.
+- `--json` prints the same as data.
+- Ctrl-C stops watching and says how to look again. The task goes on.
+
+tugg ends with the command's exit code. It ends with 125 when tugg itself could not finish the task, as `docker run` does, so a script can tell a failed check from a check that did not happen.
+
+### Adding a worker
+
+`tugg worker add laptop.example.com` is the whole setup, on the machine of the coordinator. It connects, finds the engine's socket, runs one small step and says how much memory there is. The machine has to have two things, and the command says which one is missing and how to turn it on:
+
+- an SSH server that accepts your key (on a Mac: Remote Login in the system settings);
+- a running container engine that your account may use.
+
+A worker that does not answer is not replaced by the computer you work on. The task waits, and tugg says since when the worker has not answered.

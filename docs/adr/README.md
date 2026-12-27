@@ -7,3 +7,8 @@ One record per decision with a lasting effect on the design: context, decision, 
 | No. | Decision | Status |
 |---|---|---|
 | [0001](0001-tasks-run-in-linux-containers.md) | Tasks run in Linux containers | Accepted |
+| [0002](0002-go-and-one-executable.md) | Go, SQLite, one executable | Accepted |
+| [0003](0003-an-engine-boundary-of-our-own.md) | Docker, behind a boundary of our own | Accepted |
+| [0004](0004-nothing-installed-on-workers.md) | Nothing of tugg is installed on workers | Accepted |
+| [0005](0005-a-program-inside-the-container.md) | A small program of ours inside the container | Accepted |
+| [0006](0006-the-network-is-watched.md) | The network is available, and its use is watched | Accepted |
