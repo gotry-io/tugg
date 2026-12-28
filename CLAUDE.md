@@ -14,7 +14,7 @@ Breaking any of these needs the owner's explicit consent.
 1. **Never a false success.** A step succeeded when it ran to its end with exit code 0 within its limits, or when an identical step did, and then the answer names that run. A lost machine, a missing record or a checksum that does not match is never a success.
 2. **Undeclared input is absent.** A step sees only the files it declares. What it does not declare makes it fail, not reuse an old result.
 3. **One result per step.** Attempts are numbered, and only the latest one's result is accepted. A machine that wakes up with an old attempt cannot hand it in.
-4. **Tasks run in containers** with a memory limit, without the owner's files or the container engine's socket ([ADR 0001](docs/adr/0001-tasks-run-in-linux-containers.md)).
+4. **Tasks run in containers** with a memory limit, without the owner's files or the container engine's socket ([ADR 0001](docs/adr/0001-tasks-run-in-linux-containers.md)). What needs macOS runs in the system's sandbox under an account of its own, with its memory watched, or in a virtual machine ([ADR 0009](docs/adr/0009-macos-commands-run-in-the-systems-sandbox.md), [ADR 0008](docs/adr/0008-virtual-machines-for-what-containers-cannot-do.md)).
 5. **The machine's owner comes first.** Tasks stay within what the owner allows, and services on the machine keep running.
 6. **Secrets stay out** of environments, identities, logs, records and this repository. A task gets the ones it declares, only while it runs.
 7. **What may act on the outside world is not repeated by itself.** A step that used the network, or may have, is run again automatically only when it is declared repeatable, and its result is not used again.

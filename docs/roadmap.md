@@ -43,6 +43,8 @@ Done when:
 
 ## Under discussion
 
+- **Steps that need macOS,** [in the sandbox of a Mac](design/macos.md). Agreed, and next to be built.
+- **Steps that need a Docker of their own, or a macOS that they may change,** in [virtual machines](design/virtual-machines.md).
 - **Changes while a command runs.** A workspace that follows the project's files, for development servers and tests that watch files. Its answer would be about whatever the files were at each moment, so it cannot replace a task, whose result is about one state of the project. Mutagen, which keeps directories the same in both directions, leaves conflicts for a person to solve. It would be a mode of its own in stage 4.
 
 ## Asked of every stage

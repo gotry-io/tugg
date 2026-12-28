@@ -13,3 +13,5 @@ One record per decision with a lasting effect on the design: context, decision, 
 | [0005](0005-a-program-inside-the-container.md) | A small program of ours inside the container | Accepted |
 | [0006](0006-the-network-is-watched.md) | The network is available, and its use is watched | Accepted |
 | [0007](0007-environments-from-the-projects-files.md) | Environments from the project's files, on images of others | Accepted |
+| [0008](0008-virtual-machines-for-what-containers-cannot-do.md) | Virtual machines for what containers cannot do | Proposed |
+| [0009](0009-macos-commands-run-in-the-systems-sandbox.md) | macOS commands run in the system's sandbox | Accepted, not built yet |

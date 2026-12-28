@@ -37,7 +37,7 @@ They use containers where they can. Running outside one exists for building and 
 
 ## Consequences
 
-- Software that needs macOS cannot be built or tested by tugg. If that becomes necessary, it takes a macOS virtual machine per task, not a mode without isolation.
+- Commands that need macOS take another way: [the system's sandbox](0009-macos-commands-run-in-the-systems-sandbox.md) or [a virtual machine](0008-virtual-machines-for-what-containers-cannot-do.md).
 - A worker needs a container engine.
 - On a Mac, a task in a container can be slower than the same command run directly.
 - Containers are discarded, so compiler caches are kept outside them. A result must not depend on such a cache: with an empty one, it is the same.
