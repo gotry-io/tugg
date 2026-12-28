@@ -339,7 +339,7 @@ func (t *task) image(w *worker, name string) (ledger.Image, error) {
 			w.lacks(t.request.Environment.Image, false)
 			return ledger.Image{Pinned: image.Name, User: image.User}, nil
 		case errors.Is(err, engine.ErrNoImage):
-			return ledger.Image{}, unable{fmt.Errorf("the image %s cannot be fetched: %w", name, err)}
+			return ledger.Image{}, unable{fmt.Errorf("the image %s cannot be fetched: %w. If it needs a login, docker login or podman login on the computer of the coordinator gives it to tugg", name, err)}
 		case !errors.Is(err, errStop):
 			return ledger.Image{}, err
 		case try == registryTries || t.others && try == quickTries:

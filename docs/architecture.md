@@ -44,7 +44,7 @@ tugg uses Docker, and depends on it in one place. The [engine boundary](design/e
 
 | Package | Contents | May use |
 |---|---|---|
-| `cmd/tugg` | The command line. It puts the parts together | `api`, `client`, `coordinator`, `engine`, `engine/docker`, `ledger`, `load`, `payload`, `project`, `runner`, `ssh` |
+| `cmd/tugg` | The command line. It puts the parts together | `api`, `client`, `coordinator`, `engine`, `engine/docker`, `ledger`, `load`, `login`, `payload`, `project`, `runner`, `ssh` |
 | `internal/project` | `tugg.toml`, the project's files | `pattern`, `runner` |
 | `internal/client` | Talks to the coordinator | `api`, `runner` |
 | `internal/api` | The requests and answers | `load`, `runner` |
@@ -54,6 +54,7 @@ tugg uses Docker, and depends on it in one place. The [engine boundary](design/e
 | `internal/ledger` | Records, in SQLite | `api`, `runner` |
 | `internal/store` | Files by checksum | |
 | `internal/ssh` | Reaches other machines with the system's `ssh` | |
+| `internal/login` | Finds the user's logins for registries | `engine` |
 | `internal/payload` | Carries the runner for each architecture | |
 | `cmd/tugg-runner` | The program inside containers | `runner` |
 | `internal/runner` | Receiving, running, sending, and what is exchanged about steps, files and endings | `pattern` |

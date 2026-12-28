@@ -7,7 +7,7 @@ An engine runs attempts on a worker. tugg knows engines through the operations b
 | Operation | What it does |
 |---|---|
 | `Describe` | Processor architecture, processors and memory available to containers, and an ID by which the same engine is recognized |
-| `Resolve` | Finds the checksum an image's tag stands for, makes sure the worker has that image, and says as which user its commands run |
+| `Resolve` | Finds the checksum an image's tag stands for, makes sure the worker has that image, and says as which user its commands run. A login for the registry comes with the request and is not kept |
 | `Import` | Makes an environment that holds one executable, the runner |
 | `Talk` | Starts a short container and connects to its input and output, for sending and receiving files |
 | `Begin` | Starts an attempt: environment, command, limits, network, volumes. It goes on without a connection. The command starts as root, and the runner changes to the image's user |

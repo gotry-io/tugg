@@ -63,9 +63,9 @@ type Engine interface {
 // ErrUnknown is returned for an attempt or an environment that the worker does not have.
 var ErrUnknown = errors.New("the worker does not have it")
 
-// ErrNoImage is returned when the registry says that there is no such image, or that it is not
-// for everyone. Any other failure to get one can be over in a moment.
-var ErrNoImage = errors.New("the registry does not have it, or does not give it to everyone")
+// ErrNoImage is returned when the registry says that there is no such image, or that it does not
+// give it to this user. Any other failure to get one can be over in a moment.
+var ErrNoImage = errors.New("the registry does not have it, or asks for a login")
 
 // ErrRunning is returned for what is possible only when an attempt has ended.
 var ErrRunning = errors.New("the attempt has not ended")
@@ -89,6 +89,9 @@ type Image struct {
 	Name string // with its checksum
 	User string // that its commands run as, as the image writes it
 }
+
+// A Login is what a registry asks for: a name and a password, or a token.
+type Login struct{ User, Password, Token string }
 
 // A Source is what an attempt starts from: an image from a registry, or an environment.
 type Source struct {

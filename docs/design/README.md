@@ -14,7 +14,7 @@ Stage 1 in detail. Where a summary elsewhere differs, these documents are right.
 
 ## Left out of stage 1
 
-- Secrets for steps, and private registries
+- Secrets for steps
 - Splitting a command into steps
 - Commands that need macOS
 - Building images inside a step

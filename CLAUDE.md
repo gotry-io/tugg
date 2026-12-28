@@ -47,7 +47,7 @@ make inside       # all tests of an engine, a shutdown and a power cut, with a D
 make release VERSION=0.1.0 BASE=https://tugg.example.com   # the archives and the install script, in dist/
 ```
 
-Where Docker Hub cannot be reached, `TUGG_TEST_IMAGE` and `TUGG_TEST_DOCKER_IMAGE` name the images elsewhere. `TUGG_TEST_THROUGH` lets the tests of the Docker engine use the Docker of another machine: `"ssh nas.example.com sudo -n docker system dial-stdio"`. A test that was skipped says so; a check with skipped tests is reported as such.
+Where Docker Hub cannot be reached, `TUGG_TEST_IMAGE`, `TUGG_TEST_DOCKER_IMAGE` and `TUGG_TEST_REGISTRY_IMAGE` name the images elsewhere. `TUGG_TEST_THROUGH` lets the tests of the Docker engine use the Docker of another machine: `"ssh nas.example.com sudo -n docker system dial-stdio"`. A test that was skipped says so; a check with skipped tests is reported as such.
 
 ## Working with the owner
 

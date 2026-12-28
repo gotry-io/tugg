@@ -3,7 +3,10 @@ package docker
 import (
 	"context"
 	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"net/netip"
 	"os"
 	"slices"
 	"strings"
@@ -12,6 +15,8 @@ import (
 
 	"github.com/containerd/errdefs"
 	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
+	"github.com/moby/moby/api/types/registry"
 	"github.com/moby/moby/client"
 
 	"github.com/gotry-io/tugg/internal/engine"
@@ -30,6 +35,8 @@ func socket(t *testing.T) string {
 	return path
 }
 
+func nobody(context.Context, string) (engine.Login, error) { return engine.Login{}, nil }
+
 // TUGG_TEST_THROUGH is a command that connects to the Docker of another machine, such as
 // "ssh nas.example.com sudo -n docker system dial-stdio". Then the test is about that one.
 func TestEngine(t *testing.T) {
@@ -40,7 +47,7 @@ func TestEngine(t *testing.T) {
 		at = socket(t)
 	}
 	// Two of these tests can run at the same time on one machine.
-	e, err := New("test-"+strings.ToLower(rand.Text()[:8]), Socket(at))
+	e, err := New("test-"+strings.ToLower(rand.Text()[:8]), Socket(at), nobody)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +58,7 @@ func TestEngine(t *testing.T) {
 // A coordinator can be killed after Docker has made a container and before it is started.
 // Following such an attempt must not wait for an end that never comes.
 func TestAnAttemptThatWasNotStarted(t *testing.T) {
-	e, err := New("test-"+strings.ToLower(rand.Text()[:8]), Socket(socket(t)))
+	e, err := New("test-"+strings.ToLower(rand.Text()[:8]), Socket(socket(t)), nobody)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +88,7 @@ func TestAnAttemptThatWasNotStarted(t *testing.T) {
 
 // Images that are not tugg's can be made from one that was fetched for it.
 func TestAnImageThatOthersUse(t *testing.T) {
-	e, err := New("test-"+strings.ToLower(rand.Text()[:8]), Socket(socket(t)))
+	e, err := New("test-"+strings.ToLower(rand.Text()[:8]), Socket(socket(t)), nobody)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +137,7 @@ func TestTwoInstallations(t *testing.T) {
 	defer cancel()
 	var both []*Engine
 	for range 2 {
-		e, err := New("test-"+strings.ToLower(rand.Text()[:8]), Socket(socket(t)))
+		e, err := New("test-"+strings.ToLower(rand.Text()[:8]), Socket(socket(t)), nobody)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -180,7 +187,7 @@ func TestTwoInstallations(t *testing.T) {
 
 // Docker keeps an image without a name while a container runs from it, and lists it for good.
 func TestAnEnvironmentThatLostItsName(t *testing.T) {
-	e, err := New("test-"+strings.ToLower(rand.Text()[:8]), Socket(socket(t)))
+	e, err := New("test-"+strings.ToLower(rand.Text()[:8]), Socket(socket(t)), nobody)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,4 +275,93 @@ func follows(t *testing.T, e *Engine) {
 			return err
 		},
 	})
+}
+
+// TUGG_TEST_REGISTRY_IMAGE names the registry's image elsewhere, like TUGG_TEST_IMAGE.
+func TestAnImageThatNeedsALogin(t *testing.T) {
+	var mine engine.Login
+	var unread error
+	e, err := New("test-"+strings.ToLower(rand.Text()[:8]), Socket(socket(t)), func(context.Context, string) (engine.Login, error) { return mine, unread })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	check := func(what string, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	defer func() {
+		all, err := e.List(context.Background())
+		for _, one := range all {
+			err = errors.Join(err, e.Remove(context.Background(), one))
+		}
+		if err != nil {
+			t.Error(err)
+		}
+	}()
+	name := os.Getenv("TUGG_TEST_REGISTRY_IMAGE")
+	if name == "" {
+		name = "registry:3"
+	}
+	image, err := e.Resolve(ctx, name)
+	if err != nil {
+		t.Skipf("no image from a registry: %v", err)
+	}
+	const hash = `$2y$05$oX8jZflbkz080gS.xWsE5eshNyyOCdQK1LAZHCjywuS65/Q7DSoaC`
+	port := network.MustParsePort("5000/tcp")
+	_, err = e.create(ctx, engine.KindAttempt, "registry", image.Name, &container.Config{
+		Entrypoint: []string{"sh", "-c", "echo 'me:" + hash + "' > /logins && exec registry serve /etc/distribution/config.yml"},
+		Env:        []string{"REGISTRY_AUTH=htpasswd", "REGISTRY_AUTH_HTPASSWD_REALM=test", "REGISTRY_AUTH_HTPASSWD_PATH=/logins", "OTEL_TRACES_EXPORTER=none"},
+	}, &container.HostConfig{PortBindings: network.PortMap{port: {{HostIP: netip.MustParseAddr("127.0.0.1")}}}})
+	check("making a registry", err)
+	_, err = e.api.ContainerStart(ctx, e.container("registry"), client.ContainerStartOptions{})
+	check("starting it", err)
+	seen, err := e.api.ContainerInspect(ctx, e.container("registry"), client.ContainerInspectOptions{})
+	check("looking at it", err)
+	// Docker talks to a registry on its own machine without encryption.
+	private := "127.0.0.1:" + seen.Container.NetworkSettings.Ports[port][0].HostPort + "/private:1"
+
+	made := engine.Item{Kind: engine.KindEnvironment, ID: "made"}
+	check("making an image", e.Import(ctx, made.ID, "/program", []byte(rand.Text())))
+	_, err = e.api.ImageTag(ctx, client.ImageTagOptions{Source: e.image(made.Kind, made.ID), Target: private})
+	check("naming it", err)
+	login, err := json.Marshal(registry.AuthConfig{Username: "me", Password: "secret"})
+	check("writing the login", err)
+	for { // until the registry listens
+		var r client.ImagePushResponse
+		if r, err = e.api.ImagePush(ctx, private, client.ImagePushOptions{RegistryAuth: base64.URLEncoding.EncodeToString(login)}); err == nil {
+			err = r.Wait(ctx)
+		}
+		if err == nil || ctx.Err() != nil {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	check("sending it to the registry", err)
+	_, err = e.api.ImageRemove(ctx, private, client.ImageRemoveOptions{})
+	check("removing it here", err)
+	check("removing it here", e.Remove(ctx, made))
+
+	if _, err := e.Resolve(ctx, private); !errors.Is(err, engine.ErrNoImage) {
+		t.Errorf("without a login: %v", err)
+	}
+	unread = errors.New("the login is in a safe")
+	if _, err := e.Resolve(ctx, private); !errors.Is(err, engine.ErrNoImage) || !errors.Is(err, unread) {
+		t.Errorf("with one that cannot be read: %v", err)
+	}
+	unread, mine = nil, engine.Login{User: "me", Password: "wrong"}
+	if _, err := e.Resolve(ctx, private); !errors.Is(err, engine.ErrNoImage) || strings.Contains(err.Error(), "wrong") {
+		t.Errorf("with a wrong login: %v", err)
+	}
+	if _, err := e.Resolve(ctx, name); err != nil {
+		t.Errorf("an image for everyone, with a wrong login: %v", err)
+	}
+	mine.Password = "secret"
+	if got, err := e.Resolve(ctx, private); err != nil || !strings.Contains(got.Name, "/private@sha256:") {
+		t.Errorf("with the login: %+v, %v", got, err)
+	}
 }

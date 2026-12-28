@@ -20,6 +20,7 @@ import (
 	"github.com/gotry-io/tugg/internal/engine/docker"
 	"github.com/gotry-io/tugg/internal/ledger"
 	"github.com/gotry-io/tugg/internal/load"
+	"github.com/gotry-io/tugg/internal/login"
 	"github.com/gotry-io/tugg/internal/payload"
 	"github.com/gotry-io/tugg/internal/ssh"
 )
@@ -166,14 +167,14 @@ func connect(ctx context.Context, installation, dir string, w ledger.Worker) (co
 		if len(w.Command) > 0 {
 			dial = func(context.Context) (net.Conn, error) { return ssh.Through(w.Command[0], w.Command[1:]...) }
 		}
-		e, err := docker.New(installation, dial)
+		e, err := docker.New(installation, dial, login.Find)
 		return near{e}, err
 	}
 	link, err := ssh.Connect(ctx, w.Address, ssh.Route{Socket: w.Socket, Command: w.Command}, load.Script, dir)
 	if err != nil {
 		return nil, err
 	}
-	e, err := docker.New(installation, link.Dial)
+	e, err := docker.New(installation, link.Dial, login.Find)
 	if err != nil {
 		link.Close()
 		return nil, err

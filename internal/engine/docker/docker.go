@@ -5,6 +5,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"github.com/distribution/reference"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
+	"github.com/moby/moby/api/types/registry"
 	"github.com/moby/moby/client"
 
 	"github.com/gotry-io/tugg/internal/engine"
@@ -42,8 +44,9 @@ var logging = container.LogConfig{Type: "local", Config: map[string]string{"max-
 
 // Engine is Docker on one worker.
 type Engine struct {
-	api   *client.Client
-	owner string
+	api    *client.Client
+	owner  string
+	logins Logins
 }
 
 var _ engine.Engine = (*Engine)(nil)
@@ -59,9 +62,13 @@ func Socket(path string) Dial {
 	}
 }
 
+// Logins finds the login for an image, whose name begins with its registry. It is empty if there is
+// none.
+type Logins func(ctx context.Context, image string) (engine.Login, error)
+
 // New uses the Docker that a function connects to. The installation keeps apart what several
 // installations of tugg place on one worker.
-func New(installation string, dial Dial) (*Engine, error) {
+func New(installation string, dial Dial, logins Logins) (*Engine, error) {
 	if !engine.ValidID(installation) {
 		return nil, fmt.Errorf("not the name of an installation: %q", installation)
 	}
@@ -71,7 +78,7 @@ func New(installation string, dial Dial) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Engine{api: api, owner: installation}, nil
+	return &Engine{api: api, owner: installation, logins: logins}, nil
 }
 
 // Close ends the connection.
@@ -119,8 +126,11 @@ func (e *Engine) Resolve(ctx context.Context, name string) (engine.Image, error)
 	}
 	pinned, ok := named.(reference.Canonical)
 	if !ok {
-		found, err := e.api.DistributionInspect(ctx, reference.TagNameOnly(named).String(), client.DistributionInspectOptions{})
-		if err != nil {
+		var found client.DistributionInspectResult
+		if err := e.asked(ctx, named, func(login string) error {
+			found, err = e.api.DistributionInspect(ctx, reference.TagNameOnly(named).String(), client.DistributionInspectOptions{EncodedRegistryAuth: login})
+			return err
+		}); err != nil {
 			return engine.Image{}, fmt.Errorf("asking the registry for %s: %w", name, refused(err))
 		}
 		if pinned, err = reference.WithDigest(reference.TrimNamed(named), found.Descriptor.Digest); err != nil {
@@ -135,7 +145,7 @@ func (e *Engine) Resolve(ctx context.Context, name string) (engine.Image, error)
 		err = e.name(ctx, pinned)
 	}
 	if errdefs.IsNotFound(err) {
-		if err := e.fetch(ctx, pinned); err != nil {
+		if err := e.asked(ctx, named, func(login string) error { return e.fetch(ctx, pinned, login) }); err != nil {
 			return engine.Image{}, fmt.Errorf("fetching %s: %w", name, refused(err))
 		}
 		have, err = e.api.ImageInspect(ctx, pinned.String())
@@ -150,17 +160,49 @@ func (e *Engine) Resolve(ctx context.Context, name string) (engine.Image, error)
 	return image, nil
 }
 
-// refused tells an answer of the registry from the lack of one.
+// refused tells an answer of the registry from the lack of one. For a registry that asks for a name
+// and a password, and gets none, Docker has only a text.
 func refused(err error) error {
-	if errdefs.IsNotFound(err) || errdefs.IsUnauthorized(err) || errdefs.IsPermissionDenied(err) || errdefs.IsInvalidArgument(err) {
+	if errdefs.IsNotFound(err) || errdefs.IsUnauthorized(err) || errdefs.IsPermissionDenied(err) || errdefs.IsInvalidArgument(err) ||
+		strings.Contains(err.Error(), "no basic auth credentials") {
 		return fmt.Errorf("%w: %w", engine.ErrNoImage, err)
 	}
 	return err
 }
 
+// asked asks a registry with the user's login for it. One that is not valid any more must not keep
+// from the user what everybody gets.
+func (e *Engine) asked(ctx context.Context, image reference.Named, ask func(login string) error) error {
+	l, unread := e.logins(ctx, image.Name())
+	var first error
+	if l != (engine.Login{}) {
+		server := reference.Domain(image)
+		if server == "docker.io" {
+			server = "https://index.docker.io/v1/"
+		}
+		login, err := json.Marshal(registry.AuthConfig{Username: l.User, Password: l.Password, IdentityToken: l.Token, ServerAddress: server})
+		if err != nil {
+			return err
+		}
+		if first = ask(base64.URLEncoding.EncodeToString(login)); first == nil || !errors.Is(refused(first), engine.ErrNoImage) {
+			return first
+		}
+	}
+	switch err := ask(""); {
+	case err == nil:
+		return nil
+	case first != nil:
+		return first
+	case unread != nil:
+		return fmt.Errorf("%w (%w)", err, unread)
+	default:
+		return err
+	}
+}
+
 // fetch gets an image.
-func (e *Engine) fetch(ctx context.Context, image reference.Canonical) error {
-	r, err := e.api.ImagePull(ctx, image.String(), client.ImagePullOptions{})
+func (e *Engine) fetch(ctx context.Context, image reference.Canonical, login string) error {
+	r, err := e.api.ImagePull(ctx, image.String(), client.ImagePullOptions{RegistryAuth: login})
 	if err != nil {
 		return err
 	}
