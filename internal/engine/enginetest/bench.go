@@ -103,6 +103,7 @@ type trial struct {
 	sent     int    // how many files the worker lacked
 	path     string // of the runner that was sent
 	caches   []engine.Mount
+	unsure   bool // the kernel did not tell the runner what the memory limit has ended
 }
 
 // try prepares an attempt that runs the probe in an image that has nothing else.
@@ -233,7 +234,8 @@ func (c *trial) report() (runner.Report, map[string]string) {
 	if err != nil {
 		c.t.Fatal(err)
 	}
-	if end := report.Ending; end != nil && end.Unsure { // the kernel does not tell the runner what the memory limit ended
+	if end := report.Ending; end != nil && end.Unsure {
+		c.unsure = true
 		out, err := c.engine.OutOfMemory(ctx, c.id)
 		if err != nil {
 			c.t.Fatal(err)

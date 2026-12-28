@@ -379,7 +379,7 @@ func (b *bench) memory(t *testing.T) {
 }
 
 // starved has a child run out of memory while its parent has an hour of work left. That work cannot
-// lead to a success, so the runner ends it.
+// lead to a success, so the runner ends it, if the kernel tells it.
 func (b *bench) starved(t *testing.T) {
 	c := b.try(t, "starve")
 	c.memory.Limit = 96 << 20
@@ -390,7 +390,7 @@ func (b *bench) starved(t *testing.T) {
 	if end == nil {
 		return // the kernel ended the runner as well, and all is over
 	}
-	if end.Limit != "" || end.Memory == 0 || end.Succeeded() {
+	if end.Limit != "" && !c.unsure || end.Memory == 0 || end.Succeeded() {
 		t.Errorf("the command went on without memory: %+v\n%s", end, log)
 	}
 }
