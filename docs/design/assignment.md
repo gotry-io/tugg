@@ -21,11 +21,13 @@ A worker has a name, an architecture (`arm64`, `amd64`) and the labels its owner
 |---|---|
 | Processors and memory its owner gives to tugg | `tugg worker add` |
 | What tugg's own steps have there | The coordinator |
-| What everything else uses there now | A look at the machine, not older than some seconds |
+| What everything else uses there now | A look at the machine |
 | How fast one processor is | A calculation by the runner when the worker is added |
 | Which environments it has, and which commands ran there | The coordinator's records |
 
-The look costs half a second and a line of text over the connection that is there anyway. On Linux it reads how idle the processors are and how much memory is available, and on a Mac only the former, because containers there have a virtual machine with memory of its own.
+**tugg looks when it has something to run.** A task that comes has all workers looked at, at the same time, and waits up to 3 seconds for that; what was seen in the 5 seconds before counts too. For a machine that takes longer to answer, what was seen in the last 30 seconds counts, or it is left out until it answers. As long as a task waits for room, tugg looks every 5 seconds, because nobody tells it when other programs end. Otherwise it looks only for `tugg status`.
+
+A look costs a line of text over the connection that is there anyway, and half a second: how idle processors are is the difference between two readings. On Linux it tells how much memory is available too. On a Mac it does not, because containers there have a virtual machine with memory of its own. Measured in December 2026 over SSH: 0.55 seconds for a laptop, 0.7 for a network storage device.
 
 ## Choosing a machine
 
@@ -48,6 +50,8 @@ run      what it took there before
 **Take the earliest.** If that is a worker without room at the moment, the task waits for it, and later ones can use the rest. Two exceptions: nobody waits for a worker because of an assumed 5 minutes when another one can start now, and estimates closer than a tenth count as equal. Then the one that can start now wins, then the one on which the command ran before, then the one with more free memory.
 
 **Decide late.** As long as a task waits, it belongs to no worker. The choice is made again when a step ends, a worker is added, removed or answers again, and with every look.
+
+**Look again before it begins.** When the environment took longer than 5 seconds to make, the machine is looked at once more. If other programs have taken the memory that the command needs, the choice is made again, and the environment stays for the next time. Processors that are busy by now only make it slower.
 
 **First come, first served.** What a task that came earlier is waiting for is not given to a later one.
 
@@ -141,9 +145,11 @@ Read in December 2026, from documentation and source.
 | Dask | Where a task can start soonest: queue plus transfer of its data |
 | BuildBuddy | Prefers machines that ran similar work. Sizes tasks from measured use when that is enabled, and raises the size after running out of memory |
 | HTCondor | Matches requirements, ranks by preference, and its desktop policy suspends jobs when the owner returns |
+| GNU parallel | Looks at the load and the free memory of a machine before it starts a job there, if asked to |
+| Sparrow | Asks a few machines when a task comes, and gives it to the first one that has room |
 | Kubernetes, Nomad | Leave out, then score. Kubernetes can favor nodes that have the image; Nomad's score is mainly about filling machines |
 
-tugg takes the measured speed from icecream, the time for preparation from Dask, the sizes from BuildBuddy and the owner's precedence from HTCondor. It puts them into one estimate of when a step is finished, because a person is waiting for that.
+tugg looks when a task comes, like GNU parallel and Sparrow. icecream and HTCondor have a program on each machine that reports at intervals, and tugg installs none. It takes the measured speed from icecream, the time for preparation from Dask, the sizes from BuildBuddy and the owner's precedence from HTCondor. It puts them into one estimate of when a step is finished, because a person is waiting for that.
 
 Labels, in the same products and in those that run checks:
 

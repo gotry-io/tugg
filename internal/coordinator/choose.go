@@ -65,7 +65,11 @@ func (t *task) choose() (*worker, *claim, error) {
 	mine := &claim{task: t}
 	q := &t.c.waiting
 	q.mu.Lock()
-	q.claims = append(q.claims, mine)
+	at := len(q.claims) // one that chooses again keeps its place
+	for at > 0 && q.claims[at-1].task.record.ID > t.record.ID {
+		at--
+	}
+	q.claims = slices.Insert(q.claims, at, mine)
 	q.mu.Unlock()
 	defer func() {
 		q.mu.Lock()
@@ -136,7 +140,11 @@ func (c *Coordinator) pick(mine *claim, options []option, waited time.Duration) 
 	mine.wants = nil
 	before := c.waiting.claims[:max(0, slices.Index(c.waiting.claims, mine))]
 	for _, o := range options {
-		used, known, problem := o.w.seen()
+		var since time.Time
+		if waited < lookPatience {
+			since = time.Now().Add(-waited - lookEvery)
+		}
+		used, known, problem := o.w.seen(since)
 		if problem != nil {
 			silent = append(silent, fmt.Sprintf("%s does not answer: %v", o.w.Name, problem))
 			continue

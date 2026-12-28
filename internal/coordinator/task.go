@@ -145,6 +145,9 @@ func short(text string) string {
 	return hex.EncodeToString(sum[:8])
 }
 
+// errTaken says that other programs have taken the memory that a step needs, before it began.
+var errTaken = errors.New("other programs need the memory")
+
 func (t *task) work() (*runner.Ending, error) {
 	for {
 		w, mine, err := t.choose()
@@ -161,6 +164,9 @@ func (t *task) work() (*runner.Ending, error) {
 		ending, err := t.workOn(w, mine)
 		w.room.release(mine)
 		t.c.change(false)
+		if errors.Is(err, errTaken) {
+			continue
+		}
 		var why unfitting
 		if errors.As(err, &why) {
 			if t.unfit == nil {
@@ -182,6 +188,7 @@ func (t *task) work() (*runner.Ending, error) {
 
 func (t *task) workOn(w *worker, mine *claim) (*runner.Ending, error) {
 	r := t.request
+	chosen := time.Now()
 	for {
 		p := plan{name: "run: " + r.Command, claim: mine, worker: w, step: r.Step, settings: r.Settings, repeatable: r.Settings.Repeatable}
 		p.mounts = []engine.Mount{{Volume: storeVolume + short(r.Project), Path: runner.Inside.Store, ReadOnly: true}}
@@ -198,6 +205,9 @@ func (t *task) workOn(w *worker, mine *claim) (*runner.Ending, error) {
 		}
 		var ending *runner.Ending
 		base, user, err := t.environment(p)
+		if err == nil && time.Since(chosen) >= lookEvery {
+			err = t.recheck(w, mine)
+		}
 		if err == nil {
 			p.source, p.step.User = base.source, user
 			p.ID = step.Of(base.id, p.step)
@@ -209,6 +219,19 @@ func (t *task) workOn(w *worker, mine *claim) (*runner.Ending, error) {
 		}
 		return ending, err
 	}
+}
+
+// recheck looks at the worker again, because making an environment can take minutes. Processors that
+// are busy by now only make the step slower. An attempt at the command that goes on from before a
+// restart is not in question.
+func (t *task) recheck(w *worker, mine *claim) error {
+	if going, err := t.c.ledger.Where(t.record.ID); err != nil || going != "" {
+		return err
+	}
+	if now, known := w.lookNow(t.ctx); known && taken(now, mine.need, w.Worker, busyPatience) {
+		return errTaken
+	}
+	return nil
 }
 
 type base struct {

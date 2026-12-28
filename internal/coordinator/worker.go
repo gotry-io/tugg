@@ -186,11 +186,31 @@ func (w *worker) look() {
 	})
 }
 
-// seen returns what the last look saw, if that is not long ago.
-func (w *worker) seen() (now load.Load, known bool, problem error) {
+// lookNow looks, however short ago the last time was, and says what it sees if that comes soon.
+func (w *worker) lookNow(ctx context.Context) (now load.Load, known bool) {
+	ctx, cancel := context.WithTimeout(ctx, lookPatience)
+	defer cancel()
+	began := time.Now()
+	for ctx.Err() == nil {
+		if now, known, problem := w.seen(began); known || problem != nil {
+			return now, known
+		}
+		w.state.Lock()
+		w.pause = 0
+		w.state.Unlock()
+		w.look()
+		time.Sleep(20 * time.Millisecond)
+	}
+	return load.Load{}, false
+}
+
+// seen returns what the last look saw, if that is not long ago, and was not before the given time.
+// That a machine did not answer counts anyway: it is asked again after a while, and nobody waits
+// for that.
+func (w *worker) seen(since time.Time) (now load.Load, known bool, problem error) {
 	w.state.Lock()
 	defer w.state.Unlock()
-	if time.Since(w.looked) > lookCounts {
+	if time.Since(w.looked) > lookCounts || w.unseen == nil && w.looked.Before(since) {
 		return load.Load{}, false, nil
 	}
 	return w.load, w.unseen == nil, w.unseen

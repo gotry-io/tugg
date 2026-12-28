@@ -259,7 +259,7 @@ func (w *worker) describe() api.Worker {
 		Name: w.Name, Address: w.Address, Labels: w.Labels, Architecture: w.Architecture, Speed: w.Speed,
 		Processors: w.Processors, Memory: w.Memory, HasProcessors: w.HasProcessors, HasMemory: w.HasMemory, Steps: []api.Step{},
 	}
-	a.Load, _, _ = w.seen()
+	a.Load, _, _ = w.seen(time.Time{})
 	w.state.Lock()
 	a.AwaySince, a.Problem = w.away, w.problem
 	w.state.Unlock()

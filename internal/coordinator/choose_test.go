@@ -99,12 +99,20 @@ func (m *machine) Resolve(context.Context, string) (engine.Image, error) {
 	return engine.Image{Name: "x@sha256:1"}, m.away
 }
 func (m *machine) Import(context.Context, string, string, []byte) error { return m.answer() }
-func (m *machine) Keep(context.Context, string, string) error           { return m.answer() }
 func (m *machine) End(context.Context, string) error                    { return m.answer() }
 func (m *machine) OutOfMemory(context.Context, string) (bool, error)    { return false, m.answer() }
 func (m *machine) Close() error                                         { return nil }
 func (m *machine) Measure(context.Context, string) (engine.Use, error) {
 	return engine.Use{Processors: 1.5, Memory: 7}, m.answer()
+}
+
+func (m *machine) Keep(_ context.Context, _, environment string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if made := (engine.Item{Kind: engine.KindEnvironment, ID: environment}); !slices.Contains(m.items, made) {
+		m.items = append(m.items, made)
+	}
+	return m.away
 }
 
 func (m *machine) Load(context.Context) (load.Load, error) {
@@ -527,7 +535,8 @@ func TestPick(t *testing.T) {
 		load         load.Load
 		problem      error
 		unknown      bool
-		used         int64 // memory
+		before       time.Duration // the task came, the machine was looked at
+		used         int64         // memory
 		guessed      bool
 	}
 	const m = time.Minute
@@ -552,6 +561,10 @@ func TestPick(t *testing.T) {
 		"never memory":                         {map[string]is{"a": {run: 2 * m, load: load.Load{Processors: 8, Idle: 8, Available: 1}}}, busyPatience, "Waiting for a, which is busy with other programs."},
 		"nothing is known of one":              {map[string]is{"a": {run: 2 * m, unknown: true}, "b": {run: 9 * m, load: idle}}, 0, ""},
 		"nothing is known of one, for seconds": {map[string]is{"a": {run: 2 * m, unknown: true}, "b": {run: 9 * m, load: idle}}, lookPatience, "b"},
+		"it was looked at just before":         {map[string]is{"a": {run: 2 * m, load: idle, before: lookEvery - time.Second}, "b": {run: 9 * m, load: idle}}, 0, "a"},
+		"it was looked at before that":         {map[string]is{"a": {run: 2 * m, load: idle, before: lookEvery + time.Second}, "b": {run: 9 * m, load: idle}}, 0, ""},
+		"and does not answer again so soon":    {map[string]is{"a": {run: 2 * m, load: idle, before: lookEvery + time.Second}, "b": {run: 9 * m, load: idle}}, lookPatience, "a"},
+		"one was away before that":             {map[string]is{"a": {run: 2 * m, problem: errors.New("x"), before: lookEvery + time.Second}, "b": {run: 9 * m, load: idle}}, 0, "b"},
 		"one is away":                          {map[string]is{"a": {run: 2 * m, problem: errors.New("x")}, "b": {run: 9 * m, load: idle}}, 0, "b"},
 		"all are away":                         {map[string]is{"a": {problem: errors.New("x")}, "b": {unknown: true}}, lookPatience, "a does not answer: x; b has not answered yet. The task waits."},
 	} {
@@ -560,6 +573,9 @@ func TestPick(t *testing.T) {
 			one := c1.all[at]
 			w := newWorker(c, ledger.Worker{Name: at, Processors: 8, Memory: 16 << 30})
 			w.load, w.unseen, w.looked = one.load, one.problem, time.Now()
+			if one.before > 0 {
+				w.looked = w.looked.Add(-c1.waited - one.before)
+			}
 			if one.unknown {
 				w.looked = time.Time{}
 			}
@@ -663,6 +679,72 @@ func TestOptions(t *testing.T) {
 	if _, err := one.options(); err == nil || !strings.Contains(err.Error(), "labeled home and arm64; there are fast (arm64), slow (amd64, home)") {
 		t.Errorf("with labels that no worker has: %v", err)
 	}
+}
+
+// Making an environment takes minutes. Meanwhile the owner can have started something that needs
+// the memory.
+func TestAWorkerThatIsTakenMeanwhile(t *testing.T) {
+	t.Parallel()
+	h := house{}
+	one := h.add(t, "one", 8, 16)
+	c := h.open(t, t.TempDir())
+	defer c.Close()
+	added(t, c, api.Worker{Name: "one", Address: "one"})
+	r := ask("a")
+	r.Environment.Install = []api.Install{{Run: "install"}}
+	record, err := c.Submit(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "it installs", func() bool { return one.runs() == 1 })
+	second := submit(t, c, "b", api.Settings{})
+	time.Sleep(lookEvery)
+	one.set(func() { one.load.Available, one.load.Idle = 100<<20, 0 })
+	one.end()
+	eventually(t, "both wait for memory", func() bool {
+		return !slices.ContainsFunc([]int64{record.ID, second}, func(id int64) bool {
+			task, err := c.ledger.Task(id)
+			return err != nil || task.Waits != "Waiting for one, which is busy with other programs."
+		})
+	})
+	if one.runs() != 0 {
+		t.Error("a command runs all the same")
+	}
+	// The first one is still the first.
+	one.set(func() { one.load.Available, one.load.Idle = 16<<30, 8 })
+	eventually(t, "one of them runs", func() bool { return one.runs() == 1 })
+	if steps := c.Workers(t.Context(), false)[0].Steps; len(steps) != 1 || steps[0].Task != record.ID {
+		t.Errorf("there run %+v", steps)
+	}
+	for _, id := range []int64{record.ID, second} {
+		eventually(t, "it runs", func() bool { return one.runs() == 1 })
+		one.end()
+		if end, said := outcome(t, c, id); end.State != api.Succeeded {
+			t.Errorf("task %d ended as %+v: %s", id, end, said)
+		}
+	}
+}
+
+// Processors that are always busy make a command slower, and do not keep it from beginning, however
+// long its environment took.
+func TestAWorkerThatIsBusyMeanwhile(t *testing.T) {
+	t.Parallel()
+	h := house{}
+	one := h.add(t, "one", 8, 16)
+	c := h.open(t, t.TempDir())
+	defer c.Close()
+	added(t, c, api.Worker{Name: "one", Address: "one"})
+	r := ask("a")
+	r.Environment.Install = []api.Install{{Run: "install"}}
+	if _, err := c.Submit(r); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "it installs", func() bool { return one.runs() == 1 })
+	time.Sleep(lookEvery)
+	one.set(func() { one.load.Idle = 0 })
+	one.end()
+	eventually(t, "it runs", func() bool { return one.runs() == 1 })
+	one.end()
 }
 
 // Somebody can remove an image between the moment when tugg has fetched it and the first command
