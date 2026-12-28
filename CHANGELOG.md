@@ -4,6 +4,8 @@ User-visible changes by version. Versions follow [Semantic Versioning](https://s
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-28
+
 - A project needs no `tugg.toml` any more. tugg sees from its files which versions of Go, Node.js, Python and Rust it needs, installs what its lock files name, and says what it takes. `tugg init` writes that into a `tugg.toml`, to be changed.
 - Images from private registries: tugg uses the logins that `docker login` and `podman login` have left on the coordinator's computer.
 - A worker whose SSH server does not forward connections works, if it has the `docker` command.
