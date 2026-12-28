@@ -35,7 +35,17 @@ tugg worker add me@192.0.2.7:2222  # an IP address
 tugg worker add local              # this computer
 ```
 
-**2. Say what the project needs,** in a `tugg.toml` in its top directory. The project has to be a Git repository, because `.gitignore` says what stays here:
+**2. Put `tugg` in front of a command,** in a Git repository:
+
+```bash
+tugg make check
+```
+
+tugg sees from the project's files which versions of Go, Node.js, Python and Rust it needs, and installs the packages of its lock files. It says what it takes, and keeps it for the next run.
+
+tugg sends the files as they are on your disk, committed or not, runs the command on the machine that is done first, and shows its log. It ends with the command's exit code, so scripts and AI agents use it like the command itself. It ends with 125 when it could not find out how the command ends.
+
+**3. If a project needs something else,** say so in a `tugg.toml` in its top directory. `tugg init` writes one with what tugg has found, to begin with. The image can be any that Docker can fetch, also from a registry for which `docker login` has a login:
 
 ```toml
 [environment]
@@ -51,13 +61,7 @@ run = "uv sync --frozen"
 files = ["pyproject.toml", "uv.lock"]     # made again when one of these changes
 ```
 
-**3. Put `tugg` in front of a command:**
-
-```bash
-tugg make check
-```
-
-tugg sends the files as they are on your disk, committed or not, runs the command on the machine that is done first, and shows its log. It ends with the command's exit code, so scripts and AI agents use it like the command itself. It ends with 125 when it could not find out how the command ends.
+**Further commands:**
 
 ```bash
 tugg status --watch      # the machines, what runs on them, what waits and why

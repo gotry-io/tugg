@@ -12,3 +12,4 @@ One record per decision with a lasting effect on the design: context, decision, 
 | [0004](0004-nothing-installed-on-workers.md) | Nothing of tugg is installed on workers | Accepted |
 | [0005](0005-a-program-inside-the-container.md) | A small program of ours inside the container | Accepted |
 | [0006](0006-the-network-is-watched.md) | The network is available, and its use is watched | Accepted |
+| [0007](0007-environments-from-the-projects-files.md) | Environments from the project's files, on images of others | Accepted |

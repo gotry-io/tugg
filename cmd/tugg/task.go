@@ -53,7 +53,8 @@ func (c *command) task(ctx context.Context, args []string, o options) error {
 	if err != nil {
 		return err
 	}
-	r, err := request(p, here, args)
+	recognized := p.Environment.Image == ""
+	r, err := c.request(p, here, args)
 	if err != nil {
 		return err
 	}
@@ -83,10 +84,14 @@ func (c *command) task(ctx context.Context, args []string, o options) error {
 			return exit(unfinished) // who goes on with these files would not have the task's
 		}
 	}
-	return c.conclude(end)
+	err = c.conclude(end)
+	if recognized && end.State == api.Unable {
+		c.say("The environment is the one that tugg found in the project's files. tugg init writes it into a tugg.toml, where you can change it.")
+	}
+	return err
 }
 
-func request(p *project.Project, here string, args []string) (api.Request, error) {
+func (c *command) request(p *project.Project, here string, args []string) (api.Request, error) {
 	// The current directory may be given through a link.
 	root, err := filepath.EvalSymlinks(p.Root)
 	if err != nil {
@@ -106,6 +111,13 @@ func request(p *project.Project, here string, args []string) (api.Request, error
 	files, err := p.Files()
 	if err != nil {
 		return api.Request{}, err
+	}
+	if p.Environment.Image == "" {
+		said, err := p.Recognize(files)
+		if err != nil {
+			return api.Request{}, err
+		}
+		c.say("%s To change that, let tugg init write it into a tugg.toml.", said)
 	}
 	identity, err := p.Identity()
 	if err != nil {

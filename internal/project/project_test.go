@@ -51,7 +51,7 @@ on = ["arm64", "fast"]
 func TestParseRefuses(t *testing.T) {
 	const image = "[environment]\nimage = \"x\"\n"
 	for name, c := range map[string]struct{ text, says string }{
-		"nothing":             {"", "image"},
+		"installs on nothing": {"[[environment.install]]\nrun = \"x\"", "needs one"},
 		"typing mistake":      {image + "[command.\"make check\"]\nmemroy = \"1GB\"", "memroy"},
 		"unknown table":       {image + "[comand.x]\nmemory = \"1GB\"", "comand"},
 		"size without unit":   {image + "[command.x]\nmemory = \"6\"", "6GB"},

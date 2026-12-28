@@ -45,7 +45,7 @@ tugg uses Docker, and depends on it in one place. The [engine boundary](design/e
 | Package | Contents | May use |
 |---|---|---|
 | `cmd/tugg` | The command line. It puts the parts together | `api`, `client`, `coordinator`, `engine`, `engine/docker`, `ledger`, `load`, `login`, `payload`, `project`, `runner`, `ssh` |
-| `internal/project` | `tugg.toml`, the project's files | `pattern`, `runner` |
+| `internal/project` | `tugg.toml`, the project's files, and the environment they ask for | `pattern`, `runner` |
 | `internal/client` | Talks to the coordinator | `api`, `runner` |
 | `internal/api` | The requests and answers | `load`, `runner` |
 | `internal/coordinator` | Choosing a worker, queue, attempts, recovery | `api`, `step`, `ledger`, `load`, `store`, `engine`, `runner` |

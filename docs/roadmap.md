@@ -19,7 +19,7 @@ Each stage is useful by itself and carries nothing that only a later one needs.
 
 ## Stage 1
 
-- A small file in the project names the base image, the commands that install dependencies, and the lock files. The environment made from it is kept and used again until one of them changes.
+- A small file in the project names the base image, the commands that install dependencies, and the lock files. The environment made from it is kept and used again until one of them changes. Without the file, tugg [recognizes](design/recognition.md) the environment.
 - After a lost connection, the task goes on and its log is picked up where it stopped.
 - A task goes to the worker that is done first, or to one with the labels it asks for. Memory and processors, known from earlier runs, decide what runs at the same time. Without room anywhere it waits, and says for what.
 - The next run finds what the last one has left: the environment, downloads, and what tools remember.

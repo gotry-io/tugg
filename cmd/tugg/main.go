@@ -26,6 +26,7 @@ const usage = `tugg runs a command of your project on a machine that has room fo
 
   tugg make check             run a command of the project
   tugg run -- <command>       the same, for a command with the name of one below
+  tugg init                   write a tugg.toml with what tugg finds out about the project
   tugg status                 the workers, what runs on them, what waits and why
   tugg log <task>             what a task has written, followed while it runs
   tugg fetch <task> <dir>     bring its outputs into a new directory
@@ -38,7 +39,8 @@ const usage = `tugg runs a command of your project on a machine that has room fo
   tugg uninstall              remove everything of tugg, here and from all workers
   tugg coordinator            run the coordinator in this terminal
 
-A project has a tugg.toml that names its image and what is installed on it.
+tugg finds out from the project's files which languages and packages it needs. A tugg.toml
+with an image and what is installed on it counts instead.
 Before a command: --on <label> takes only workers with this name, label or architecture;
 --refresh-image looks up again what the image's tag stands for.
 With status and worker list: --watch goes on, --json prints data.
@@ -144,6 +146,8 @@ func run(ctx context.Context, args []string, out, errOut io.Writer) error {
 			return mistake("which command? For example: tugg run -- make check")
 		}
 		return c.task(ctx, rest, o)
+	case "init":
+		return c.init(rest)
 	case "status":
 		return c.status(ctx, rest)
 	case "log":

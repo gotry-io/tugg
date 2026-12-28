@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"net"
 	"net/http"
 	"os"
@@ -121,4 +122,48 @@ func TestInstall(t *testing.T) {
 	if exists(installed) {
 		t.Error("the program is still there")
 	}
+}
+
+// A project without a tugg.toml gets one that says what tugg has found, and only one time.
+func TestInit(t *testing.T) {
+	to, err := program()
+	if to == "" || err != nil && strings.TrimSpace(err.Error()) != "" {
+		t.Fatalf("building tugg: %v", err)
+	}
+	project := t.TempDir()
+	run := func(dir string, want int, says ...string) {
+		t.Helper()
+		c := exec.Command(to, "init")
+		c.Dir = dir
+		out, _ := c.CombinedOutput()
+		for _, text := range says {
+			if !strings.Contains(string(out), text) || c.ProcessState.ExitCode() != want {
+				t.Errorf("in %s it ended with %d and did not say %q:\n%s", dir, c.ProcessState.ExitCode(), text, out)
+			}
+		}
+	}
+	put := func(name, text string) {
+		t.Helper()
+		name = filepath.Join(project, name)
+		if err := errors.Join(os.MkdirAll(filepath.Dir(name), 0o755), os.WriteFile(name, []byte(text), 0o644)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(project, unfinished, "not in a Git repository")
+	if text, err := exec.Command("git", "-C", project, "init", "--quiet").CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, text)
+	}
+	put("sub/main.c", "")
+	run(project, unfinished, "none of the project's files says which language it uses")
+	put("go.mod", "module x\n\ngo 1.27\n")
+	put("tugg.toml", "on = [\"arm64\"]\n")
+	run(project, 0, "Go 1.27 (go.mod)", "Add this to", "image = \"golang:1.27\"")
+	if err := os.Remove(filepath.Join(project, "tugg.toml")); err != nil {
+		t.Fatal(err)
+	}
+	run(filepath.Join(project, "sub"), 0, "Go 1.27 (go.mod)", "counts from now on")
+	if b, err := os.ReadFile(filepath.Join(project, "tugg.toml")); err != nil || !strings.Contains(string(b), "image = \"golang:1.27\"") {
+		t.Errorf("it wrote %q, %v", b, err)
+	}
+	run(project, unfinished, "names an image already")
 }

@@ -30,7 +30,7 @@ import (
 // FileName is the project file.
 const FileName = "tugg.toml"
 
-// A Project is a directory with a project file.
+// A Project is a directory with a project file, or a Git repository.
 type Project struct {
 	Root        string
 	Environment Environment
@@ -41,15 +41,15 @@ type Project struct {
 // An Environment is what a command finds besides the project's files.
 type Environment struct {
 	Image   string    `toml:"image"`
-	Caches  []string  `toml:"caches"` // below the project's directory or, with a full path, elsewhere
-	Shared  []string  `toml:"shared-caches"`
-	Install []Install `toml:"install"`
+	Caches  []string  `toml:"caches,omitempty"` // below the project's directory or, with a full path, elsewhere
+	Shared  []string  `toml:"shared-caches,omitempty"`
+	Install []Install `toml:"install,omitempty"`
 }
 
 // Install is a command that adds to the environment.
 type Install struct {
 	Run   string   `toml:"run"`
-	Files []string `toml:"files"`
+	Files []string `toml:"files,omitempty"`
 }
 
 // A Command has settings that differ from the usual ones.
@@ -99,7 +99,8 @@ func (d *Duration) UnmarshalText(b []byte) error {
 	return nil
 }
 
-// Find looks for the project file in a directory and those above it.
+// Find looks for the project file in a directory and those above it. Without one, the project is
+// the Git repository. One without an image has to be recognized.
 func Find(dir string) (*Project, error) {
 	dir, err := filepath.Abs(dir)
 	if err != nil {
@@ -119,7 +120,7 @@ func Find(dir string) (*Project, error) {
 			return nil, err
 		}
 		if at == filepath.Dir(at) {
-			return nil, fmt.Errorf("there is no %s in %s or above it", FileName, dir)
+			return top(dir)
 		}
 	}
 }
@@ -141,34 +142,11 @@ func parse(b []byte) (*Project, error) {
 		return nil, fmt.Errorf("the key %s is not known", key)
 	}
 	e := file.Environment
-	if e.Image == "" {
-		return nil, errors.New("[environment] needs an image, such as image = \"python:3.13\"")
+	if e.Image == "" && len(e.Install)+len(e.Caches)+len(e.Shared) > 0 {
+		return nil, errors.New("what [environment] installs and keeps belongs to an image, so it needs one, such as image = \"python:3.13\"; tugg init shows the one that tugg would take")
 	}
-	for i, dir := range e.Caches {
-		if !path.IsAbs(dir) {
-			e.Caches[i] = path.Join(runner.Inside.Work, dir)
-			if path.Clean(dir) != dir || !filepath.IsLocal(dir) || dir == "." {
-				return nil, fmt.Errorf("the cache %q has to be a directory below the project's", dir)
-			}
-		} else if err := outside(dir); err != nil {
-			return nil, err
-		}
-	}
-	for _, dir := range e.Shared {
-		if err := outside(dir); err != nil {
-			return nil, err
-		}
-		if slices.Contains(e.Caches, dir) {
-			return nil, fmt.Errorf("the cache %q is shared or not, and cannot be both", dir)
-		}
-	}
-	for i, in := range e.Install {
-		if strings.TrimSpace(in.Run) == "" {
-			return nil, fmt.Errorf("the install command %d is empty", i+1)
-		}
-		if err := patterns(in.Files); err != nil {
-			return nil, fmt.Errorf("the install command %d: %w", i+1, err)
-		}
+	if err := e.settle(); err != nil {
+		return nil, err
 	}
 	for name, c := range file.Command {
 		if name != strings.Join(strings.Fields(name), " ") || name == "" {
@@ -185,6 +163,37 @@ func parse(b []byte) (*Project, error) {
 		}
 	}
 	return &Project{Environment: e, On: file.On, Commands: file.Command}, nil
+}
+
+// settle checks an environment, and gives the caches below the project their full paths.
+func (e *Environment) settle() error {
+	for i, dir := range e.Caches {
+		if !path.IsAbs(dir) {
+			e.Caches[i] = path.Join(runner.Inside.Work, dir)
+			if path.Clean(dir) != dir || !filepath.IsLocal(dir) || dir == "." {
+				return fmt.Errorf("the cache %q has to be a directory below the project's", dir)
+			}
+		} else if err := outside(dir); err != nil {
+			return err
+		}
+	}
+	for _, dir := range e.Shared {
+		if err := outside(dir); err != nil {
+			return err
+		}
+		if slices.Contains(e.Caches, dir) {
+			return fmt.Errorf("the cache %q is shared or not, and cannot be both", dir)
+		}
+	}
+	for i, in := range e.Install {
+		if strings.TrimSpace(in.Run) == "" {
+			return fmt.Errorf("the install command %d is empty", i+1)
+		}
+		if err := patterns(in.Files); err != nil {
+			return fmt.Errorf("the install command %d: %w", i+1, err)
+		}
+	}
+	return nil
 }
 
 func outside(dir string) error {
