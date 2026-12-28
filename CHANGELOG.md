@@ -10,9 +10,6 @@ User-visible changes by version. Versions follow [Semantic Versioning](https://s
 - Images from private registries: tugg uses the logins that `docker login` and `podman login` have left on the coordinator's computer.
 - A worker whose SSH server does not forward connections works, if it has the `docker` command.
 - When a machine asks for a password, or is not known yet, `tugg worker add` offers to put your public key there with `ssh-copy-id`.
-
-## [0.1.2] - 2026-12-28
-
 - `tugg upgrade` brings the latest version and starts the coordinator with it. The speed of each worker is measured again by itself.
 - A task goes to a machine by what its command takes and by how fast and how idle the machines are at that moment. One slow run no longer speaks against a machine.
 - When other programs have taken the memory of a machine while an environment was made there, the task looks for another place instead of starting.
