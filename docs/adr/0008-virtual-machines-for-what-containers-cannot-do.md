@@ -6,39 +6,52 @@ Status: proposed
 
 Two kinds of commands can run neither in a task's container nor in [the sandbox on a Mac](0009-macos-commands-run-in-the-systems-sandbox.md):
 
-- tests that start containers themselves, such as those of tugg, since a task never gets the engine's socket;
-- tests that change macOS: they need `root`, set routes, install a service or try an installer.
+- those that start containers themselves, such as the tests of tugg, since a task never gets the engine's socket;
+- those that change macOS: they need `root`, set routes, install a service or try an installer.
 
 Without a way for them, people keep a second tool, which knows nothing of what tugg runs on the same machine.
 
 ## Decision
 
-A step can have a virtual machine of its own, on a Mac with Apple silicon. It is a copy of a saved one, gets a fixed amount of memory, and is deleted afterwards. tugg drives [Tart](https://github.com/openai/tart) for this, which the owner installs as they install Docker.
+A project whose commands start containers says `containers = true`. Its steps run in a virtual machine with Linux, at first on Macs with Apple silicon. tugg starts a machine for each such step that runs, and keeps its disk for later ones. A step runs there in a container with a Docker of its own inside, which is empty each time.
 
-- A project whose commands start containers says `containers = true`. Its steps run in containers as always, inside a Linux machine with a Docker of its own.
-- A project whose commands change macOS says `system = "macos"` and names the `image` of a machine.
+tugg fetches [vfkit](https://github.com/crc-org/vfkit) to start it when a step first needs it, and connects it to the network with the library [gvisor-tap-vsock](https://github.com/containers/gvisor-tap-vsock). The owner of the Mac installs nothing.
 
-All other steps run without one.
+Machines with macOS are decided separately, when this one is in use.
 
 ## Rationale
 
 - Everything the container promises still holds: the same environment everywhere, nothing left over, a memory limit, no files of the owner.
-- One addition closes both gaps.
-- Copies share their disk with the original until they write, so making one costs neither time nor space.
-- The Docker in a step's own machine holds nothing of the owner. So the step can have its socket, and the owner's engine stays closed.
+- What a container with all rights can take over is a machine that holds nothing of the owner.
+- The machine is one more Docker to tugg. Environments, files, caches, logs and records need nothing new.
+- It was [tried](../design/virtual-machines.md#what-was-tried): about a second to start, no slower than the Mac itself, and no user has to be logged in.
+- vfkit is one signed file, and both are under the Apache license. Podman uses the two together on Macs.
 
 ## Alternatives
 
-- **Docker inside a container:** needs a container with all rights, which can take over the machine that the owner's containers share. GitLab documents this for its runners.
-- **Handing over the engine's socket:** the same, more directly.
-- **Lume** instead of Tart: MIT license, similar operations. It reports its use to its makers unless that is turned off.
-- **Apple's Virtualization framework, used by a program of ours:** needs a signed program on the worker ([ADR 0004](0004-nothing-installed-on-workers.md)), and means building again what Tart has.
+What starts the machine, as of December 2026:
+
+- **Tart** 2.43: also starts macOS and keeps images in a registry. The owner has to install it. Its license, FSL 1.1, forbids competing products.
+- **Apple's `container`** 1.8: a small machine for each container. It needs macOS 26 and an installer with the rights of an administrator.
+- **Lima** 2.3: made for machines that people work in. It uses the same framework, and brings more than is needed here.
+- **Machines of OrbStack:** they share one kernel with the owner's containers, so they keep nothing apart.
+- **A program of our own with Apple's framework:** it would need a signature too, and builds again what vfkit has.
+
+How the machine reaches the network:
+
+- **The network that macOS offers to virtual machines:** less to bring along. It goes around the VPN or proxy of the Mac, and with one of them no name was found.
+
+How a step gets a Docker:
+
+- **Handing over the engine's socket, or a container with all rights on the owner's engine:** either can take over the machine that the owner's containers share. GitLab documents this for its runners.
+- **A machine that is deleted after each step:** the strongest separation. Each one would need the files, caches and environments again, or they would have to become disks, which only one running machine can write to.
+- **A second container with the Docker beside the step's:** GitLab does this. Paths then mean something else to the command and to its containers, and two memory limits have to be kept.
+- **The machine's own Docker:** a step would find what others have left, and could change what belongs to tugg.
 
 ## Consequences
 
-- Hard rule 4 allows a virtual machine beside a container.
-- tugg gets a second engine, and a worker can have two.
-- A machine keeps its memory from start to end. Apple allows two with macOS at a time on one Mac.
-- An image with macOS takes about 35 GB on the worker, one with Xcode 94 GB. What needs only Xcode runs in the sandbox instead.
-- macOS uses the network by itself, so it is not known whether a step did. Such a step counts as having used it.
-- Tart's license, FSL 1.1, allows using it and forbids competing products. It becomes Apache-2.0 after two years. tugg does not contain or distribute it.
+- Hard rule 4 allows a step to have a Docker of its own in a virtual machine.
+- On a Mac, tugg places files outside of an engine, in a directory of its own in the account it uses. Before, this was so only in the accounts for steps on macOS ([ADR 0004](0004-nothing-installed-on-workers.md)).
+- The program `tugg` grows from 16 to about 21 MB. With vfkit inside it would be 37, for everybody, although few need it.
+- Workers with Linux and Macs with an Intel processor cannot run such steps yet. [Nothing in the design is against it](../design/virtual-machines.md#other-workers).
+- A machine gives no memory back before it ends. A second one on a Mac makes its own environments and takes its own space on the disk.
