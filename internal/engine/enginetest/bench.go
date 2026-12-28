@@ -216,6 +216,26 @@ func (c *trial) ending() (*runner.Ending, *runner.Network, map[string]string) {
 	return report.Ending, report.Network, outputs
 }
 
+// settled is the ending as tugg takes it. When memory is short, the kernel can end the runner as well.
+// Then there is no record, and the engine is the one that knows.
+func (c *trial) settled() *runner.Ending {
+	c.t.Helper()
+	end, _, _ := c.ending()
+	if end != nil {
+		return end
+	}
+	ctx, cancel := c.context()
+	defer cancel()
+	out, err := c.engine.OutOfMemory(ctx, c.id)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	if !out {
+		c.t.Error("there is no record, and the engine does not know why")
+	}
+	return &runner.Ending{Exit: 137, Memory: 1}
+}
+
 func (c *trial) report() (runner.Report, map[string]string) {
 	c.t.Helper()
 	ctx, cancel := c.context()

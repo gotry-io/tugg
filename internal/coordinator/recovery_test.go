@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/gotry-io/tugg/internal/api"
 	"github.com/gotry-io/tugg/internal/engine"
@@ -168,12 +167,7 @@ func TestWhatTheNextCoordinatorFinds(t *testing.T) {
 				all, err := k.ledger.Active("w")
 				return err == nil && len(all) == 1 && all[0].State == ledger.Begun
 			}
-			for try := 0; !begun(); try++ {
-				if try == 500 {
-					t.Fatal("the attempt was not begun")
-				}
-				time.Sleep(10 * time.Millisecond)
-			}
+			eventually(t, "the attempt was begun", begun)
 			if err := k.Close(); err != nil {
 				t.Fatal(err)
 			}
@@ -258,7 +252,7 @@ func outcome(t *testing.T, k *Coordinator, task int64) (api.Task, string) {
 	t.Helper()
 	var said strings.Builder
 	var end *api.Task
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), patient)
 	defer cancel()
 	if err := k.Events(ctx, task, func(e api.Event) error {
 		said.Write(e.Text)

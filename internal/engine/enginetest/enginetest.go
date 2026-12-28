@@ -341,7 +341,7 @@ func (b *bench) longLog(t *testing.T) {
 
 // memory has a child run out of memory while its parent carries on. The kernel ends as many
 // processes as it needs to make room: mostly the child alone, at times the parent too, and on
-// some kernels the runner. Then there is no record, and the engine is the one that knows.
+// some kernels the runner.
 func (b *bench) memory(t *testing.T) {
 	if b.outside.Mac { // the runner ends all of the step
 		c := b.try(t, "eat")
@@ -357,17 +357,8 @@ func (b *bench) memory(t *testing.T) {
 		c.memory.Limit = 96 << 20
 		c.begin()
 		log := c.log()
-		end, _, _ := c.ending()
-		if end == nil {
-			ctx, cancel := c.context()
-			defer cancel()
-			out, err := b.engine.OutOfMemory(ctx, c.id)
-			if err != nil {
-				t.Fatal(err)
-			}
-			end = &runner.Ending{}
-			end.Settle(out)
-		} else if end.Exit == 0 {
+		end := c.settled()
+		if end.Exit == 0 {
 			parents++
 		}
 		if end.Memory == 0 || end.Succeeded() {
@@ -429,11 +420,11 @@ func (b *bench) limited(t *testing.T) {
 			if c.after.Swap > 0 && strings.Contains(log, "no swap space") {
 				t.Skip("this machine has no swap space, or does not count it")
 			}
-			end, _, _ := a.ending()
-			if end == nil || c.ends != (end.Memory > 0) || c.ends == end.Succeeded() {
+			end := a.settled()
+			if c.ends != (end.Memory > 0) || c.ends == end.Succeeded() {
 				t.Errorf("got %+v\n%s", end, log)
 			}
-			if end != nil && c.wants == "200" && !c.ends && end.Usage.Held < 190<<20 {
+			if c.wants == "200" && !c.ends && end.Usage.Held < 190<<20 {
 				t.Errorf("it held 200 MB, and the runner measured %d MB", end.Usage.Held>>20)
 			}
 		})

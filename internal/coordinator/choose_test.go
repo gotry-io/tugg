@@ -286,9 +286,13 @@ func (m *machine) runs() (n int) {
 	return n
 }
 
+// patient is how long a test waits before something counts as hanging. A disk that is slow at that
+// moment can take many seconds for the records alone.
+const patient = 2 * time.Minute
+
 func eventually(t *testing.T, what string, is func() bool) {
 	t.Helper()
-	for end := time.Now().Add(20 * time.Second); !is(); time.Sleep(5 * time.Millisecond) {
+	for end := time.Now().Add(patient); !is(); time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(end) {
 			t.Fatalf("it is not so that %s", what)
 		}
@@ -449,7 +453,7 @@ func TestMemoryIsLent(t *testing.T) {
 	are := func(what string, want map[int]float64) {
 		t.Helper()
 		var have map[int]float64
-		for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		for end := time.Now().Add(patient); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
 			if have = limits(); maps.EqualFunc(have, want, func(a, b float64) bool { return a-b < 0.1 && b-a < 0.1 }) {
 				return
 			}
