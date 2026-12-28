@@ -349,8 +349,8 @@ type Attempt struct {
 	Name    string // of the step, for finding what earlier runs used
 	Step    string // its identity
 	Worker  string
-	Memory  int64
-	Slot    int // which of the directories that one attempt uses at a time, from 1; zero for none
+	Memory  int64 // that it can use, or could at its end; what the engine has is not more
+	Slot    int   // which of the directories that one attempt uses at a time, from 1; zero for none
 	State   AttemptState
 	Ending  *runner.Ending
 }
@@ -391,9 +391,15 @@ func (l *Ledger) NewAttempt(a Attempt, slot bool) (Attempt, error) {
 	return a, err
 }
 
-// BeginAttempt records that the engine is about to be asked to start an attempt.
-func (l *Ledger) BeginAttempt(id int64) error {
-	_, err := l.db.Exec("UPDATE attempts SET state = ? WHERE id = ? AND state = ?", Begun, id, Prepared)
+// BeginAttempt records that the engine is about to be asked to start an attempt with this limit.
+func (l *Ledger) BeginAttempt(id, memory int64) error {
+	_, err := l.db.Exec("UPDATE attempts SET state = ?, memory = ? WHERE id = ? AND state IN (?, ?)", Begun, memory, id, Prepared, Begun)
+	return err
+}
+
+// LimitAttempt records another limit of memory for an attempt that has begun.
+func (l *Ledger) LimitAttempt(id, memory int64) error {
+	_, err := l.db.Exec("UPDATE attempts SET memory = ? WHERE id = ? AND state = ?", memory, id, Begun)
 	return err
 }
 
@@ -439,13 +445,13 @@ func (l *Ledger) Active(worker string) ([]Attempt, error) {
 	return query(l.db, attemptColumns+"WHERE worker = ? AND state IN ('prepared', 'begun') ORDER BY id", readAttempt, worker)
 }
 
-// Where returns the worker of the attempt of a task that has no result, "" if there is none.
-func (l *Ledger) Where(task int64) (string, error) {
+// Going returns the attempt of a task that has no result; without one, the attempt has no worker.
+func (l *Ledger) Going(task int64) (Attempt, error) {
 	all, err := query(l.db, attemptColumns+"WHERE task = ? AND state IN ('prepared', 'begun') ORDER BY id DESC LIMIT 1", readAttempt, task)
 	if err != nil || len(all) == 0 {
-		return "", err
+		return Attempt{}, err
 	}
-	return all[0].Worker, nil
+	return all[0], nil
 }
 
 // Measured returns the last attempts at a step of this name that have a record, the newest

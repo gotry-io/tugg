@@ -227,7 +227,7 @@ func (t *task) workOn(w *worker, mine *claim) (*runner.Ending, error) {
 // are busy by now only make the step slower. An attempt at the command that goes on from before a
 // restart is not in question.
 func (t *task) recheck(w *worker, mine *claim) error {
-	if going, err := t.c.ledger.Where(t.record.ID); err != nil || going != "" {
+	if going, err := t.c.ledger.Going(t.record.ID); err != nil || going.Worker != "" {
 		return err
 	}
 	if now, known := w.lookNow(t.ctx); known && taken(now, mine.need, w.Worker, busyPatience) {
@@ -369,11 +369,10 @@ func plain(err error) error {
 
 // A verdict says what follows from the attempts at a step so far.
 type verdict struct {
-	carryOn    *ledger.Attempt // this attempt has not ended
-	ending     *runner.Ending  // this is the result
-	again      []string        // send these contents again
-	everything bool            // run it with all the memory there is
-	why        string          // why it runs again
+	carryOn *ledger.Attempt // this attempt has not ended
+	ending  *runner.Ending  // this is the result
+	again   []string        // send these contents again
+	why     string          // why it runs again
 }
 
 // maxNamed is how many of the names that a step looked up a message has.
@@ -427,16 +426,24 @@ func judgeAttempts(all []ledger.Attempt, p plan) (verdict, error) {
 	switch {
 	case len(e.Damaged) > 0 && damaged <= maxDamaged:
 		return verdict{again: e.Damaged, why: "Files on the worker were damaged. They are sent again."}, nil
-	case e.Memory > 0 && p.settings.Memory == 0 && last.Memory < p.worker.Memory: // the limit was a guess of tugg's, and says nothing about the command
-		if e.Network.Used() && !p.repeatable {
-			return verdict{}, unable{fmt.Errorf("it needed more than the %s of memory that tugg had set aside for it, and was ended %s. It may have changed something there; run it again if that does no harm, and it gets %s. The setting memory in tugg.toml gives a command more from the beginning",
-				megabytes(last.Memory), usedNetwork(e.Network), megabytes(p.worker.Memory))}
-		}
-		return verdict{everything: true, why: fmt.Sprintf("It needed more than %s of memory, and runs again with %s.", megabytes(last.Memory), megabytes(p.worker.Memory))}, nil
+	case e.Memory > 0 && p.settings.Memory == 0: // the limit was tugg's, and says nothing about the command
+		return verdict{}, unable{p.noMemory(last.Memory)}
 	case p.keep != "" && e.Succeeded():
 		return verdict{}, nil // the environment that it made is gone
 	}
 	return verdict{ending: e}, nil
+}
+
+// noMemory says that a step was ended although its project had not limited its memory.
+func (p plan) noMemory(had int64) error {
+	what, how := "it", ". The setting memory in tugg.toml says how much a command needs, and then it always has that"
+	if p.keep != "" {
+		what, how = "the environment cannot be made: "+p.name, ""
+	}
+	if had+slight >= p.worker.Memory {
+		return fmt.Errorf("%s ran out of memory with %s, which is all that %s can give it", what, megabytes(had), p.worker.Machine())
+	}
+	return fmt.Errorf("%s ran out of memory with %s, because other steps had the rest%s", what, megabytes(had), how)
 }
 
 // finish runs a step until there is a result.
@@ -464,19 +471,23 @@ func (t *task) finish(p plan) (*runner.Ending, error) {
 		if v.why != "" {
 			t.say("%s", v.why)
 		}
+		n, takes, err := t.expected(p)
+		if err != nil {
+			return nil, err
+		}
 		room := p.worker.room
 		a := ledger.Attempt{Task: t.record.ID, Project: t.request.Project, Name: p.name, Step: string(p.ID), Worker: p.worker.Name}
 		if v.carryOn != nil {
 			a = *v.carryOn
-			room.occupy(p.claim, a.Memory)
+			room.occupy(p.claim, n, takes, a.Memory, a.State == ledger.Begun)
 			if err := t.waits(""); err != nil {
 				return nil, err
 			}
 		} else {
-			if err := t.claim(p, v.everything); err != nil {
+			if err := t.claim(p, n, takes); err != nil {
 				return nil, err
 			}
-			a.Memory = p.claim.share.memory
+			a.Memory = room.has(p.claim)
 			if a, err = t.c.ledger.NewAttempt(a, len(p.own) > 0); err != nil {
 				return nil, err
 			}
@@ -497,29 +508,27 @@ func (t *task) finish(p plan) (*runner.Ending, error) {
 	}
 }
 
-// claim waits for room for a step on its worker.
-func (t *task) claim(p plan, everything bool) error {
-	runs, here, err := t.measured(p.worker, p.name)
+// expected says what a step needs on its worker, and for how long.
+func (t *task) expected(p plan) (n need, takes time.Duration, err error) {
+	runs, _, err := t.measured(p.worker, p.name)
 	if err != nil {
-		return err
+		return n, 0, err
 	}
-	n := expect(runs, p.settings.Memory, p.settings.CPUs).on(here, p.settings.Memory)
-	if everything {
-		n.memory = 0
-	}
-	takes := usualRun
+	takes = usualRun
 	e, known, err := t.effort(p.worker, p.name, p.settings.CPUs)
-	if err != nil {
-		return err
-	}
 	if known {
 		now, _, _ := p.worker.seen(time.Time{})
 		takes = e.on(p.worker, now)
 	}
+	return expect(runs, p.settings), takes, err
+}
+
+// claim waits for room for a step on its worker.
+func (t *task) claim(p plan, n need, takes time.Duration) error {
 	p.claim.most = p.settings.CPUs
 	ctx, done := p.worker.within(t.ctx)
 	defer done()
-	err = p.worker.room.claim(ctx, p.claim, n, takes, func() {
+	err := p.worker.room.claim(ctx, p.claim, n, takes, func() {
 		t.say("%s", waitingFor(p.worker))
 		_ = t.waits(waitingFor(p.worker)) // for people, and nothing depends on it
 	})
@@ -748,7 +757,8 @@ func (c *carrier) start() error {
 	}); err != nil {
 		return err
 	}
-	if err := c.c.ledger.BeginAttempt(c.attempt.ID); err != nil {
+	memory := c.plan.worker.room.begin(c.plan.claim)
+	if err := c.c.ledger.BeginAttempt(c.attempt.ID, memory.Limit); err != nil {
 		return err
 	}
 	return c.do(func(ctx context.Context, e engine.Engine) error {
@@ -763,7 +773,7 @@ func (c *carrier) start() error {
 		}
 		return e.Begin(ctx, engine.Attempt{
 			ID: attemptName(c.attempt.ID), From: c.plan.source, Command: []string{path, "run"}, Mounts: c.mounts(true),
-			Memory: c.attempt.Memory, Processors: c.processors(), Processes: processes, Network: !c.plan.settings.Offline,
+			Memory: memory, Processors: c.processors(), Processes: processes, Network: !c.plan.settings.Offline,
 		})
 	})
 }

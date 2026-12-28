@@ -4,7 +4,10 @@ User-visible changes by version. Versions follow [Semantic Versioning](https://s
 
 ## [Unreleased]
 
-- Commands that need macOS, such as those that use Xcode. `system = "macos"` in `tugg.toml` asks for it, and `xcode = "27.2"` for a version of Xcode. They run on a Mac with Apple silicon, in the sandbox of macOS and under an account that cannot read your files. `tugg worker add <address> --macos 1` makes that account, after showing how. Such a Mac needs no Docker.
+- Commands that need macOS, such as those that use Xcode. `system = "macos"` in `tugg.toml` asks for it, and `xcode = "27.2"` for a version of Xcode. They run on a Mac with Apple silicon, in the sandbox of macOS and under an account that cannot read your files. `tugg worker add <address> --macos` makes such accounts, after showing how. Such a Mac needs no Docker.
+- More commands run at once, and each can use more. A command that never ran has 1 GB of memory set aside instead of 2, and may use all that no other command needs. When another one comes, what is not used goes to it. A command that needs more than there is gets slower first, since a part of it is swapped out.
+- A command that runs out of memory all the same is not run again by itself any more. tugg says so and ends with 125. With `memory` in `tugg.toml`, a command has that much for itself from its beginning to its end; one that needs more has failed.
+- Processors are set aside by what a command used on average, not at its busiest.
 - `tugg status` and `tugg worker list` say what each machine runs: containers, macOS with which versions of Xcode, or both. A task goes only to machines that have what it needs.
 - The files of Git submodules are sent too. Before, a command did not find them.
 - A command that runs out of memory is ended at once. It used to go on for as long as its other processes had work, although it could not succeed any more.

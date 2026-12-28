@@ -87,8 +87,10 @@ func TestAnAttemptHasOneResult(t *testing.T) {
 		return a
 	}
 	a, b := next(), next()
-	must(t, l.BeginAttempt(a.ID))
-	if active, err := l.Active("w"); err != nil || len(active) != 2 || active[0].State != Begun || active[1].State != Prepared {
+	must(t, l.LimitAttempt(b.ID, 9)) // it has not begun, so this has no effect
+	must(t, l.BeginAttempt(a.ID, 8))
+	must(t, l.LimitAttempt(a.ID, 9))
+	if active, err := l.Active("w"); err != nil || len(active) != 2 || active[0].State != Begun || active[1].State != Prepared || active[0].Memory != 9 || active[1].Memory != 7 {
 		t.Errorf("active: %+v, %v", active, err)
 	}
 	if first, err := l.EndAttempt(a.ID, Done, &runner.Ending{Exit: 1}); err != nil || !first {
@@ -100,9 +102,9 @@ func TestAnAttemptHasOneResult(t *testing.T) {
 	if first, err := l.EndAttempt(b.ID, Lost, nil); err != nil || !first {
 		t.Errorf("the result of an attempt that was never begun: %v, %v", first, err)
 	}
-	must(t, l.BeginAttempt(b.ID)) // too late, and without effect
+	must(t, errors.Join(l.BeginAttempt(b.ID, 8), l.LimitAttempt(a.ID, 10))) // too late, and without effect
 	all, err := l.Attempts(task.ID, "n")
-	if err != nil || len(all) != 2 || all[0].Ending == nil || all[0].Ending.Exit != 1 || all[0].Memory != 7 || all[1].State != Lost || all[1].Ending != nil {
+	if err != nil || len(all) != 2 || all[0].Ending == nil || all[0].Ending.Exit != 1 || all[0].Memory != 9 || all[1].Memory != 7 || all[1].State != Lost || all[1].Ending != nil {
 		t.Errorf("attempts: %+v, %v", all, err)
 	}
 	if measured, err := l.Measured("p", "n", "", 5); err != nil || len(measured) != 1 || measured[0].ID != a.ID {
@@ -184,7 +186,7 @@ func TestNothingGoesOnForATaskThatIsOver(t *testing.T) {
 		return a
 	}
 	done, begun, prepared, still := next(over.ID), next(over.ID), next(over.ID), next(other.ID)
-	must(t, l.BeginAttempt(begun.ID))
+	must(t, l.BeginAttempt(begun.ID, 1))
 	_, err = l.EndAttempt(done.ID, Done, &runner.Ending{})
 	must(t, err)
 	over.State = api.Canceled
@@ -234,9 +236,9 @@ func TestAWorkerThatIsRemoved(t *testing.T) {
 	done, begun, prepared, elsewhere := next("w"), next("w"), next("w"), next("other")
 	_, err = l.EndAttempt(done.ID, Done, &runner.Ending{Exit: 3})
 	must(t, err)
-	must(t, errors.Join(l.BeginAttempt(begun.ID), l.UseEnvironment("w", "e")))
-	if at, err := l.Where(task.ID); err != nil || at != "other" {
-		t.Errorf("its last attempt is on %q, %v", at, err)
+	must(t, errors.Join(l.BeginAttempt(begun.ID, 1), l.UseEnvironment("w", "e")))
+	if a, err := l.Going(task.ID); err != nil || a.Worker != "other" {
+		t.Errorf("its last attempt is %+v, %v", a, err)
 	}
 	must(t, l.RemoveWorker("w"))
 	all, err := l.Attempts(task.ID, "n")

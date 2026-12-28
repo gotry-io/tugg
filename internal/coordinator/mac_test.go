@@ -41,9 +41,9 @@ func TestAMacWithAccounts(t *testing.T) {
 	mac, first, second := h.add(t, "mac", 8, 16), h.addAccount(t, "tugg@mac"), h.addAccount(t, "tugg2@mac")
 	c := h.open(t, dir)
 	defer func() { c.Close() }()
-	asked := api.Worker{Name: "mac", Address: "mac", Labels: []string{"home"}, Memory: 7 << 30, Accounts: []string{"tugg@mac", "tugg2@mac"}}
+	asked := api.Worker{Name: "mac", Address: "mac", Labels: []string{"home"}, Memory: 7 << 29, Accounts: []string{"tugg@mac", "tugg2@mac"}}
 	w := added(t, c, asked)
-	if w.Name != "mac" || w.Address != "mac" || w.NoContainers || !slices.Equal(w.Accounts, asked.Accounts) || !slices.Equal(w.Images, first.is.Images) || w.Memory != 7<<30 {
+	if w.Name != "mac" || w.Address != "mac" || w.NoContainers || !slices.Equal(w.Accounts, asked.Accounts) || !slices.Equal(w.Images, first.is.Images) || w.Memory != 7<<29 {
 		t.Errorf("it was added as %+v", w)
 	}
 	accounts := func() int { return first.runs() + second.runs() }
@@ -170,10 +170,11 @@ func TestTheRoomOfAMac(t *testing.T) {
 		for i, w := range accounts {
 			w.share(mac)
 			if i < one.busy {
-				w.room.occupy(&claim{wants: w, takes: time.Hour}, gb)
+				w.room.occupy(&claim{wants: w}, need{memory: gb}, time.Hour, gb, false)
 			}
 		}
-		mac.room.occupy(&claim{wants: mac, takes: time.Hour}, mac.room.memory-3*gb) // so there is room for one step of 2 GB
+		rest := int64(16-3-one.busy) * gb // so there is room for one step of 2 GB
+		mac.room.occupy(&claim{wants: mac}, need{memory: rest}, time.Hour, rest, false)
 		c.waiting.claims = nil
 		run := func(system byte) (*worker, string) {
 			options := []option{{w: mac}}
@@ -182,7 +183,7 @@ func TestTheRoomOfAMac(t *testing.T) {
 			}
 			for i := range options {
 				options[i].w.load, options[i].w.looked = idle, time.Now()
-				options[i].need, options[i].effort = need{2 * gb, 1}, effort{work: 60, processors: 1}
+				options[i].need, options[i].effort = need{memory: 2 * gb, processors: 1}, effort{work: 60, processors: 1}
 			}
 			mine := &claim{}
 			c.waiting.claims = append(c.waiting.claims, mine)
@@ -194,7 +195,7 @@ func TestTheRoomOfAMac(t *testing.T) {
 			if one.before[i] == 'm' {
 				w = accounts[0]
 			}
-			c.waiting.claims = append(c.waiting.claims, &claim{need: need{2 * gb, 1}, takes: time.Minute, wants: w})
+			c.waiting.claims = append(c.waiting.claims, &claim{need: need{memory: 2 * gb, processors: 1}, takes: time.Minute, wants: w})
 		}
 		if w, why := run(one.mine[0]); (w != nil) != one.want {
 			t.Errorf("%s: it got %v, %q", name, w != nil, why)

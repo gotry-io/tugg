@@ -15,7 +15,7 @@ A worker has a name, an architecture (`arm64`, `amd64`) and the labels its owner
 
 ## What is known
 
-**About a command,** from its last five runs, which the [runner](runner.md) measures: how long it took, how much processor time it used, how many processors it kept busy, and its highest memory use. The same is known of each install command of an environment.
+**About a command,** from its last five runs, which the [runner](runner.md) measures: how long it took, how much processor time it used, and how much memory it held. The same is known of each install command of an environment.
 
 **About a worker:**
 
@@ -33,7 +33,7 @@ A look costs a line of text over the connection that is there anyway, and half a
 
 ## Choosing a machine
 
-**Leave out** the workers without the labels, those that give less memory than the command needs, or no more than it has run out of, while another one gives more, those that do not answer, and those that could not get the image of the environment in the last 10 minutes while another one may.
+**Leave out** the workers without the labels, those that give less memory than the command needs, while another one gives more, those that do not answer, and those that could not get the image of the environment in the last 10 minutes while another one may.
 
 **Estimate** for each of the others when the command would be done:
 
@@ -72,7 +72,7 @@ What a command takes and how fast a machine is are kept apart. How long a run la
 
 A step does not start where other programs leave less than a quarter of the processors it can use, or less memory than it needs. It waits, or runs elsewhere. After 10 minutes, busy processors alone do not keep it waiting any longer, since it would only be slower. Without memory it would harm the others, so for that it waits on.
 
-A step that runs has a quarter of the usual claim on the processors, so other programs get theirs first. It is not stopped when the machine becomes busy.
+A step that runs has a quarter of the usual claim on the processors, so other programs get theirs first. It is not stopped when the machine becomes busy. When the memory of a Linux machine is full all the same, the kernel ends a step before it ends a program of the owner's.
 
 ## Side by side on one machine
 
@@ -80,15 +80,13 @@ One worker runs several steps at once when they fit. There is no fixed number of
 
 | Limit | Set by | When it is reached |
 |---|---|---|
-| Memory for all steps | The owner, per worker | The next step waits. It is never exceeded |
+| Memory for all steps | The owner, per worker | The next step waits. The limits of all steps together never exceed it |
 | Processors for all steps | The owner, per worker | The next step waits |
 | Number of steps | 16 | The next step waits. It guards against a flood of tiny ones |
 
 On a Mac there is a fourth for steps on macOS: [each account](macos.md#what-a-worker-offers) runs one at a time. A step that waits for an account keeps nobody from the memory meanwhile.
 
-`tugg worker add` takes three quarters of the memory and all processors but one, counted from what the container engine has, unless `--memory` and `--cpus` say something else. Where the owner's programs leave less than that, it takes nine tenths of the memory that is available.
-
-**The 2 GB for a step that never ran** are a compromise. All the worker's memory would be enough for more steps, and nothing else could run meanwhile; people and AI agents give many commands that differ a little, and each of them runs for the first time. Of 13 steps of two real projects, 11 held at most 600 MB, and two about 4 GB: all checks of a large project, and building a program in Rust. Such a command runs twice the first time, or gets its `memory` in `tugg.toml`. Others set aside less: HTCondor 128 MB and one processor, Nomad 300 MB, BuildBuddy 400 MB until it has measured the use. (Source and documentation, read in December 2026.)
+`tugg worker add` takes three quarters of the memory and all processors but one, counted from what the container engine has, unless `--memory` and `--cpus` say something else. Where the owner's programs leave less than that, it takes nine tenths of the memory that is available. For a Mac that also runs steps on macOS, it takes three quarters of what the Mac has, or what `--memory` says, and all steps share that. Its containers together get at most three quarters of what their engine has.
 
 What the parts of a check weigh, measured with the checks of a Go project of 3,658 files on a laptop with 8 processors:
 
@@ -104,11 +102,36 @@ What the parts of a check weigh, measured with the checks of a Go project of 3,6
 - Half the processors made it 1.5 times as long, not twice.
 - Two steps that each keep most processors busy were done after 58 seconds side by side. One after the other takes 48.
 
-- **Memory** set aside for a step is the highest use measured, plus a fifth. One that never ran gets 2 GB. One that ran only on other workers gets 2 GB at least, since its caches are empty here, and filling them can take more than using them. If a step exceeds what tugg has set aside, it runs again with all the worker offers. If it exceeds the limit its project declares, it has failed.
-- **Processors** set aside for a step are those it kept busy in earlier runs. One that waits for a clock or a server hardly counts. One that never ran has one set aside.
+- **Processors** set aside for a step are those it kept busy on average in earlier runs: 2.6 of 8 are 3. A step that waits for a clock or a server hardly counts. One that never ran has one set aside. Too few make a step slower and do no other harm, while too many keep others waiting: the checks of two real projects kept 5.5 and 5.8 busy at their busiest tenth, and 2.9 and 2.6 on average.
 - **Idle processors are used.** A step also gets those that nobody has when it starts, unless `cpus` limits it. A later step gets them as well, and then both use them.
 - **Inside a step** there is often more: a test runner starts as many processes as it sees processors. A step therefore sees only the processors it was given. With Docker this takes a set of processors; a limit on processor time leaves tools seeing all of them.
-- **A small step does not pass** a large one that waits for the same worker, so a large one is not kept waiting for good.
+- **A small step does not pass** a large one that waits for the same worker, so a large one is not kept waiting for good. Passing where it does no harm gained 2 percent in a [simulation](#checked-by-simulation), which is not worth the rule.
+
+### Memory is lent
+
+What a command needs is a guess, and a guess for a command that never ran. Setting aside too much keeps others waiting while the memory lies idle. So a step gets little for sure, and may use what nobody else needs.
+
+- **Set aside** for a step is the most it held in earlier runs, plus a fifth, and 256 MB at least. One that never ran has 1 GB.
+- **What nobody keeps is lent,** in equal parts, to the steps that run. One that is alone has all there is.
+- **It is taken back** when the next step comes. Each keeps what is set aside for it, or what it uses now plus 256 MB if that is more, and what is free after that is divided anew. Files that the kernel keeps in memory only to have them at hand give way. This is done every 2 seconds as long as several steps run, so one that grows gets more.
+- **When there is not enough,** the next step waits, and those that run are left alone. What a step needs beyond its limit is swapped out or compressed, up to half as much again, so it gets slower.
+- **When that is full as well,** the system ends the step. tugg says that it ran out of memory and ends with 125, as for every task that it could not finish: the limit was tugg's, so this says nothing about the command. The next time, more than it had is set aside.
+- **`memory` in `tugg.toml`** is for a command that must not depend on any of this, such as a release. It has that much from its beginning to its end. Nothing of it is lent, nothing is swapped, and one that needs more has failed.
+
+The coordinator changes the limit of a running step through its [engine](engines.md#operations). First some limits get smaller, then others larger, and each is recorded so that the record never says less than what the engine has. When the connection breaks in between, or another coordinator goes on, the sum is still not more than the owner gives.
+
+A program that chooses its size by the limit it finds at its start, as Java and Node.js do, can choose more than is left for it later. Its `memory` belongs in `tugg.toml`.
+
+Of 13 steps of two real projects, 11 held at most 600 MB, and two about 4 GB: all checks of a large project, and building a program in Rust. With a fixed limit of 2 GB for a first run, two checks were ended after 270 and 805 seconds. (December 2026.)
+
+| Product | What it does with memory that is set aside and not used |
+|---|---|
+| Borg | Gives it to work that may be ended, by what each job uses plus a margin. Autopilot sets the limits from earlier use |
+| Nomad | Places by `memory`, and a task may use up to `memory_max` when there is room. An operator has to allow it, and a client that runs out ends such tasks |
+| Kubernetes | Places by the request, and a container may use up to its limit. When a node runs out, it ends those that are furthest above their request. The limits of a running container can be changed |
+| HTCondor | Nothing. A job has 128 MB unless it asks for more, and is held when it exceeds that |
+
+tugg changes the limits of running steps like Borg, and does not end a step for another one: a person waits for each, and many use the network, so they [cannot be run again](attempts.md#after-an-interruption) by themselves.
 
 ## Limits of one step
 
@@ -116,7 +139,7 @@ Every step has limits, set or not, so that a mistake in one cannot take the mach
 
 | Limit | Without a setting | When it is reached |
 |---|---|---|
-| Memory | The amount set aside for it | Ended, and run again with all the worker offers. If it had used the network, it is not repeated: tugg says so and ends with 125, because the amount was its own guess. With `memory` set, or when it had all there is, it has failed |
+| Memory | What is set aside and [what is lent](#memory-is-lent), and half as much again swapped out | Slower first; then ended, and tugg ends with 125. With `memory` set, it has failed |
 | Processors | Those it was given | It gets slower |
 | Time | 1 hour | Failed |
 | Processes | 4,096 | Starting another one fails inside the step |
@@ -150,7 +173,16 @@ A model of three houses, with machines of different speed whose owners use them 
 
 Each is uncertain by 2 to 3 percentage points. Taking the duration of earlier runs instead of work and pauses, and a look up to 30 seconds old, is 2 to 5 percent slower with a task every 100 seconds, and no different with one every 400.
 
-These were tried in the same model and left out, because they made no difference that can be told from chance:
+A model of one laptop, whose commands are like those of the last days, says what dividing its memory and processors is worth. Mean of 200 random runs:
+
+| Rule | Mean time until a task is done | Of it waiting |
+|---|---|---|
+| 2 GB for the first run, processors at the busiest tenth, limits that stay | 259 s | 161 s |
+| 1 GB, processors on average, memory lent | 134 s | 30 s |
+
+With more commands at once, it is 590 and 210 seconds.
+
+These were tried in the first model and left out, because they made no difference that can be told from chance:
 
 - measuring the speed of a machine for each number of processors, although ten of them together did only 5.5 times the work of one on a machine with two kinds;
 - adding the time for sending files and starting a container to the estimate. It helped commands of a second in one of the three houses;

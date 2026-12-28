@@ -169,7 +169,7 @@ func TestTwoInstallations(t *testing.T) {
 		t.Fatalf("the other gets %+v, %v; want %+v", again, err, image)
 	}
 	leave(both[0])
-	attempt := engine.Attempt{ID: "a1", From: engine.Source{Image: image.Name}, Command: []string{"true"}, Memory: 64 << 20, Processes: 16, Processors: []int{0}}
+	attempt := engine.Attempt{ID: "a1", From: engine.Source{Image: image.Name}, Command: []string{"true"}, Memory: engine.Memory{Limit: 64 << 20}, Processes: 16, Processors: []int{0}}
 	if err := both[1].Begin(ctx, attempt); err != nil {
 		t.Errorf("after the first one left: %v", err)
 	}

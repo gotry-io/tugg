@@ -217,7 +217,7 @@ func gigabytes(n int64) float64 { return float64(n) / (1 << 30) }
 
 func (c *command) worker(ctx context.Context, args []string) error {
 	const how = `tugg worker list, or
-  tugg worker add <address> [--name <name>] [--label <label>] [--memory 8GB] [--cpus 6] [--macos 1], or
+  tugg worker add <address> [--name <name>] [--label <label>] [--memory 8GB] [--cpus 6] [--macos [4]], or
   tugg worker remove <name> [--lost]`
 	if len(args) == 0 {
 		return mistake(how)
@@ -343,6 +343,10 @@ func newWorker(args []string) (w api.Worker, accounts int, err error) {
 			continue
 		}
 		name, value, ok := strings.Cut(one, "=")
+		if name == "--macos" && !ok && (len(args) == 0 || strings.Trim(args[0], "0123456789") != "") {
+			accounts = usualAccounts
+			continue
+		}
 		if !ok {
 			if len(args) == 0 {
 				return w, 0, mistake(name + " needs a value")

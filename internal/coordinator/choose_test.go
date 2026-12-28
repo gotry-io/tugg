@@ -40,9 +40,12 @@ type machine struct {
 	asked   int  // for an image
 	taken   int  // how often somebody removes the image before an attempt begins
 	speed   float64
-	paced   int  // how often that was measured
-	hangs   bool // instead of measuring it
-	bare    bool // it runs no containers
+	paced   int              // how often that was measured
+	hangs   bool             // instead of measuring it
+	bare    bool             // it runs no containers
+	uses    map[string]int64 // the memory of attempts
+	limits  map[string]engine.Memory
+	most    int64 // what all limits together ever came to
 }
 
 func (h house) add(t *testing.T, name string, processors int, gigabytes int64) *machine {
@@ -50,7 +53,7 @@ func (h house) add(t *testing.T, name string, processors int, gigabytes int64) *
 		places:  runner.Places{Store: t.TempDir(), Attempt: t.TempDir()},
 		is:      engine.Machine{ID: "engine of " + name, Architecture: "arm64", Processors: processors, Memory: gigabytes << 30},
 		load:    load.Load{Processors: processors, Idle: float64(processors), Available: gigabytes << 30},
-		reports: map[string]*runner.Report{}, ended: map[string]chan struct{}{}, speed: 50.5,
+		reports: map[string]*runner.Report{}, ended: map[string]chan struct{}{}, uses: map[string]int64{}, limits: map[string]engine.Memory{}, speed: 50.5,
 	}
 	h[name] = m
 	return m
@@ -124,8 +127,36 @@ func (m *machine) Import(context.Context, string, string, []byte) error { return
 func (m *machine) End(context.Context, string) error                    { return m.answer() }
 func (m *machine) OutOfMemory(context.Context, string) (bool, error)    { return false, m.answer() }
 func (m *machine) Close() error                                         { return nil }
-func (m *machine) Measure(context.Context, string) (engine.Use, error) {
-	return engine.Use{Processors: 1.5, Memory: 7}, m.answer()
+func (m *machine) Measure(_ context.Context, attempt string) (engine.Use, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.ended[attempt] == nil {
+		return engine.Use{}, errors.Join(m.away, engine.ErrUnknown)
+	}
+	return engine.Use{Processor: time.Duration(time.Now().UnixNano()), Memory: max(7, m.uses[attempt])}, m.away
+}
+
+func (m *machine) Limit(_ context.Context, attempt string, memory engine.Memory) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.away == nil && m.ended[attempt] == nil {
+		return engine.ErrUnknown
+	}
+	if m.away == nil {
+		m.limit(attempt, memory)
+	}
+	return m.away
+}
+
+func (m *machine) limit(attempt string, memory engine.Memory) {
+	m.limits[attempt] = memory
+	all := int64(0)
+	for id, one := range m.limits {
+		if m.reports[id].Ending == nil {
+			all += one.Limit
+		}
+	}
+	m.most = max(m.most, all)
 }
 
 func (m *machine) Keep(_ context.Context, _, environment string) error {
@@ -203,6 +234,7 @@ func (m *machine) Begin(_ context.Context, a engine.Attempt) error {
 	}
 	if m.ended[a.ID] == nil {
 		m.ended[a.ID] = make(chan struct{})
+		m.limit(a.ID, a.Memory)
 		m.reports[a.ID].Network = &runner.Network{}
 	}
 	return m.away
@@ -235,7 +267,7 @@ func (m *machine) end() (n int) {
 	defer m.mu.Unlock()
 	for id, ended := range m.ended {
 		if m.reports[id].Ending == nil {
-			m.reports[id].Ending = &runner.Ending{Usage: runner.Usage{Duration: time.Minute, Processors: 2, Held: 1 << 30, Peak: 1 << 30}}
+			m.reports[id].Ending = &runner.Ending{Usage: runner.Usage{Duration: time.Minute, Processor: 2 * time.Minute, Held: 1 << 30}}
 			close(ended)
 			n++
 		}
@@ -374,15 +406,95 @@ func TestStoppingMakesNoRoom(t *testing.T) {
 	defer c.Close()
 	added(t, c, api.Worker{Name: "one", Address: "one"})
 	w := c.worker("one")
-	first, second := &claim{}, &task{c: c, ctx: t.Context(), request: ask("a")} // which is not told
-	if err := w.room.claim(t.Context(), first, need{}, time.Minute, func() {}); err != nil {
+	first, second := &claim{wants: w}, &task{c: c, ctx: t.Context(), request: ask("a")} // which is not told
+	all := need{memory: w.Memory, processors: 1}
+	if err := w.room.claim(t.Context(), first, all, time.Minute, func() {}); err != nil {
 		t.Fatal(err)
 	}
 	c.stop(errClosed)
 	w.room.release(first)
-	if err := second.claim(plan{worker: w, claim: &claim{}, name: "run: true"}, false); !errors.Is(err, errClosed) || !errors.Is(second.cause(), errClosed) {
+	if err := second.claim(plan{worker: w, claim: &claim{wants: w}, name: "run: true"}, all, time.Minute); !errors.Is(err, errClosed) || !errors.Is(second.cause(), errClosed) {
 		t.Errorf("the other gets the room: %v", err)
 	}
+}
+
+// Several commands share the memory of a worker, and each can use what the others do not need. All that
+// they can use together is never more than there is, whatever happens to the connection.
+func TestMemoryIsLent(t *testing.T) {
+	t.Parallel()
+	const gb = 1 << 30
+	h, dir := house{}, t.TempDir()
+	one := h.add(t, "one", 8, 16)
+	c := h.open(t, dir)
+	defer func() { c.Close() }()
+	added(t, c, api.Worker{Name: "one", Address: "one"})
+	// limits are those of the steps that run, by their number, in GB.
+	limits := func() map[int]float64 {
+		one.mu.Lock()
+		defer one.mu.Unlock()
+		all := map[int]float64{}
+		for id, limit := range one.limits {
+			if one.reports[id].Ending == nil {
+				var n int
+				fmt.Sscanf(id, "a%d", &n)
+				all[n] = float64(limit.Limit) / gb
+				if limit.Swap != limit.Limit/2 && limit.Limit != 2*gb { // which is the one that declares it
+					t.Errorf("number %d has %+v", n, limit)
+				}
+			}
+		}
+		return all
+	}
+	are := func(what string, want map[int]float64) {
+		t.Helper()
+		var have map[int]float64
+		for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+			if have = limits(); maps.EqualFunc(have, want, func(a, b float64) bool { return a-b < 0.1 && b-a < 0.1 }) {
+				return
+			}
+		}
+		t.Fatalf("%s: they have %v, not %v", what, have, want)
+	}
+	use := func(n int, memory float64) {
+		one.set(func() { one.uses[fmt.Sprint("a", n)] = int64(memory * gb) })
+	}
+	submit(t, c, "1", api.Settings{})
+	are("alone", map[int]float64{1: 12})
+	submit(t, c, "2", api.Settings{})
+	are("two", map[int]float64{1: 6, 2: 6})
+	use(1, 5.75)
+	are("the first needs more", map[int]float64{1: 8.5, 2: 3.5})
+	submit(t, c, "3", api.Settings{Memory: 2 * gb})
+	are("one that declares it", map[int]float64{1: 7.5, 2: 2.5, 3: 2})
+	use(1, 8.6)
+	are("the first needs most of it", map[int]float64{1: 8.93, 2: 1.07, 3: 2})
+
+	// Now there is no room for a fourth, and those that run keep what they have.
+	fourth := submit(t, c, "4", api.Settings{})
+	eventually(t, "the fourth waits", func() bool {
+		task, err := c.ledger.Task(fourth)
+		return err == nil && task.Waits == "Waiting for other steps on one."
+	})
+	// While the worker does not answer, nothing changes. The next coordinator goes on from there.
+	one.set(func() { one.away = errors.New("asleep") })
+	use(1, 1)
+	time.Sleep(divideEvery + time.Second/2)
+	are("the worker is away", map[int]float64{1: 8.93, 2: 1.07, 3: 2})
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	c = h.open(t, dir)
+	one.set(func() { one.away = nil })
+	are("after a restart, with a fourth", map[int]float64{1: 3.5, 2: 3.25, 3: 2, 4: 3.25})
+	one.mu.Lock()
+	if one.most > 12*gb {
+		t.Errorf("together, they had %.2f GB", float64(one.most)/gb)
+	}
+	one.mu.Unlock()
+	for range 4 {
+		eventually(t, "one ends", func() bool { return one.end() > 0 || len(c.Workers(t.Context(), false)[0].Steps) == 0 })
+	}
+	eventually(t, "all have ended", func() bool { one.end(); return len(c.Workers(t.Context(), false)[0].Steps) == 0 })
 }
 
 func TestAWorkerThatIsBusyOrAway(t *testing.T) {
@@ -644,12 +756,12 @@ func TestPick(t *testing.T) {
 				w.looked = time.Time{}
 			}
 			if one.running > 0 {
-				w.room.occupy(&claim{takes: one.running}, 16<<30)
+				w.room.occupy(&claim{wants: w}, need{memory: 16 << 30}, one.running, 16<<30, false)
 			}
 			if one.used > 0 {
-				w.room.occupy(&claim{takes: m}, one.used)
+				w.room.occupy(&claim{wants: w}, need{memory: one.used}, m, one.used, false)
 			}
-			options = append(options, option{w: w, need: need{1 << 30, 2}, prepare: one.prepare, effort: effort{work: 2 * one.run.Seconds(), processors: 2}, warm: one.warm, guessed: one.guessed})
+			options = append(options, option{w: w, need: need{memory: 1 << 30, processors: 2}, prepare: one.prepare, effort: effort{work: 2 * one.run.Seconds(), processors: 2}, warm: one.warm, guessed: one.guessed})
 		}
 		mine := &claim{}
 		got, why := c.pick(mine, options, c1.waited)
@@ -698,12 +810,12 @@ func TestOptions(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := c.ledger.EndAttempt(a.ID, ledger.Done, &runner.Ending{Usage: runner.Usage{Duration: took, Processor: time.Duration(float64(took) * processors), Processors: processors, Held: held, Peak: held}}); err != nil {
+		if _, err := c.ledger.EndAttempt(a.ID, ledger.Done, &runner.Ending{Usage: runner.Usage{Duration: took, Processor: time.Duration(float64(took) * processors), Held: held}}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	// Nothing is known but how strong they are, and everything has to be installed.
-	if o := get(); takes(o["fast"]) != usualRun || takes(o["slow"]) != 16*usualRun || o["fast"].prepare != 2*usualInstall || o["fast"].warm || o["fast"].need != (need{usualMemory, 1}) {
+	if o := get(); takes(o["fast"]) != usualRun || takes(o["slow"]) != 16*usualRun || o["fast"].prepare != 2*usualInstall || o["fast"].warm || o["fast"].need != (need{memory: usualMemory, processors: 1}) {
 		t.Errorf("without a measurement: %+v", o)
 	}
 	// What one has measured says something about the other: a quarter of the speed, and half of
@@ -723,9 +835,7 @@ func TestOptions(t *testing.T) {
 	if f, s := o["fast"], o["slow"]; !f.warm || s.warm || takes(f) != 10*time.Second || takes(s) != 80*time.Second || f.prepare != usualInstall || s.prepare != 32*time.Second+usualInstall {
 		t.Errorf("with a measurement: %+v", o)
 	}
-	// It is known how much memory it takes where it has run, with the caches it has there. Filling
-	// them elsewhere can take more.
-	if f, s := o["fast"].need, o["slow"].need; f.memory >= usualMemory || s.memory != usualMemory || f.processors != 4 || s.processors != 4 {
+	if f, s := o["fast"].need, o["slow"].need; f.memory < 1<<30 || f.memory > 13<<30/10 || f.processors != 4 || s != f {
 		t.Errorf("with a measurement, they need %+v and %+v", f, s)
 	}
 	// A step that needs more than one worker has goes to the one that has it.
@@ -745,12 +855,12 @@ func TestOptions(t *testing.T) {
 	if _, err := c.ledger.EndAttempt(a.ID, ledger.Done, &runner.Ending{Memory: 1}); err != nil {
 		t.Fatal(err)
 	}
-	if o := get(); len(o) != 1 || o["fast"].need.memory != 0 {
+	if o := get(); len(o) != 1 || o["fast"].need.memory < 4<<30 {
 		t.Errorf("after it ran out of memory: %+v", o)
 	}
 	// One that never ran does not go where it gets less than usual.
 	one.request.Command = "new"
-	c.workers["slow"].Memory = 1 << 30
+	c.workers["slow"].Memory = 1 << 29
 	if o := get(); len(o) != 1 || o["fast"].w == nil {
 		t.Errorf("with a worker that has little memory: %+v", o)
 	}
@@ -760,7 +870,7 @@ func TestOptions(t *testing.T) {
 		t.Errorf("with labels: %+v", o)
 	}
 	one.request.Settings.Memory = 5 << 30
-	if _, err := one.options(); err == nil || !strings.Contains(err.Error(), "slow gives 4 GB") {
+	if _, err := one.options(); err == nil || !strings.Contains(err.Error(), "slow can give it 4 GB") {
 		t.Errorf("with more memory than there is: %v", err)
 	}
 	one.request.Settings.On = []string{"home", "arm64"}

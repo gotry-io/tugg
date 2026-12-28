@@ -26,7 +26,8 @@ A worker is a machine, not an engine. A Mac can offer containers and the sandbox
 | `Begin` | Starts an attempt: environment, command, limits, network, volumes. It goes on without a connection. In a container the command starts as root, and the runner changes to the image's user |
 | `Follow` | The log from a given position, then that the attempt has ended |
 | `OutOfMemory` | Whether the memory limit ended a process of an attempt, for kernels that do not tell the runner |
-| `Measure` | The processors and the memory that an attempt uses at this moment |
+| `Measure` | The memory that an attempt uses at this moment, and the processor time it has used so far |
+| `Limit` | Gives a running attempt another limit of memory |
 | `Keep` | Makes an environment out of an ended attempt, without its volumes |
 | `End` | Ends an attempt by force |
 | `List` | What tugg has placed on this worker |
@@ -50,7 +51,8 @@ These are tests in `internal/engine/enginetest`. An engine that does not pass th
 8. The attempt sees no files of the machine, and not the engine's socket. The project's store is read-only for it.
 9. What `Keep` makes contains all files the attempt left, and starting from it twice gives two separate copies.
 10. `List` finds everything tugg has placed, and after `Remove` it is gone. It says so of an environment from which nothing can begin any more, such as an image whose name somebody took away. An environment can be removed before those that were made from it, and they still work.
-11. A step finds nothing that another one has left, neither files nor processes, but for its caches. These are the same for each step of the project that comes later, also after one that was ended by force.
+11. The limit of memory can be changed while an attempt runs. A smaller one takes away files that the kernel keeps in memory, and swaps out what the attempt may swap; a larger one can be used at once. An attempt that exceeds the limit and its swap space is ended. Files that are not on the disk yet cannot be taken away, so `Measure` counts them, and nobody sets a limit below what it says.
+12. A step finds nothing that another one has left, neither files nor processes, but for its caches. These are the same for each step of the project that comes later, also after one that was ended by force.
 
 ## What does not cross the boundary
 
@@ -64,6 +66,7 @@ Names of containers and images, the engine's own codes and its error texts stay 
 - `Keep` is a commit. It does not contain directories that the base image declares as volumes, such as the data directory of a database image.
 - cgroup version 1, which older systems have, works too. Kernels before 4.13 do not count what the memory limit ended. There the runner says that it is not sure when a command seems to have succeeded, and Docker is asked, which notices it. If the container is gone by then, the step counts as interrupted. Docker supports version 1 until May 2029.
 - Steps get a quarter of the usual claim on processors, so that the owner's containers come first.
+- Where the machine has no swap space or does not count who uses it, as with cgroup version 1 on most systems, the limit is all a step has.
 
 Docker passes all tests in version 29.10.2, and in version 24.0.2 on Linux 4.4 with cgroup version 1, December 2026. `TUGG_TEST_THROUGH` lets the tests run with the Docker of another machine.
 

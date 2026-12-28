@@ -23,14 +23,15 @@ import (
 const (
 	leastMemory = 256 << 20 // for a worker to be of use
 	nowTime     = 4 * time.Second
+	measureFor  = time.Second // to see how busy a step is
 )
 
-// Of what containers on a machine can have, its owner keeps a processor and a quarter of the
+// Of what a machine has, or containers on it can have, its owner keeps a processor and a quarter of the
 // memory. Where the owner's programs use more than that already, tugg gets nine tenths of what
-// they leave.
-func offer(m engine.Machine, now load.Load) (processors int, memory int64) {
+// they leave. macOS always fills its memory, so what is available there at one moment says little.
+func offer(m engine.Machine, now load.Load, onMac bool) (processors int, memory int64) {
 	memory = m.Memory / 4 * 3
-	if now.Available > 0 {
+	if now.Available > 0 && !onMac {
 		memory = min(memory, now.Available/10*9)
 	}
 	return max(1, m.Processors-1), memory
@@ -122,6 +123,7 @@ func (c *Coordinator) shareRooms() {
 // share makes an account take what it needs from the room of the worker that has the same machine.
 func (w *worker) share(with *worker) {
 	w.room = with.room
+	w.room.memory = max(w.room.memory, w.Memory) // containers can have only a part of what the Mac has
 	w.room.accounts++
 }
 
@@ -139,7 +141,7 @@ func (c *Coordinator) addWorker(ctx context.Context, w api.Worker) (added []*wor
 	case !errors.Is(err, ErrNoContainers):
 		return nil, err
 	case len(w.Accounts) == 0:
-		return nil, fmt.Errorf("%w. A Mac with Apple silicon can run steps on itself without one: --macos 1", err)
+		return nil, fmt.Errorf("%w. A Mac with Apple silicon can run steps on itself without one: --macos", err)
 	}
 	for _, address := range w.Accounts {
 		one := ledger.Worker{Name: w.Name, Address: address, Host: w.Address, Labels: w.Labels, System: engine.MacOS}
@@ -168,7 +170,7 @@ func (c *Coordinator) addWorker(ctx context.Context, w api.Worker) (added []*wor
 		if len(added) > 0 {
 			one.share(added[0])
 		} else { // the others get what this one has
-			w.Processors, w.Memory = one.Processors, one.Memory
+			w.Processors = one.Processors
 		}
 		added = append(added, one)
 	}
@@ -222,11 +224,13 @@ func (c *Coordinator) measure(ctx context.Context, link Machine, record *ledger.
 	}
 	record.Engine, record.Architecture, record.HasProcessors, record.HasMemory = m.ID, m.Architecture, m.Processors, m.Memory
 	record.Images = m.Images
-	record.Processors, record.Memory = offer(m, now)
+	record.Processors, record.Memory = offer(m, now, record.OnMac())
 	if asked.Processors > 0 {
 		record.Processors = asked.Processors
 	}
-	if asked.Memory > 0 {
+	if part := len(asked.Accounts) > 0 && !record.OnMac(); part && asked.Memory > 0 { // it is for the Mac as a whole
+		record.Memory = min(record.Memory, asked.Memory)
+	} else if asked.Memory > 0 {
 		record.Memory = asked.Memory
 	}
 	if record.Processors > m.Processors || record.Memory > m.Memory {
@@ -367,11 +371,12 @@ func clearAll(ctx context.Context, link engine.Engine) error {
 func (c *Coordinator) describe(w *worker) api.Worker {
 	a := api.Worker{
 		Name: w.Name, Address: c.at(w), Labels: w.Labels, Architecture: w.Architecture, Speed: w.speed(),
-		Processors: w.Processors, Memory: w.Memory, HasProcessors: w.HasProcessors, HasMemory: w.HasMemory, Steps: []api.Step{},
+		Processors: w.Processors, Memory: w.room.memory, HasProcessors: w.HasProcessors, Steps: []api.Step{},
 		NoContainers: w.OnMac(),
 	}
 	a.Load, _, _ = w.seen(time.Time{})
 	for _, one := range c.together(w) {
+		a.HasMemory = max(a.HasMemory, one.HasMemory)
 		one.state.Lock()
 		if one.OnMac() {
 			a.Accounts, a.Images = append(a.Accounts, one.Address), one.images
@@ -392,7 +397,7 @@ func (c *Coordinator) describe(w *worker) api.Worker {
 		}
 		a.Steps = append(a.Steps, api.Step{
 			Task: one.task.record.ID, Project: one.task.request.Name, Command: one.task.request.Command, Doing: one.doing,
-			Since: one.since, Processors: processors, Memory: one.share.memory,
+			Since: one.since, Processors: processors, Memory: one.keeps(),
 		})
 	}
 	return a
@@ -438,8 +443,23 @@ func (c *Coordinator) ask(ctx context.Context, w *worker) api.Worker {
 			continue
 		}
 		measuring.Go(func() {
-			if use, err := running[at].wants.measure(ctx, running[at].attempt); err == nil { // it can have ended, or not begun
-				a.Steps[i].Now = &api.Use{Processors: use.Processors, Memory: use.Memory}
+			on, attempt := running[at].wants, running[at].attempt
+			if _, known, _ := on.seen(time.Time{}); !known {
+				return
+			}
+			before, err := on.measure(ctx, attempt)
+			if err != nil { // it can have ended, or not begun
+				return
+			}
+			began := time.Now()
+			select {
+			case <-time.After(measureFor):
+			case <-ctx.Done():
+				return
+			}
+			if after, err := on.measure(ctx, attempt); err == nil {
+				processors := max(0, (after.Processor-before.Processor).Seconds()/time.Since(began).Seconds())
+				a.Steps[i].Now = &api.Use{Processors: processors, Memory: after.Memory}
 			}
 		})
 	}
@@ -447,17 +467,34 @@ func (c *Coordinator) ask(ctx context.Context, w *worker) api.Worker {
 	return a
 }
 
-// measure says what an attempt uses at this moment, if the worker answers.
+// measure says what an attempt uses at this moment.
 func (w *worker) measure(ctx context.Context, attempt int64) (engine.Use, error) {
-	if _, known, problem := w.seen(time.Time{}); !known {
-		return engine.Use{}, cmp.Or(problem, errors.New("it has not answered"))
-	}
 	link, release, err := w.connected(ctx)
 	if err != nil {
 		return engine.Use{}, err
 	}
 	defer release()
 	return link.Measure(ctx, attemptName(attempt))
+}
+
+// limit gives an attempt that has begun another limit. The record of it is never less than what the
+// engine has, whatever happens in between.
+func (w *worker) limit(ctx context.Context, attempt int64, memory engine.Memory, more bool) error {
+	record := func() error { return w.c.ledger.LimitAttempt(attempt, memory.Limit) }
+	if more {
+		if err := record(); err != nil {
+			return err
+		}
+	}
+	link, release, err := w.connected(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if err := link.Limit(ctx, attemptName(attempt), memory); err != nil || more {
+		return err
+	}
+	return record()
 }
 
 func (w *worker) isLooking() bool {

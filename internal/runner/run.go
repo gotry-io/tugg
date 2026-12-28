@@ -48,12 +48,9 @@ type cage interface {
 	// watch notes from now on what leaves the cage. It calls first with the first packet, at once.
 	// The function it returns says what was seen.
 	watch(step Step, first func(Network)) func() Network
-	// processorTime is what the step has used.
-	processorTime() (time.Duration, error)
-	// held is the memory in use without what the kernel gives up when it needs the space.
-	held() int64
-	// peak is the highest use of memory, with everything.
-	peak() int64
+	// use is the processor time that was used so far, and the memory in use at this moment: also what
+	// was swapped out, and without what the kernel gives up when it needs the space.
+	use() (processor time.Duration, held int64, err error)
 	// killedForMemory counts the processes that the memory limit has ended. Not every kernel says it.
 	killedForMemory() (n int64, sure bool, err error)
 }

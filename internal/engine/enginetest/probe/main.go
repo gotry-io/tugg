@@ -69,6 +69,8 @@ func probe(what string, args []string) error {
 		err := exec.Command(self(), "eat", "all").Run()
 		fmt.Println("the child ended:", err)
 		time.Sleep(time.Hour)
+	case "grow":
+		return grow(args)
 	case "look":
 		return look()
 	case "spy": // looks as a filter of Git
@@ -301,6 +303,62 @@ func talk(address string) error {
 		return errors.Join(err, fmt.Errorf("%d bytes arrived", n))
 	}
 	return err
+}
+
+// grow holds some memory, and lets the kernel keep some files in memory. After three seconds it holds
+// more, uses all of it, and goes on for a second. The arguments are in MB.
+func grow(args []string) error {
+	var mb [3]int
+	for i := range mb {
+		var err error
+		if mb[i], err = strconv.Atoi(args[i]); err != nil {
+			return err
+		}
+	}
+	if runtime.GOOS == "linux" && !swaps() {
+		fmt.Println("no swap space")
+	}
+	var held [][]byte
+	hold := func(n int) {
+		for len(held) < n {
+			held = append(held, bytes.Repeat([]byte{byte(len(held))}, 1<<20))
+		}
+	}
+	hold(mb[0])
+	file, err := os.Create("file")
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	for range mb[1] {
+		if _, err := file.Write(held[0]); err != nil {
+			return err
+		}
+	}
+	if err := file.Sync(); err != nil { // before that, the kernel cannot give it up
+		return err
+	}
+	fmt.Println("ready")
+	time.Sleep(3 * time.Second)
+	hold(mb[2])
+	for i, one := range held {
+		if one[len(one)-1] != byte(i) {
+			return errors.New("the memory has changed")
+		}
+	}
+	time.Sleep(time.Second)
+	runtime.KeepAlive(held)
+	return nil
+}
+
+// swaps says whether the machine has swap space and counts who uses it.
+func swaps() bool {
+	b, _ := os.ReadFile("/proc/meminfo")
+	_, rest, _ := strings.Cut(string(b), "SwapTotal:")
+	total, _, _ := strings.Cut(strings.TrimSpace(rest), " ")
+	_, err := os.Stat("/sys/fs/cgroup/memory.swap.max")
+	_, older := os.Stat("/sys/fs/cgroup/memory/memory.memsw.limit_in_bytes")
+	return total != "0" && (err == nil || older == nil)
 }
 
 // burn keeps two processors busy for two seconds, as far as others leave them, and holds 200 MB.

@@ -69,7 +69,7 @@ A closed laptop does not end its containers. They stand still and go on when it 
 
 ## Queue
 
-A step starts when the memory and processors it needs are free within what the worker's owner gives to tugg. How much it needs is known from earlier runs. The order, and how steps share a machine, are described in [assignment.md](assignment.md#side-by-side-on-one-machine). A worker can be set to take tasks only while it is on mains power.
+A step starts when the memory and processors it needs are free within what the worker's owner gives to tugg. How much it needs is known from earlier runs. Memory that nobody needs is lent. The order, and how steps share a machine, are described in [assignment.md](assignment.md#side-by-side-on-one-machine). A worker can be set to take tasks only while it is on mains power.
 
 ## What is kept
 

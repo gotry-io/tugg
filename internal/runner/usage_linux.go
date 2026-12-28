@@ -61,47 +61,36 @@ func (container) killedForMemory() (n int64, sure bool, err error) {
 	return n, sure, nil
 }
 
-func (container) processorTime() (time.Duration, error) {
+func (container) use() (processor time.Duration, held int64, err error) {
 	if first() {
-		n, err := counter("cpuacct/cpuacct.usage")
-		return time.Duration(n), err
+		return usedFirst()
 	}
-	stat, err := counters("cpu.stat")
+	times, err := counters("cpu.stat")
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	n, ok := stat["usage_usec"]
+	n, ok := times["usage_usec"]
 	if !ok {
-		return 0, fmt.Errorf("%scpu.stat has no usage_usec", cgroup)
-	}
-	return time.Duration(n) * time.Microsecond, nil
-}
-
-// held leaves out the files that the kernel keeps in memory, but for those that exist only there.
-func (container) held() int64 {
-	if first() {
-		stat, err := counters("memory/memory.stat")
-		if err != nil {
-			return 0
-		}
-		return stat["total_rss"] + stat["total_shmem"]
+		return 0, 0, fmt.Errorf("%scpu.stat has no usage_usec", cgroup)
 	}
 	current, err := counter("memory.current")
 	if err != nil {
-		return 0
+		return 0, 0, err
 	}
 	stat, err := counters("memory.stat")
 	if err != nil {
-		return 0
+		return 0, 0, err
 	}
-	return current - stat["file"] + stat["shmem"] - stat["slab_reclaimable"]
+	swapped, _ := counter("memory.swap.current") // not every kernel counts it
+	// Files that exist only in memory count.
+	return time.Duration(n) * time.Microsecond, current + swapped - stat["file"] + stat["shmem"] - stat["slab_reclaimable"], nil
 }
 
-func (container) peak() (n int64) {
-	if first() {
-		n, _ = counter("memory/memory.max_usage_in_bytes")
-	} else {
-		n, _ = counter("memory.peak") // kernels before 5.19 do not have it
+func usedFirst() (processor time.Duration, held int64, err error) {
+	n, err := counter("cpuacct/cpuacct.usage")
+	if err != nil {
+		return 0, 0, err
 	}
-	return n
+	stat, err := counters("memory/memory.stat")
+	return time.Duration(n), stat["total_rss"] + stat["total_shmem"] + stat["total_swap"], err
 }

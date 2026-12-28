@@ -120,3 +120,19 @@ exec "$@"`,
 	add[len(add)-1] = "9"
 	p.expect(unfinished, []string{"from 1 to 8"}, add...)
 }
+
+func TestHowManyAccounts(t *testing.T) {
+	for line, want := range map[string]int{
+		"mac": 0, "mac --macos": usualAccounts, "--macos mac": usualAccounts, "mac --macos --memory 9GB": usualAccounts,
+		"mac --macos 2": 2, "--macos 2 mac": 2, "mac --macos=3": 3,
+	} {
+		if w, n, err := newWorker(strings.Fields(line)); err != nil || n != want || w.Address != "mac" {
+			t.Errorf("%s: %d accounts on %q, %v", line, n, w.Address, err)
+		}
+	}
+	for _, line := range []string{"mac --macos 0", "mac --macos 9", "mac --macos=x", "mac --macos="} {
+		if _, n, err := newWorker(strings.Fields(line)); err == nil {
+			t.Errorf("%s: %d accounts", line, n)
+		}
+	}
+}

@@ -48,7 +48,7 @@ func (e *Engine) Talk(ctx context.Context, t engine.Talk) (io.ReadWriteCloser, e
 		AttachStdin: true, AttachStdout: true, AttachStderr: true, OpenStdin: true, StdinOnce: true,
 	}, &container.HostConfig{
 		Mounts: mounts, NetworkMode: "none", LogConfig: container.LogConfig{Type: "none"},
-		Resources: container.Resources{Memory: talkMemory},
+		Resources: limited(engine.Memory{Limit: talkMemory}),
 	})
 	if errdefs.IsNotFound(err) {
 		return nil, fmt.Errorf("the environment %s: %w", t.Environment, engine.ErrUnknown)

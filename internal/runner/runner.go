@@ -142,11 +142,9 @@ func (n Network) Used() bool { return n.Unwatched != "" || n.Packets > 0 }
 
 // Usage is what the step took.
 type Usage struct {
-	Duration   time.Duration `json:"duration"`
-	Processor  time.Duration `json:"processor"`
-	Processors float64       `json:"processors"` // kept busy, but for the busiest tenth of the time
-	Peak       int64         `json:"peak"`       // bytes, with the files the kernel kept in memory
-	Held       int64         `json:"held"`       // bytes, without them, as seen twice a second
+	Duration  time.Duration `json:"duration"`
+	Processor time.Duration `json:"processor"`
+	Held      int64         `json:"held"` // the most bytes, as seen twice a second; without the files that the kernel kept in memory
 }
 
 func (p Places) blob(sum string) string { return filepath.Join(p.Store, sum[:2], sum) }

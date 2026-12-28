@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -20,8 +21,7 @@ import (
 type sandbox struct {
 	own      *macos.Account
 	confines Confines
-	last     macos.Use
-	most     int64
+	limit    int64 // of memory, when it was last read
 	killed   int64
 }
 
@@ -136,25 +136,27 @@ func (s *sandbox) watch(step Step, first func(Network)) func() Network {
 	return func() Network { return seen }
 }
 
-func (s *sandbox) processorTime() (time.Duration, error) {
+func (s *sandbox) use() (processor time.Duration, held int64, err error) {
+	text, err := os.ReadFile(s.confines.Memory)
+	if err == nil {
+		s.limit, err = strconv.ParseInt(string(text), 10, 64)
+	}
+	if err != nil && s.limit == 0 {
+		return 0, 0, err
+	}
 	use, err := s.own.Using()
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	s.last, s.most = use, max(s.most, use.Memory)
-	if s.confines.Memory > 0 && use.Memory > s.confines.Memory && s.killed == 0 {
+	if use.Memory > s.limit && s.killed == 0 {
 		s.killed = int64(use.Processes) // the runner ends them now
 	}
 	var ended syscall.Rusage // of the command, and of all that it has waited for
 	if err := syscall.Getrusage(syscall.RUSAGE_CHILDREN, &ended); err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	return use.Processor + time.Duration(ended.Utime.Nano()+ended.Stime.Nano()), nil
+	return use.Processor + time.Duration(ended.Utime.Nano()+ended.Stime.Nano()), use.Memory, nil
 }
-
-func (s *sandbox) held() int64 { return s.last.Memory }
-
-func (s *sandbox) peak() int64 { return s.most }
 
 func (s *sandbox) killedForMemory() (int64, bool, error) { return s.killed, true, nil }
 

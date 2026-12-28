@@ -158,7 +158,7 @@ func (c *Coordinator) pick(mine *claim, options []option, waited time.Duration) 
 			continue
 		}
 		ahead, accounts := o.w.room.first(before)
-		one := candidate{option: o, wait: o.w.room.when(o.need, ahead)}
+		one := candidate{option: o, wait: o.w.room.when(o.w, o.need, ahead)}
 		if o.w.OnMac() {
 			if one.wait = max(one.wait, o.w.room.turn(o.w, before)); accounts == 0 {
 				one.wait = max(one.wait, time.Second) // one that came earlier gets the last account
@@ -211,12 +211,8 @@ func waitingFor(w *worker) string { return fmt.Sprintf("Waiting for other steps 
 // gives to tugg. Processors that are always busy do not keep a step waiting for good, because it
 // only gets slower. Without memory, it would harm the others.
 func taken(now load.Load, n need, w ledger.Worker, waited time.Duration) bool {
-	memory := n.memory
-	if memory == 0 || memory > w.Memory {
-		memory = w.Memory / 2 // nobody knows how much it uses, so half of what it may use has to be there
-	}
 	return now.Processors > 0 && now.Idle < n.wants(w)/4 && waited < busyPatience ||
-		now.Available > 0 && now.Available < memory
+		now.Available > 0 && now.Available < min(n.memory, w.Memory)
 }
 
 // wants is how many processors a step can keep busy on a worker.
@@ -237,7 +233,7 @@ func (t *task) options() ([]option, error) {
 	onMac := r.Environment.System == engine.MacOS
 	if workers = slices.DeleteFunc(workers, func(w *worker) bool { return w.OnMac() != onMac }); len(workers) == 0 {
 		if onMac {
-			return nil, unable{errors.New("no worker is a Mac that runs steps on itself; make one with: tugg worker add <address of the Mac> --macos 1")}
+			return nil, unable{errors.New("no worker is a Mac that runs steps on itself; make one with: tugg worker add <address of the Mac> --macos")}
 		}
 		return nil, unable{errors.New("no worker runs containers; add a machine with Docker with: tugg worker add")}
 	}
@@ -257,7 +253,7 @@ func (t *task) options() ([]option, error) {
 	}
 	largest := slices.MaxFunc(fit, func(a, b *worker) int { return cmp.Compare(a.Memory, b.Memory) })
 	if r.Settings.Memory > largest.Memory {
-		return nil, unable{fmt.Errorf("it needs %s of memory, and %s gives %s to tugg", megabytes(r.Settings.Memory), largest.Machine(), megabytes(largest.Memory))}
+		return nil, unable{fmt.Errorf("it needs %s of memory, and %s can give it %s", megabytes(r.Settings.Memory), largest.Machine(), megabytes(largest.Memory))}
 	}
 	var strongest float64
 	for _, w := range fit {
@@ -269,10 +265,9 @@ func (t *task) options() ([]option, error) {
 		if err != nil {
 			return nil, err
 		}
-		o := option{w: w, need: expect(runs, r.Settings.Memory, r.Settings.CPUs).on(warm, r.Settings.Memory), warm: warm}
+		o := option{w: w, need: expect(runs, r.Settings), warm: warm}
 		// One that is too small is left out, if there is one that is not.
-		small := o.need.memory > w.Memory || o.need.memory == 0 && runs[0].Memory >= w.Memory
-		if small && largest.Memory > w.Memory {
+		if o.need.memory > w.Memory && largest.Memory > w.Memory {
 			continue
 		}
 		var known bool

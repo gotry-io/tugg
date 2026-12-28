@@ -141,7 +141,8 @@ type link struct{ Machine }
 var errGone = errors.New("the machine was removed from the workers")
 
 func newWorker(c *Coordinator, w ledger.Worker) *worker {
-	one := &worker{Worker: w, c: c, room: newRoom(w.Memory, w.Processors), pace: w.Speed, images: w.Images}
+	one := &worker{Worker: w, c: c, pace: w.Speed, images: w.Images}
+	one.room = newRoom(w.Memory, w.Processors, func(do func(context.Context)) { c.all.Go(func() { do(c.ctx) }) })
 	if w.OnMac() {
 		one.room.accounts = 1
 	}

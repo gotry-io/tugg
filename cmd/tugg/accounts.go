@@ -17,8 +17,9 @@ import (
 )
 
 const (
-	mostAccounts = 8
-	knownWithin  = 15 * time.Second // the time that a Mac takes to let a new account in
+	mostAccounts  = 8
+	usualAccounts = 4                // more than a Mac has memory for, most of the time, and an idle one takes 20 MB of its disk
+	knownWithin   = 15 * time.Second // the time that a Mac takes to let a new account in
 )
 
 // makeAccounts is a shell script for root on a Mac. It takes the names of the accounts and the keys

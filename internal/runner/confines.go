@@ -4,6 +4,6 @@ package runner
 // for a container (docs/design/macos.md).
 type Confines struct {
 	Places  Places `json:"places"`
-	Memory  int64  `json:"memory"` // bytes
+	Memory  string `json:"memory"` // the file that has how many bytes the step can use, which can change while it runs
 	Network bool   `json:"network"`
 }

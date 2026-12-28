@@ -26,6 +26,7 @@ const (
 	Follow      = "follow" // after the answer come frames
 	OutOfMemory = "out-of-memory"
 	Measure     = "measure"
+	Limit       = "limit"
 	Keep        = "keep"
 	End         = "end"
 	List        = "list"
@@ -48,6 +49,7 @@ type Request struct {
 	Item        *engine.Item    `json:"item,omitempty"`
 	Talk        *engine.Talk    `json:"talk,omitempty"`
 	Attempt     *engine.Attempt `json:"attempt,omitempty"`
+	Memory      engine.Memory   `json:"memory,omitzero"`
 }
 
 // An Answer is what came of it.

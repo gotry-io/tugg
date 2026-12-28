@@ -64,7 +64,7 @@ files = ["pyproject.toml", "uv.lock"]     # made again when one of these changes
 **4. If a command needs a Mac,** such as one that uses Xcode, it runs on the Mac itself, in the sandbox of macOS and under an account that cannot read your files:
 
 ```bash
-tugg worker add laptop --macos 1   # makes that account, and shows how before it does
+tugg worker add laptop --macos   # makes accounts for that, and shows how before it does
 ```
 
 ```toml

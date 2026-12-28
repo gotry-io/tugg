@@ -53,7 +53,7 @@ memory = "4GB"
 | `inputs` | The files the step sees | All files of the project |
 | `outputs` | Files to bring back into the project after a success | None |
 | `needs` | Steps that come first; their outputs are visible | None |
-| `memory` | The most it may use; more is a failure | What earlier runs used, and 2 GB for the first; [a step that needs more](assignment.md#limits-of-one-step) runs again with all there is |
+| `memory` | What it has for itself from its beginning to its end; more is a failure | What earlier runs used, and 1 GB for the first. It may use more as long as [nobody else needs it](assignment.md#memory-is-lent) |
 | `cpus` | The most processors it gets | What is free, as far as it can use them |
 | `timeout` | The longest it may run | 1 hour |
 | `network` | Whether it may use the network | Yes, and tugg watches whether it does. On macOS: no |
@@ -116,7 +116,7 @@ What the settings of `ssh` say about a name, such as a port or a key, holds for 
 | `--name nas` | What the worker is called | The host in the address |
 | `--label fast` | A [label](assignment.md#labels); several are separated by commas | None |
 | `--memory 8GB`, `--cpus 6` | What tugg may use | [Most of it](assignment.md#side-by-side-on-one-machine) |
-| `--macos 1` | So many steps can run on macOS at once, on a Mac. Each has [an account of its own](macos.md#what-a-worker-offers), which tugg makes there with your consent | None |
+| `--macos` | Four steps can run on macOS at once, on a Mac; `--macos 2` makes it two. Each has [an account of its own](macos.md#what-a-worker-offers), which tugg makes there with your consent | None |
 
 The coordinator connects again by itself after each interruption, so it cannot answer questions. When ssh asks for a password, or whether an unknown machine is the right one, `tugg worker add` offers to run `ssh-copy-id` in your terminal, which puts your public key there. You answer ssh itself, and tugg does not see the password. If you have no key, `ssh-keygen` makes one first. Without a terminal, tugg only says what is wrong. The same machine cannot be added twice under two names.
 

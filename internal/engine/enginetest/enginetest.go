@@ -1,6 +1,7 @@
 package enginetest
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -43,6 +44,7 @@ func Test(t *testing.T, e engine.Engine, outside Outside) {
 			"a long log":                    (*bench).longLog,
 			"memory":                        (*bench).memory,
 			"memory, with work left":        (*bench).starved,
+			"another limit of memory":       (*bench).limited,
 			"files":                         (*bench).placed,
 			"files sent again":              (*bench).damaged,
 			"outputs":                       (*bench).outputs,
@@ -342,8 +344,8 @@ func (b *bench) longLog(t *testing.T) {
 func (b *bench) memory(t *testing.T) {
 	if b.outside.Mac { // the runner ends all of the step
 		c := b.try(t, "eat")
-		c.memory = 96 << 20
-		if end, log := c.run(); end.Memory == 0 || end.Exit == 0 || end.Succeeded() || end.Usage.Peak <= c.memory {
+		c.memory.Limit = 96 << 20
+		if end, log := c.run(); end.Memory == 0 || end.Exit == 0 || end.Succeeded() || end.Usage.Held <= c.memory.Limit {
 			t.Errorf("a child needed more memory than there is: %+v\n%s", end, log)
 		}
 		return
@@ -351,7 +353,7 @@ func (b *bench) memory(t *testing.T) {
 	parents := 0 // that ended well
 	for range 10 {
 		c := b.try(t, "eat")
-		c.memory = 96 << 20
+		c.memory.Limit = 96 << 20
 		c.begin()
 		log := c.log()
 		end, _, _ := c.ending()
@@ -364,13 +366,8 @@ func (b *bench) memory(t *testing.T) {
 			}
 			end = &runner.Ending{}
 			end.Settle(out)
-		} else {
-			if end.Usage.Peak < 80<<20 || end.Usage.Peak > c.memory+1<<20 { // old kernels count a little more
-				t.Errorf("the highest use was %d bytes", end.Usage.Peak)
-			}
-			if end.Exit == 0 {
-				parents++
-			}
+		} else if end.Exit == 0 {
+			parents++
 		}
 		if end.Memory == 0 || end.Succeeded() {
 			t.Errorf("nobody knows that a child ran out of memory: %+v\n%s", end, log)
@@ -385,7 +382,7 @@ func (b *bench) memory(t *testing.T) {
 // lead to a success, so the runner ends it.
 func (b *bench) starved(t *testing.T) {
 	c := b.try(t, "starve")
-	c.memory = 96 << 20
+	c.memory.Limit = 96 << 20
 	c.step.TimeLimit = 20 * time.Second
 	c.begin()
 	log := c.log()
@@ -398,6 +395,51 @@ func (b *bench) starved(t *testing.T) {
 	}
 }
 
+// limited changes the limit of memory while a step holds some, and then wants more.
+func (b *bench) limited(t *testing.T) {
+	limit := func(limit, swap int64) engine.Memory { return engine.Memory{Limit: limit << 20, Swap: swap << 20} }
+	for name, c := range map[string]struct {
+		holds, files, wants string // in MB
+		before, after       engine.Memory
+		ends                bool
+	}{
+		"larger":                           {holds: "40", wants: "200", before: limit(96, 0), after: limit(300, 0)},
+		"smaller":                          {holds: "40", wants: "200", before: limit(300, 0), after: limit(96, 0), ends: true},
+		"smaller than with its files":      {holds: "40", files: "200", wants: "60", before: limit(400, 0), after: limit(120, 0)},
+		"wants more, and is swapped":       {holds: "40", wants: "200", before: limit(300, 0), after: limit(96, 200)},
+		"holds more, and is swapped":       {holds: "200", wants: "200", before: limit(300, 200), after: limit(96, 200)},
+		"wants more than both":             {holds: "40", wants: "400", before: limit(300, 0), after: limit(96, 96), ends: true},
+		"is swapped from the beginning on": {holds: "200", wants: "200", before: limit(96, 200), after: limit(96, 200)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b.parallel(t)
+			a := b.try(t, "grow", c.holds, cmp.Or(c.files, "0"), c.wants)
+			a.memory = c.before
+			a.begin()
+			a.ready()
+			ctx, cancel := a.context()
+			defer cancel()
+			if use, err := b.engine.Measure(ctx, a.id); err != nil || c.files != "" && use.Memory > c.after.Limit {
+				t.Errorf("with files of %s MB that are on the disk, it uses %d MB, %v", c.files, use.Memory>>20, err)
+			}
+			if err := b.engine.Limit(ctx, a.id, c.after); err != nil {
+				t.Fatal(err)
+			}
+			log := a.log()
+			if c.after.Swap > 0 && strings.Contains(log, "no swap space") {
+				t.Skip("this machine has no swap space, or does not count it")
+			}
+			end, _, _ := a.ending()
+			if end == nil || c.ends != (end.Memory > 0) || c.ends == end.Succeeded() {
+				t.Errorf("got %+v\n%s", end, log)
+			}
+			if end != nil && c.wants == "200" && !c.ends && end.Usage.Held < 190<<20 {
+				t.Errorf("it held 200 MB, and the runner measured %d MB", end.Usage.Held>>20)
+			}
+		})
+	}
+}
+
 // measured looks at an attempt that keeps a processor busy.
 func (b *bench) measured(t *testing.T) {
 	c := b.try(t, "burn", "4s")
@@ -405,9 +447,13 @@ func (b *bench) measured(t *testing.T) {
 	c.ready()
 	ctx, cancel := c.context()
 	defer cancel()
-	use, err := b.engine.Measure(ctx, c.id)
-	if err != nil || use.Processors <= 0 || use.Processors > 2.5 || use.Memory < 1<<20 || use.Memory > c.memory {
-		t.Errorf("it uses %+v, %v", use, err)
+	before, err := b.engine.Measure(ctx, c.id)
+	began := time.Now()
+	time.Sleep(time.Second)
+	after, err2 := b.engine.Measure(ctx, c.id)
+	processors := (after.Processor - before.Processor).Seconds() / time.Since(began).Seconds()
+	if err := errors.Join(err, err2); err != nil || processors <= 0 || processors > 2.5 || after.Memory < 190<<20 || after.Memory > c.memory.Limit {
+		t.Errorf("it holds 200 MB, and uses %+v and then %+v, %v", before, after, err)
 	}
 	if _, err := b.engine.Measure(ctx, "unknown"); !errors.Is(err, engine.ErrUnknown) {
 		t.Errorf("one that does not exist: %v", err)
@@ -726,7 +772,7 @@ func (b *bench) others(t *testing.T) {
 
 func (b *bench) usage(t *testing.T) {
 	c := b.try(t, "burn")
-	c.memory = 512 << 20
+	c.memory.Limit = 512 << 20
 	end, log := c.run()
 	u := end.Usage
 	// How much of two processors it gets depends on what else runs. It knows that itself.
@@ -735,11 +781,11 @@ func (b *bench) usage(t *testing.T) {
 		t.Fatalf("%v: %q", err, log)
 	}
 	if average := u.Processor.Seconds() / u.Duration.Seconds(); (u.Processor-had).Abs() > had/10+300*time.Millisecond ||
-		u.Duration < 2*time.Second || u.Processors < average*0.7 || u.Processors > 2.5 {
+		u.Duration < 2*time.Second || average > 2.5 {
 		t.Errorf("a step had %v of processor time in two seconds, and the runner measured %+v", had, u)
 	}
-	if u.Held < 190<<20 || u.Held > 260<<20 || u.Peak < u.Held {
-		t.Errorf("a step held 200 MB, and the runner measured %d MB, at most %d MB", u.Held>>20, u.Peak>>20)
+	if u.Held < 190<<20 || u.Held > 260<<20 {
+		t.Errorf("a step held 200 MB, and the runner measured %d MB", u.Held>>20)
 	}
 }
 
@@ -772,7 +818,7 @@ func (b *bench) unknown(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), patience)
 	defer cancel()
 	follow := b.engine.Follow(ctx, "unknown", "", func(engine.Entry) error { return nil })
-	begin := b.engine.Begin(ctx, engine.Attempt{ID: "without", From: engine.Source{Environment: "unknown"}, Command: []string{"/x"}, Memory: 64 << 20, Processors: []int{0}, Processes: 10})
+	begin := b.engine.Begin(ctx, engine.Attempt{ID: "without", From: engine.Source{Environment: "unknown"}, Command: []string{"/x"}, Memory: engine.Memory{Limit: 64 << 20}, Processors: []int{0}, Processes: 10})
 	_, talk := b.engine.Talk(ctx, engine.Talk{Environment: "unknown", Command: []string{"/x"}})
 	for name, err := range map[string]error{
 		"Follow": follow, "Begin": begin, "Talk": talk,
@@ -842,7 +888,7 @@ func (b *bench) imageOfAMac(ctx context.Context, t *testing.T) {
 	}
 	c = b.try(t)
 	c.from = engine.Source{Image: "macos:1.0-1A1"} // before an update of the system
-	if err := b.engine.Begin(ctx, engine.Attempt{ID: c.id, From: c.from, Command: []string{"x"}, Memory: 1, Processors: []int{0}, Processes: 1}); !errors.Is(err, engine.ErrUnknown) {
+	if err := b.engine.Begin(ctx, engine.Attempt{ID: c.id, From: c.from, Command: []string{"x"}, Memory: engine.Memory{Limit: 1}, Processors: []int{0}, Processes: 1}); !errors.Is(err, engine.ErrUnknown) {
 		t.Errorf("beginning with a system that is not there: %v", err)
 	}
 }

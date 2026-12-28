@@ -454,13 +454,15 @@ func TestCancel(t *testing.T) {
 func (p *place) waitFor(task, text string) {
 	p.t.Helper()
 	path := filepath.Join(p.dir, "tasks", task)
+	var said []byte
 	for range 600 {
-		if b, err := os.ReadFile(path); err == nil && bytes.Contains(b, []byte(text+"\n")) {
+		var err error
+		if said, err = os.ReadFile(path); err == nil && bytes.Contains(said, []byte(text+"\n")) {
 			return
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	p.t.Fatalf("task %s did not write %q", task, text)
+	p.t.Fatalf("task %s did not write %q, but %q", task, text, said)
 }
 
 // The coordinator is killed while a task runs. The next one goes on with the same attempt.
@@ -489,6 +491,46 @@ func TestTheCoordinatorIsKilled(t *testing.T) {
 		t.Errorf("who watched saw this, and exit code %d:\n%s", c.ProcessState.ExitCode(), out.String())
 	}
 	p.expect(5, []string{lines, "exit code 5"}, "log", "1")
+}
+
+// A command can use the memory that no other one needs, and only as long as that is so.
+func TestMemoryIsLent(t *testing.T) {
+	t.Parallel()
+	p := newPlace(t, "[command.\"touch /cache/second\"]\nmemory = \"64MB\"\n[command.\"touch /cache/first\"]\nmemory = \"64MB\"\n")
+	p.expect(0, nil, "worker", "add", "local", "--memory", "1GB", "--cpus", "3")
+	p.write("show", `m=/sys/fs/cgroup/memory.max; [ -e $m ] || m=/sys/fs/cgroup/memory/memory.limit_in_bytes
+until [ -e /cache/$1 ]; do
+	now=part; [ $(($(cat $m) >> 20)) -lt 900 ] || now=all
+	[ "$now" = "$last" ] || echo $now; last=$now; sleep 0.1
+done`)
+	p.expect(0, nil, "sh", "-c", "touch /cache/first /cache/second")
+	for _, name := range []string{"first", "second"} { // so that it is known how little they need
+		p.expect(0, nil, "sh", "show", name)
+	}
+	p.expect(0, nil, "sh", "-c", "rm /cache/first /cache/second")
+	first, second := p.command("sh", "show", "first"), p.command("sh", "show", "second")
+	var out bytes.Buffer
+	first.Stdout = &out
+	if err := first.Start(); err != nil {
+		t.Fatal(err)
+	}
+	p.waitFor("5", "all")
+	if err := second.Start(); err != nil {
+		t.Fatal(err)
+	}
+	p.waitFor("6", "part")
+	p.expect(0, nil, "touch", "/cache/second")
+	if err := second.Wait(); err != nil {
+		t.Error(err)
+	}
+	time.Sleep(5 * time.Second)
+	p.expect(0, nil, "touch", "/cache/first")
+	if err := first.Wait(); err != nil {
+		t.Error(err)
+	}
+	if got := strings.Fields(out.String()); !slices.Equal(got, []string{"all", "part", "all"}) {
+		t.Errorf("of the memory, the first could use %v", got)
+	}
 }
 
 // Labels say where a command runs, and what the workers do can be seen.

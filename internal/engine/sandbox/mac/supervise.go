@@ -105,6 +105,7 @@ func (s *site) begin(a engine.Attempt) error {
 			return errors.Join(
 				os.WriteFile(filepath.Join(dir, "attempt.json"), text, 0o600),
 				os.WriteFile(filepath.Join(dir, "log"), nil, 0o600),
+				os.WriteFile(filepath.Join(dir, "memory"), sum(a.Memory), 0o600),
 			)
 		}); err != nil {
 			return err
@@ -274,7 +275,7 @@ func (s *site) run(id string, stop <-chan os.Signal, log *logbook) error {
 	if name, ok := strings.CutPrefix(program, runner.Inside.Store+"/"); ok && filepath.IsLocal(name) {
 		program = filepath.Join(places.Store, name)
 	}
-	confines, err := json.Marshal(runner.Confines{Places: places, Memory: a.Memory, Network: a.Network})
+	confines, err := json.Marshal(runner.Confines{Places: places, Memory: s.memoryFile(id), Network: a.Network})
 	if err != nil {
 		return err
 	}

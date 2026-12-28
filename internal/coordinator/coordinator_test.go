@@ -33,7 +33,7 @@ func TestJudgeAttempts(t *testing.T) {
 	for name, c := range map[string]struct {
 		attempts []ledger.Attempt
 		change   func(*plan)
-		want     string // result, again, everything, resend, carry on, interrupted
+		want     string // result, again, resend, carry on, interrupted, or an error
 	}{
 		"nothing yet":                      {nil, nil, "again"},
 		"success":                          {[]ledger.Attempt{done(runner.Ending{})}, nil, "result"},
@@ -48,19 +48,17 @@ func TestJudgeAttempts(t *testing.T) {
 		"the same, but repeatable":         {[]ledger.Attempt{lost(used)}, func(p *plan) { p.repeatable = true }, "again"},
 		"repeatable, but three times":      {[]ledger.Attempt{lost(used), lost(used), lost(used)}, func(p *plan) { p.repeatable = true }, "interrupted"},
 		"success after an interruption":    {[]ledger.Attempt{lost(runner.Network{}), done(runner.Ending{})}, nil, "result"},
-		"more memory than expected":        {[]ledger.Attempt{done(runner.Ending{Memory: 1})}, nil, "everything"},
-		"the same after a packet":          {[]ledger.Attempt{done(runner.Ending{Memory: 1, Network: used})}, nil, "unable"},
-		"the same, but it is repeatable":   {[]ledger.Attempt{done(runner.Ending{Memory: 1, Network: used})}, func(p *plan) { p.repeatable = true }, "everything"},
-		"more than declared, after one":    {[]ledger.Attempt{done(runner.Ending{Memory: 1, Network: used})}, func(p *plan) { p.settings.Memory = 1 << 30 }, "result"},
+		"more memory than there was":       {[]ledger.Attempt{done(runner.Ending{Memory: 1})}, nil, "it ran out of memory with 1 GB, because other steps had the rest. The setting memory in tugg.toml says how much a command needs, and then it always has that"},
+		"more memory than there is":        {[]ledger.Attempt{{State: ledger.Done, Memory: all, Ending: &runner.Ending{Memory: 1}}}, nil, "it ran out of memory with 8 GB, which is all that w can give it"},
+		"more memory, for an environment":  {[]ledger.Attempt{done(runner.Ending{Memory: 1})}, func(p *plan) { p.keep, p.name = "e", "install: x" }, "the environment cannot be made: install: x ran out of memory with 1 GB, because other steps had the rest"},
 		"more memory than declared":        {[]ledger.Attempt{done(runner.Ending{Memory: 1})}, func(p *plan) { p.settings.Memory = 1 << 30 }, "result"},
-		"more memory than there is":        {[]ledger.Attempt{{State: ledger.Done, Memory: all, Ending: &runner.Ending{Memory: 1}}}, nil, "result"},
 		"damaged files":                    {[]ledger.Attempt{done(runner.Ending{Damaged: []string{"x"}})}, nil, "resend"},
 		"stopped while files are resent":   {[]ledger.Attempt{done(runner.Ending{Damaged: []string{"x"}}), {State: ledger.Prepared}}, nil, "carry on, resend"},
 		"files damaged again and again":    {[]ledger.Attempt{done(runner.Ending{Damaged: []string{"x"}}), done(runner.Ending{Damaged: []string{"x"}}), done(runner.Ending{Damaged: []string{"x"}})}, nil, "result"},
 		"environment made and disappeared": {[]ledger.Attempt{done(runner.Ending{})}, func(p *plan) { p.keep = "e" }, "again"},
 		"environment that cannot be made":  {[]ledger.Attempt{done(runner.Ending{Exit: 1})}, func(p *plan) { p.keep = "e" }, "result"},
 	} {
-		p := plan{worker: &worker{Worker: ledger.Worker{Memory: all}}}
+		p := plan{worker: &worker{Worker: ledger.Worker{Name: "w", Memory: all}}}
 		if c.change != nil {
 			c.change(&p)
 		}
@@ -69,8 +67,6 @@ func TestJudgeAttempts(t *testing.T) {
 		switch {
 		case errors.As(err, &interrupted{}):
 			got = "interrupted"
-		case errors.As(err, &unable{}) && strings.Contains(err.Error(), "after it had used the network (192.0.2.1)"):
-			got = "unable"
 		case err != nil:
 			got = err.Error()
 		case v.carryOn != nil && v.again != nil:
@@ -81,8 +77,6 @@ func TestJudgeAttempts(t *testing.T) {
 			got = "result"
 		case v.again != nil:
 			got = "resend"
-		case v.everything:
-			got = "everything"
 		}
 		if got != c.want {
 			t.Errorf("%s: got %s, want %s", name, got, c.want)
@@ -130,8 +124,10 @@ func TestJudge(t *testing.T) {
 }
 
 func TestExpect(t *testing.T) {
-	run := func(held, peak int64, busy float64, killed int64, packets int64) ledger.Attempt {
-		return ledger.Attempt{Ending: &runner.Ending{Memory: killed, Network: runner.Network{Packets: packets}, Usage: runner.Usage{Held: held << 20, Peak: peak << 20, Processors: busy}}}
+	// A run of a minute that held so many MB, kept so many processors busy, and had a limit in which
+	// so many processes were ended.
+	run := func(held int64, busy float64, limit, killed int64) ledger.Attempt {
+		return ledger.Attempt{Memory: limit << 20, Ending: &runner.Ending{Memory: killed, Usage: runner.Usage{Held: held << 20, Duration: time.Minute, Processor: time.Duration(busy * float64(time.Minute))}}}
 	}
 	for name, c := range map[string]struct {
 		runs   []ledger.Attempt
@@ -139,56 +135,65 @@ func TestExpect(t *testing.T) {
 		cpus   int
 		want   need
 	}{
-		"unknown":               {nil, 0, 0, need{2 << 30, 1}},
-		"unknown, declared":     {nil, 6 << 30, 3, need{6 << 30, 3}},
-		"measured":              {[]ledger.Attempt{run(1000, 5000, 3.2, 0, 0), run(500, 900, 1, 0, 0)}, 0, 0, need{(1200 + 256) << 20, 4}},
-		"small":                 {[]ledger.Attempt{run(2, 5, 0.1, 0, 0)}, 0, 0, need{256 << 20, 1}},
-		"used the network":      {[]ledger.Attempt{run(1000, 5000, 1, 0, 9)}, 0, 0, need{6000 << 20, 1}},
-		"ran out of memory":     {[]ledger.Attempt{run(1000, 1000, 1.5, 1, 0), run(500, 500, 1, 0, 0)}, 0, 0, need{0, 2}},
-		"measured after that":   {[]ledger.Attempt{run(3000, 5000, 3.2, 0, 0), run(2000, 2048, 1, 1, 0)}, 0, 0, need{(3600 + 256) << 20, 4}},
-		"fewer than declared":   {[]ledger.Attempt{run(1000, 2000, 1.5, 0, 0)}, 6 << 30, 8, need{6 << 30, 2}},
-		"not more than allowed": {[]ledger.Attempt{run(1000, 2000, 7, 0, 0)}, 0, 2, need{(1200 + 256) << 20, 2}},
+		"unknown":               {nil, 0, 0, need{1 << 30, false, 1}},
+		"unknown, declared":     {nil, 6 << 30, 3, need{6 << 30, true, 3}},
+		"measured":              {[]ledger.Attempt{run(1000, 2.6, 5000, 0), run(500, 1, 5000, 0)}, 0, 0, need{1200 << 20, false, 3}},
+		"small":                 {[]ledger.Attempt{run(2, 0.1, 5000, 0)}, 0, 0, need{256 << 20, false, 1}},
+		"ran out of memory":     {[]ledger.Attempt{run(1000, 1.6, 2000, 1), run(500, 1, 5000, 0)}, 0, 0, need{2400 << 20, false, 2}},
+		"very short":            {[]ledger.Attempt{{Ending: &runner.Ending{Usage: runner.Usage{Held: 500 << 20, Duration: 5 * time.Millisecond, Processor: 9 * time.Millisecond}}}}, 0, 0, need{600 << 20, false, 1}},
+		"never came to run":     {[]ledger.Attempt{{Memory: 1 << 30, Ending: &runner.Ending{Problem: "x"}}}, 0, 0, need{1 << 30, false, 1}},
+		"declared":              {[]ledger.Attempt{run(1000, 1.6, 5000, 0)}, 6 << 30, 8, need{6 << 30, true, 2}},
+		"not more than allowed": {[]ledger.Attempt{run(1000, 7, 5000, 0)}, 0, 2, need{1200 << 20, false, 2}},
 	} {
-		if got := expect(c.runs, c.memory, c.cpus); got != c.want {
+		got := expect(c.runs, api.Settings{Memory: c.memory, CPUs: c.cpus})
+		if (got.memory-c.want.memory)>>20 != 0 || got.declared != c.want.declared || got.processors != c.want.processors {
 			t.Errorf("%s: got %+v, want %+v", name, got, c.want)
 		}
 	}
 }
 
+// alone is a worker whose engine nobody asks anything.
+func alone(t *testing.T, memory int64, processors int) *worker {
+	c := &Coordinator{ctx: t.Context()}
+	return newWorker(c, ledger.Worker{Name: "w", Memory: memory, Processors: processors})
+}
+
 func TestRoom(t *testing.T) {
-	r := newRoom(10, 4)
+	const gb = 1 << 30
+	w := alone(t, 10*gb, 4)
+	r := w.room
 	nobody := func() {}
+	declared := func(memory int64, processors int) need { return need{memory * gb, true, processors} }
 	get := func(n need) *claim {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
-		c := &claim{}
+		c := &claim{wants: w}
 		if err := r.claim(ctx, c, n, time.Minute, nobody); err != nil {
 			t.Fatal(err)
 		}
 		return c
 	}
-	a, b := get(need{4, 2}), get(need{4, 1})
-	if a.share.memory != 4 || !slices.Equal(a.share.processors, []int{0, 1}) || !slices.Equal(a.share.spare, []int{2, 3}) ||
+	a, b := get(declared(4, 2)), get(declared(4, 1))
+	if r.has(a) != 4*gb || !slices.Equal(a.share.processors, []int{0, 1}) || !slices.Equal(a.share.spare, []int{2, 3}) ||
 		!slices.Equal(b.share.processors, []int{2}) || !slices.Equal(b.share.spare, []int{3}) {
 		t.Errorf("got %+v and %+v", a.share, b.share)
 	}
-	// A step that needs an unknown amount waits until it is alone. A small one behind it does not
-	// pass it.
+	// A large step waits until there is room for it. A small one behind it does not pass it.
 	order := make(chan string, 2)
-	all := &claim{}
+	large := &claim{wants: w}
 	go func() {
-		if err := r.claim(t.Context(), all, need{}, time.Minute, func() { order <- "waiting" }); err != nil || all.share.memory != 10 || len(all.share.processors) != 4 {
-			t.Errorf("got %+v, %v", all.share, err)
+		if err := r.claim(t.Context(), large, declared(10, 0), time.Minute, func() { order <- "waiting" }); err != nil || r.has(large) != 10*gb || len(large.share.processors) != 4 {
+			t.Errorf("got %+v, %v", large.share, err)
 		}
-		order <- "all"
+		order <- "large"
 	}()
 	if got := <-order; got != "waiting" {
 		t.Fatal(got)
 	}
 	ctx, cancel := context.WithTimeoutCause(t.Context(), 50*time.Millisecond, errCanceled)
 	defer cancel()
-	if err := r.claim(ctx, &claim{}, need{1, 1}, 0, nobody); !errors.Is(err, errCanceled) {
+	if err := r.claim(ctx, &claim{wants: w}, declared(1, 1), 0, nobody); !errors.Is(err, errCanceled) {
 		t.Errorf("a small step passed a large one that waits: %v", err)
 	}
 	r.release(a)
@@ -202,25 +207,21 @@ func TestRoom(t *testing.T) {
 		t.Error("it can be closed while steps run")
 	}
 	r.release(b)
-	if got := <-order; got != "all" {
+	if got := <-order; got != "large" {
 		t.Fatal(got)
 	}
-	r.release(all)
+	r.release(large)
 	// More than there is becomes all there is.
-	r.release(get(need{99, 99}))
-	before := &claim{}
-	r.occupy(before, 9)
-	if err := r.claim(ctx, &claim{}, need{2, 1}, 0, nobody); err == nil {
+	r.release(get(declared(99, 99)))
+	before := &claim{wants: w}
+	r.occupy(before, need{memory: 9 * gb}, 0, 9*gb, false)
+	if err := r.claim(ctx, &claim{wants: w}, declared(2, 1), 0, nobody); err == nil {
 		t.Error("the memory of a step from before a restart was given away")
 	}
 	r.release(before)
-	last := get(need{10, 1})
-	if last.share.memory != 10 {
-		t.Errorf("got %+v", last.share)
-	}
-	r.release(last)
-	limited := &claim{most: 3}
-	if err := r.claim(t.Context(), limited, need{1, 2}, 0, nobody); err != nil || !slices.Equal(limited.share.spare, []int{2}) {
+	r.release(get(declared(10, 1)))
+	limited := &claim{wants: w, most: 3}
+	if err := r.claim(t.Context(), limited, declared(1, 2), 0, nobody); err != nil || !slices.Equal(limited.share.spare, []int{2}) {
 		t.Errorf("with a limit of 3, it got %+v, %v", limited.share, err)
 	}
 	r.release(limited)
@@ -229,29 +230,85 @@ func TestRoom(t *testing.T) {
 	}
 }
 
+// Nothing records how much a step has while it only gets its files. So after a restart, others can have
+// some of what its record says.
+func TestAStepThatHadNotBegunAtARestart(t *testing.T) {
+	const gb = 1 << 30
+	w := alone(t, 10*gb, 4)
+	w.room.background = func(func(context.Context)) {} // nobody divides it again meanwhile
+	c, other := &claim{wants: w}, &claim{wants: w}
+	w.room.occupy(other, need{memory: gb}, time.Hour, 9*gb, true)
+	w.room.occupy(c, need{memory: gb}, time.Hour, 10*gb, false)
+	if begins := w.room.begin(c).Limit; begins != gb {
+		t.Errorf("it begins with %.1f of 10 GB, while another one has 9", float64(begins)/gb)
+	}
+}
+
+// What nobody keeps is lent, in equal parts, to those that have not said what they need.
+func TestShares(t *testing.T) {
+	const gb = 1 << 30
+	mac := alone(t, 8*gb, 8) // containers have 8 GB of the 18 that the Mac gives
+	account, other := alone(t, 18*gb, 8), alone(t, 18*gb, 8)
+	account.share(mac)
+	other.share(mac)
+	step := func(w *worker, keeps, held int64, declared bool) *claim {
+		return &claim{wants: w, need: need{keeps * gb, declared, 1}, held: held * gb}
+	}
+	const more = moreMemory
+	for name, c := range map[string]struct {
+		claims []*claim
+		want   []int64
+	}{
+		"one has all":                            {[]*claim{step(account, 1, 0, false)}, []int64{18 * gb}},
+		"one container has all of the engine":    {[]*claim{step(mac, 1, 0, false)}, []int64{8 * gb}},
+		"what is declared is neither more":       {[]*claim{step(mac, 2, 0, true)}, []int64{2 * gb}},
+		"nor less":                               {[]*claim{step(mac, 2, 0, true), step(mac, 1, 3, false)}, []int64{2 * gb, 6 * gb}},
+		"half for each":                          {[]*claim{step(mac, 1, 0, false), step(mac, 1, 0, false)}, []int64{4 * gb, 4 * gb}},
+		"one uses more":                          {[]*claim{step(mac, 1, 4, false), step(mac, 1, 0, false)}, []int64{4*gb + more + (3*gb-more)/2, 1*gb + (3*gb-more)/2}},
+		"the accounts get what containers leave": {[]*claim{step(mac, 1, 0, false), step(account, 1, 0, false), step(other, 1, 0, false)}, []int64{6 * gb, 6 * gb, 6 * gb}},
+		"the engine has less than the others":    {[]*claim{step(mac, 5, 0, false), step(mac, 1, 0, false), step(account, 1, 0, false)}, []int64{6 * gb, 2 * gb, 10 * gb}},
+		"too much for the engine":                {[]*claim{step(mac, 5, 0, false), step(mac, 4, 0, true)}, nil},
+		"too much for the Mac":                   {[]*claim{step(account, 9, 9, false), step(other, 1, 9, false)}, nil},
+		"nobody keeps more than there is":        {[]*claim{step(account, 1, 18, false)}, []int64{18 * gb}},
+	} {
+		got := mac.room.shares(c.claims)
+		if (got == nil) != (c.want == nil) {
+			t.Errorf("%s: got %v", name, got)
+			continue
+		}
+		for i, want := range c.want {
+			if share := got[c.claims[i]]; share != want {
+				t.Errorf("%s: number %d has %.2f GB, want %.2f", name, i, float64(share)/gb, float64(want)/gb)
+			}
+		}
+	}
+}
+
 func TestWhenThereIsRoom(t *testing.T) {
-	r := newRoom(10, 4)
+	const gb = 1 << 30
+	w := alone(t, 10*gb, 4)
+	r := w.room
 	for _, c := range []struct {
 		n     need
 		takes time.Duration
-	}{{need{4, 1}, 3 * time.Minute}, {need{5, 1}, time.Minute}} {
-		if err := r.claim(t.Context(), &claim{}, c.n, c.takes, func() {}); err != nil {
+	}{{need{4 * gb, true, 1}, 3 * time.Minute}, {need{5 * gb, false, 1}, time.Minute}} { // the second one is lent the rest
+		if err := r.claim(t.Context(), &claim{wants: w}, c.n, c.takes, func() {}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	other := &claim{need: need{1, 1}, takes: 10 * time.Minute}
+	other := &claim{wants: w, need: need{gb, false, 1}, takes: 10 * time.Minute}
 	for name, c := range map[string]struct {
 		n     need
 		ahead []*claim
 		want  time.Duration
 	}{
-		"it fits":                        {need{1, 2}, nil, 0},
-		"after the short one":            {need{5, 1}, nil, time.Minute},
-		"after both":                     {need{}, nil, 3 * time.Minute},
-		"one before it takes the place":  {need{1, 1}, []*claim{other}, time.Minute},
-		"after both and one before that": {need{}, []*claim{other}, 13 * time.Minute},
+		"it fits":                        {need{gb, false, 2}, nil, 0},
+		"after the short one":            {need{5 * gb, false, 1}, nil, time.Minute},
+		"after both":                     {need{10 * gb, false, 0}, nil, 3 * time.Minute},
+		"one before it takes the place":  {need{gb, false, 1}, []*claim{other}, time.Minute},
+		"after both and one before that": {need{10 * gb, false, 0}, []*claim{other}, 13 * time.Minute},
 	} {
-		if got := r.when(c.n, c.ahead); (got-c.want).Abs() > time.Second || (got == 0) != (c.want == 0) {
+		if got := r.when(w, c.n, c.ahead); (got-c.want).Abs() > time.Second || (got == 0) != (c.want == 0) {
 			t.Errorf("%s: there is room in %v, want %v", name, got, c.want)
 		}
 	}

@@ -96,7 +96,7 @@ type trial struct {
 	id       string
 	step     runner.Step
 	from     engine.Source
-	memory   int64
+	memory   engine.Memory
 	offline  bool
 	writable bool // the store
 	files    map[string][]byte
@@ -108,7 +108,7 @@ type trial struct {
 // try prepares an attempt that runs the probe in an image that has nothing else.
 func (b *bench) try(t *testing.T, args ...string) *trial {
 	c := &trial{
-		bench: b, t: t, id: fmt.Sprintf("attempt-%d", b.count.Add(1)), memory: 256 << 20,
+		bench: b, t: t, id: fmt.Sprintf("attempt-%d", b.count.Add(1)), memory: engine.Memory{Limit: 256 << 20},
 		from: engine.Source{Environment: runnerEnvironment},
 		step: runner.Step{Command: append([]string{"./probe"}, args...), TimeLimit: time.Minute, LogLimit: 64 << 20},
 	}

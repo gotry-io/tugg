@@ -121,12 +121,12 @@ func (c *Coordinator) resume() error {
 	// What runs already keeps its room before any task that waits looks for some.
 	there := map[int64]*claim{}
 	for _, record := range open {
-		name, err := c.ledger.Where(record.ID)
+		going, err := c.ledger.Going(record.ID)
 		if err != nil {
 			return err
 		}
-		if w := c.workers[name]; w != nil {
-			there[record.ID] = &claim{wants: w}
+		if w := c.workers[going.Worker]; w != nil {
+			there[record.ID] = &claim{wants: w, need: need{memory: going.Memory}, limit: going.Memory}
 			w.room.expect(there[record.ID])
 		}
 	}
@@ -189,7 +189,10 @@ func (c *Coordinator) start(record api.Task, r api.Request, there *claim) error 
 	}
 	t := &task{c: c, record: record, request: r, journal: j, there: there}
 	if there != nil {
+		room := there.wants.room // in which others see it already
+		room.mu.Lock()
 		there.task = t
+		room.mu.Unlock()
 	}
 	t.ctx, t.cancel = context.WithCancelCause(c.ctx)
 	c.mu.Lock()

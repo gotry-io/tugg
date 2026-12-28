@@ -4,46 +4,57 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"sync"
 	"time"
 
+	"github.com/gotry-io/tugg/internal/api"
+	"github.com/gotry-io/tugg/internal/engine"
 	"github.com/gotry-io/tugg/internal/ledger"
 )
 
 // A room is what a worker's owner gives to tugg. Steps get parts of it, in the order in which
-// they asked.
+// they asked. On a Mac, its containers and its accounts are workers that share one room.
 type room struct {
 	mu         sync.Mutex
-	memory     int64 // free
-	allMemory  int64
+	memory     int64    // for all workers of the room together
 	processors []bool   // taken
 	coming     []*claim // have chosen this worker, and see to their environment first
 	queue      []*claim
 	running    []*claim
 	shut       bool // nobody can choose this worker
 	accounts   int  // of a Mac, for steps on its own system
+
+	background func(do func(context.Context)) // runs something beside, until the coordinator stops
+	dividing   bool                           // somebody does that at the moment
+	hurry      chan struct{}                  // it has to be done again now
 }
 
-// What is set aside for a step that never ran: enough for most, and so little that several of them
-// run side by side. It also gets the processors that nobody else has.
 const (
-	usualMemory     = 2 << 30
+	// What is set aside for a step that never ran. It also gets what nobody else needs.
+	usualMemory     = 1 << 30
 	usualProcessors = 1
+
+	// moreMemory is what a step keeps beyond what it uses at the moment, so that it can go on growing
+	// until the memory is divided again. No step has less.
+	moreMemory  = 256 << 20
+	slight      = 64 << 20 // is no reason to change a limit
+	divideEvery = 2 * time.Second
+	divideTime  = 10 * time.Second // for a worker to answer meanwhile
 )
 
-// A need is what a step asks for. Zero memory stands for all of it: the step has run out of what it
-// had, and nobody knows how much it uses.
+// A need is what a step asks for.
 type need struct {
 	memory     int64
-	processors int // zero stands for all
+	declared   bool // the memory, by the project. It belongs to the step from its beginning to its end
+	processors int  // zero stands for all
 }
 
-// A share is what a step got. The processors are set aside for it. The spare ones were free when
+// A share is which processors a step got. They are set aside for it. The spare ones were free when
 // it started, and it may use them too, until a later step gets them and both do.
 type share struct {
-	memory     int64
 	processors []int
 	spare      []int
 }
@@ -60,6 +71,11 @@ type claim struct {
 	share   share
 	since   time.Time // when it got its share
 	attempt int64
+
+	limit  int64 // the memory that it can use now, which can include some that is lent to it
+	held   int64 // what it used when somebody looked last
+	begun  bool  // from here on, the engine has to be told of another limit
+	unsure bool  // the engine may have a smaller limit than this one
 }
 
 // left says how much longer a step runs, as far as anyone can tell.
@@ -67,8 +83,27 @@ func (c *claim) left() time.Duration {
 	return max(c.takes-time.Since(c.since), c.takes/10, time.Second)
 }
 
-func newRoom(memory int64, processors int) *room {
-	return &room{memory: memory, allMemory: memory, processors: make([]bool, processors)}
+// keeps is the memory of a step that nobody else gets. The rest of its limit is lent, if there is
+// more. Nobody keeps more than there is.
+func (c *claim) keeps() int64 {
+	memory := c.memory
+	if !c.declared && c.held > 0 {
+		memory = max(memory, c.held+moreMemory)
+	}
+	return min(memory, c.wants.Memory)
+}
+
+// allowed is a limit as an engine needs it. What a step has not declared is a guess, so when it needs
+// more, it gets slower first: half as much again can be swapped out.
+func (c *claim) allowed(limit int64) engine.Memory {
+	if c.declared {
+		return engine.Memory{Limit: limit}
+	}
+	return engine.Memory{Limit: limit, Swap: limit / 2}
+}
+
+func newRoom(memory int64, processors int, background func(func(context.Context))) *room {
+	return &room{memory: memory, processors: make([]bool, processors), background: background, hurry: make(chan struct{}, 1)}
 }
 
 func (r *room) free() int {
@@ -81,28 +116,102 @@ func (r *room) free() int {
 	return n
 }
 
-// size is what a need comes to here. Nobody gets more than there is.
-func (r *room) size(n need) (memory int64, processors int) {
-	memory, processors = n.memory, n.processors
-	if memory == 0 || memory > r.allMemory {
-		memory = r.allMemory
+// wanted is how many processors a need comes to here. Nobody gets more than there are.
+func (r *room) wanted(n need) int {
+	if n.processors == 0 {
+		return len(r.processors)
 	}
-	if processors == 0 || processors > len(r.processors) {
-		processors = len(r.processors)
-	}
-	return memory, processors
+	return min(n.processors, len(r.processors))
 }
 
-// serve gives the first in the queue what it needs, as long as that is there. Must be called
-// with mu held.
-func (r *room) serve() {
-	for len(r.queue) > 0 {
-		c := r.queue[0]
-		memory, processors := r.size(c.need)
-		if len(r.running) >= maxSteps || memory > r.memory || processors > r.free() {
-			return
+// fit says whether there is enough memory for what these steps keep.
+func (r *room) fit(claims []*claim) bool {
+	all, on := int64(0), map[*worker]int64{}
+	for _, c := range claims {
+		all += c.keeps()
+		on[c.wants] += c.keeps()
+		if on[c.wants] > c.wants.Memory { // the engine for containers can have less than its Mac
+			return false
 		}
-		c.share.memory = memory
+	}
+	return all <= r.memory
+}
+
+// shares says how much memory each of these steps can use: what it keeps, and an equal part of what
+// nobody keeps. That is lent to those that have not declared what they need. There are no shares if
+// the memory is not enough.
+func (r *room) shares(claims []*claim) map[*claim]int64 {
+	if !r.fit(claims) {
+		return nil
+	}
+	type borrowers struct {
+		free   int64
+		claims []*claim
+	}
+	all, on, free, borrowing := map[*claim]int64{}, map[*worker]*borrowers{}, r.memory, 0
+	for _, c := range claims {
+		if on[c.wants] == nil {
+			on[c.wants] = &borrowers{free: c.wants.Memory}
+		}
+		all[c] = c.keeps()
+		free -= all[c]
+		on[c.wants].free -= all[c]
+		if !c.declared {
+			on[c.wants].claims = append(on[c.wants].claims, c)
+			borrowing++
+		}
+	}
+	// Those whose worker has the least for each come first, so that the others get what is left.
+	groups := slices.DeleteFunc(slices.Collect(maps.Values(on)), func(b *borrowers) bool { return len(b.claims) == 0 })
+	slices.SortFunc(groups, func(a, b *borrowers) int {
+		return cmp.Compare(a.free/int64(len(a.claims)), b.free/int64(len(b.claims)))
+	})
+	for _, group := range groups {
+		each := min(free/int64(borrowing), group.free/int64(len(group.claims)))
+		for _, c := range group.claims {
+			all[c] += each
+			free -= each
+			borrowing--
+		}
+	}
+	return all
+}
+
+// unlimited is the memory on a worker that is in no step's limit. After a restart, there are steps that
+// run and have not come yet.
+func (r *room) unlimited(on *worker) int64 {
+	free, there := r.memory, on.Memory
+	for _, c := range slices.Concat(r.running, r.coming) {
+		free -= c.limit
+		if c.wants == on {
+			there -= c.limit
+		}
+	}
+	return min(free, there)
+}
+
+// next is the first in the queue, if a step more can run and there are processors for it.
+func (r *room) next() *claim {
+	if len(r.queue) == 0 || len(r.running) >= maxSteps || r.wanted(r.queue[0].need) > r.free() {
+		return nil
+	}
+	return r.queue[0]
+}
+
+// serve gives the first in the queue what they need, as long as that is there, and says whether
+// anybody got something. What is lent to others is not there. Must be called with mu held.
+func (r *room) serve() (served bool) {
+	for {
+		c := r.next()
+		if c == nil {
+			return served
+		}
+		free := r.unlimited(c.wants)
+		if c.keeps() > free {
+			return served
+		}
+		c.limit = max(c.keeps(), min(r.shares(append(slices.Clone(r.running), c))[c], free))
+		processors := r.wanted(c.need)
 		for i := range r.processors {
 			switch {
 			case r.processors[i]:
@@ -113,26 +222,164 @@ func (r *room) serve() {
 				c.share.spare = append(c.share.spare, i)
 			}
 		}
-		r.memory -= memory
 		c.since = time.Now()
 		r.running = append(r.running, c)
 		r.queue = r.queue[1:]
 		close(c.granted)
+		served = true
 	}
 }
 
-// claim waits for room. waiting is called if there is none at once.
+// keepDivided divides the memory again and again as long as several steps share it or one waits for
+// it. When one is left, it gets all of it. Must be called with mu held.
+func (r *room) keepDivided() {
+	needed := func() bool {
+		return len(r.queue) > 0 || len(r.running) > 1 || slices.ContainsFunc(r.running, func(c *claim) bool { return c.unsure })
+	}
+	if r.dividing {
+		select {
+		case r.hurry <- struct{}{}:
+		default:
+		}
+		return
+	}
+	if !needed() {
+		return
+	}
+	r.dividing = true
+	r.background(func(ctx context.Context) {
+		for {
+			r.divide(ctx)
+			r.mu.Lock()
+			if !needed() || ctx.Err() != nil {
+				r.dividing = false
+				r.mu.Unlock()
+				return
+			}
+			r.mu.Unlock()
+			select {
+			case <-r.hurry:
+			case <-time.After(divideEvery):
+			case <-ctx.Done():
+			}
+		}
+	})
+}
+
+// plan says how the memory is to be divided, so that the next in the queue gets something if it can.
+func (r *room) plan() (shares map[*claim]int64, next *claim) {
+	if next = r.next(); next != nil {
+		if shares = r.shares(append(slices.Clone(r.running), next)); shares != nil {
+			return shares, next
+		}
+	}
+	return r.shares(r.running), nil
+}
+
+// divide looks at what the steps use now and changes their limits. All limits together are never more
+// than there is, also when a worker stops answering in between: first some get less, and then others
+// get more. A step gets less only when it is known what it uses.
+//
+// When the coordinator stops, its tasks give their claims back and their steps go on. So nobody gets
+// anything from then on.
+func (r *room) divide(coordinator context.Context) {
+	ctx, cancel := context.WithTimeout(coordinator, divideTime)
+	defer cancel()
+	seen := r.look(ctx)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for more := true; more && coordinator.Err() == nil; more = r.serve() {
+		shares, next := r.plan()
+		r.limit(ctx, shares, func(c *claim, share int64) bool {
+			return share < c.limit && (seen[c] || !c.begun) && (next != nil || c.limit-share > slight)
+		})
+	}
+	if coordinator.Err() != nil {
+		return
+	}
+	shares, _ := r.plan()
+	r.limit(ctx, shares, func(c *claim, share int64) bool {
+		return share-c.limit > slight || c.unsure && share >= c.limit
+	})
+}
+
+// look asks what each step uses that can have something lent, and says of which it is known.
+func (r *room) look(ctx context.Context) map[*claim]bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	seen := map[*claim]bool{}
+	var asking sync.WaitGroup
+	for _, c := range r.running {
+		if c.declared || !c.begun {
+			continue
+		}
+		on, attempt := c.wants, c.attempt
+		asking.Go(func() {
+			use, err := on.measure(ctx, attempt)
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			if err == nil {
+				c.held, seen[c] = use.Memory, true
+			}
+		})
+	}
+	r.without(asking.Wait)
+	return seen
+}
+
+// without does something that takes a while without mu, which has to be held before.
+func (r *room) without(do func()) {
+	r.mu.Unlock()
+	defer r.mu.Lock()
+	do()
+}
+
+// limit gives those steps their share for which that is right, and waits for their engines. Must be
+// called with mu held, which others have meanwhile.
+func (r *room) limit(ctx context.Context, shares map[*claim]int64, right func(c *claim, share int64) bool) {
+	var asking sync.WaitGroup
+	for c, share := range shares {
+		if !slices.Contains(r.running, c) || !right(c, share) {
+			continue
+		}
+		more := share >= c.limit
+		if more {
+			share = min(share, c.limit+max(0, r.unlimited(c.wants)))
+			c.limit = share
+		}
+		if !c.begun {
+			c.limit = share
+			continue
+		}
+		on, attempt, memory := c.wants, c.attempt, c.allowed(share)
+		asking.Go(func() {
+			err := on.limit(ctx, attempt, memory, more)
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			if c.unsure = err != nil; err == nil && !more {
+				c.limit = share
+			}
+		})
+	}
+	r.without(asking.Wait)
+}
+
+// claim waits for room. waiting is called if there is none within a moment.
 func (r *room) claim(ctx context.Context, c *claim, n need, takes time.Duration, waiting func()) error {
 	r.mu.Lock()
 	c.need, c.takes, c.share, c.granted = n, takes, share{}, make(chan struct{})
+	c.limit, c.held, c.begun, c.unsure = 0, 0, false, false
 	r.coming = without(r.coming, c)
 	r.queue = append(r.queue, c)
 	r.serve()
+	r.keepDivided()
 	r.mu.Unlock()
 	select {
 	case <-c.granted:
-	default:
+		return nil
+	case <-time.After(tick):
 		waiting()
+	case <-ctx.Done():
 	}
 	select {
 	case <-c.granted:
@@ -143,15 +390,40 @@ func (r *room) claim(ctx context.Context, c *claim, n need, takes time.Duration,
 	}
 }
 
-// occupy counts a step that runs already, from before a restart. Which processors it has is not
+// occupy counts a step from before a restart. Its limit is recorded if it had begun. If not, others can
+// have got what it did not keep, and it begins with what it keeps. Which processors it has is not
 // recorded, so it takes none away from others.
-func (r *room) occupy(c *claim, memory int64) {
+func (r *room) occupy(c *claim, n need, takes time.Duration, limit int64, begun bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	c.share.memory, c.since = memory, time.Now()
-	r.memory -= memory
+	c.need, c.takes, c.limit, c.since = n, takes, limit, time.Now()
+	c.begun, c.unsure = begun, begun && !n.declared
+	if !begun {
+		c.limit = c.keeps()
+	}
 	r.coming = without(r.coming, c)
+	for _, one := range r.coming {
+		if one.task == c.task { // c is what was known to run of this task, and its command comes later
+			one.limit, one.memory = 0, usualMemory
+		}
+	}
 	r.running = append(r.running, c)
+	r.keepDivided()
+}
+
+// begin says which limit a step begins with. The engine learns of each later change.
+func (r *room) begin(c *claim) engine.Memory {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c.begun = true
+	return c.allowed(c.limit)
+}
+
+// has is the limit of a step now.
+func (r *room) has(c *claim) int64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return c.limit
 }
 
 // release gives back what a claim has, or takes it out of the queue. A second time has no effect.
@@ -159,13 +431,13 @@ func (r *room) release(c *claim) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if slices.Contains(r.running, c) {
-		r.memory += c.share.memory
 		for _, p := range c.share.processors {
 			r.processors[p] = false
 		}
 	}
 	r.coming, r.queue, r.running = without(r.coming, c), without(r.queue, c), without(r.running, c)
 	r.serve()
+	r.keepDivided()
 }
 
 // expect keeps room for a claim that comes later, after its environment was made. It says
@@ -208,28 +480,30 @@ func without(all []*claim, c *claim) []*claim {
 }
 
 // when says how long it takes until there is room for a step, behind those that came before it.
-// Zero means that there is room now.
-func (r *room) when(n need, ahead []*claim) time.Duration {
+// Zero means that there is room now. What is lent counts as free, because it is taken back.
+func (r *room) when(on *worker, n need, ahead []*claim) time.Duration {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	ahead = slices.Concat(r.coming, r.queue, ahead)
-	memory, processors := r.size(n)
-	var before time.Duration
-	for _, c := range ahead {
-		m, p := r.size(c.need)
-		memory, processors, before = memory+m, processors+p, before+c.takes
+	all := append(slices.Concat(r.coming, r.queue, ahead), &claim{need: n, wants: on})
+	processors, before := 0, time.Duration(0)
+	for _, c := range all {
+		processors, before = processors+r.wanted(c.need), before+c.takes
 	}
-	freeMemory, freeProcessors := r.memory, r.free()
-	if len(r.running)+len(ahead) < maxSteps && memory <= freeMemory && processors <= freeProcessors {
+	fit := func(beside []*claim) bool {
+		free := len(r.processors)
+		for _, c := range beside {
+			free -= len(c.share.processors)
+		}
+		return len(beside)+len(all) <= maxSteps && processors <= free && r.fit(slices.Concat(beside, all))
+	}
+	if fit(r.running) {
 		return 0
 	}
 	running := slices.Clone(r.running)
 	slices.SortFunc(running, func(a, b *claim) int { return int(a.left() - b.left()) })
 	var last time.Duration
-	for _, c := range running {
-		last = c.left()
-		freeMemory, freeProcessors = freeMemory+c.share.memory, freeProcessors+len(c.share.processors)
-		if memory <= freeMemory && processors <= freeProcessors {
+	for i, c := range running {
+		if last = c.left(); fit(running[i+1:]) {
 			return last
 		}
 	}
@@ -286,51 +560,41 @@ func (r *room) turn(w *worker, ahead []*claim) (wait time.Duration) {
 	return wait
 }
 
-// use says how much memory is free, and what runs, the oldest first.
+// use says how much memory no step keeps, and what runs, the oldest first.
 func (r *room) use() (free int64, running []claim) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	free = r.memory
 	for _, c := range r.running {
+		free -= c.keeps()
 		running = append(running, *c)
 	}
-	return r.memory, running
+	return max(0, free), running
 }
 
-// expect says what a step needs, from what its last runs used, the newest first.
-func expect(runs []ledger.Attempt, declaredMemory int64, declaredCPUs int) need {
-	n := need{memory: declaredMemory, processors: declaredCPUs}
-	var held, peak int64
+// expect says what a step needs, from what its last runs used.
+func expect(runs []ledger.Attempt, s api.Settings) need {
+	var held int64
 	var busy float64
-	network := false
 	for _, a := range runs {
 		u := a.Ending.Usage
-		held, peak, busy = max(held, u.Held), max(peak, u.Peak), max(busy, u.Processors)
-		network = network || a.Ending.Network.Used()
-	}
-	if len(runs) == 0 {
-		return need{memory: cmp.Or(n.memory, usualMemory), processors: cmp.Or(n.processors, usualProcessors)}
-	}
-	if n.memory == 0 && peak > 0 && runs[0].Ending.Memory == 0 {
-		// The highest use counts files that the kernel keeps in memory and could give up. The
-		// other number does not, but may have missed a short moment. A step that used the
-		// network is not run again when it runs out, so it gets the larger amount.
-		const spare = 256 << 20
-		n.memory = max(min(held*6/5+spare, peak*6/5), spare)
-		if network {
-			n.memory = max(peak*6/5, spare)
+		held = max(held, u.Held)
+		if a.Ending.Memory > 0 { // it needs more than it had
+			held = max(held, a.Memory)
+		}
+		if u.Duration > time.Second { // a shorter run is mostly its start
+			busy = max(busy, u.Processor.Seconds()/u.Duration.Seconds())
 		}
 	}
-	if used := max(1, int(math.Ceil(busy))); n.processors == 0 || used < n.processors {
-		n.processors = used
+	n := need{memory: usualMemory, processors: cmp.Or(s.CPUs, usualProcessors)}
+	if held > 0 {
+		n.memory = max(held/5*6, moreMemory)
 	}
-	return n
-}
-
-// on is the need on a worker. If the step has not run there, its caches are empty, and filling them
-// can take more memory than using them.
-func (n need) on(ranHere bool, declaredMemory int64) need {
-	if !ranHere && declaredMemory == 0 && n.memory > 0 {
-		n.memory = max(n.memory, usualMemory)
+	if s.Memory > 0 {
+		n.memory, n.declared = s.Memory, true
+	}
+	if used := max(1, int(math.Round(busy))); len(runs) > 0 && (s.CPUs == 0 || used < s.CPUs) {
+		n.processors = used
 	}
 	return n
 }

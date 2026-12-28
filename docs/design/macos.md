@@ -44,7 +44,7 @@ A project has one environment, so a repository with an app and a server gets a `
 ## What a worker offers
 
 ```bash
-tugg worker add mac.example.com --macos 1
+tugg worker add mac.example.com --macos
 ```
 
 A Mac with Apple silicon can run containers, steps on itself, or both. Nobody has to say which: tugg looks when it adds the worker, and writes it down.
@@ -57,13 +57,13 @@ A Mac with Apple silicon can run containers, steps on itself, or both. Nobody ha
 
 `tugg status` and `tugg worker list` show it, and a task goes only to workers that have what it needs. If none has, it ends at once and says what is missing. A Mac with neither the Command Line Tools nor an Xcode has no compiler and no Git, so it is not accepted.
 
-**Accounts.** Steps on macOS run under accounts that are only for them, called `tugg`, `tugg2` and so on. `--macos` says how many. Those that are missing are made at that moment: tugg shows the script, and `sudo` asks for the password of an administrator, which tugg does not see. Nothing later needs these rights. An account is no administrator, is not shown at the login window, and is not in the group `staff`, whose members can read much of the other home directories. Only the owner's SSH key opens it. Its shell is `/bin/sh`: tugg reaches the account over SSH, outside the sandbox, and zsh would run what a step has written to `~/.zshenv` each time.
+**Accounts.** Steps on macOS run under accounts that are only for them, called `tugg`, `tugg2` and so on. There are four, so four steps can run at once if the memory is enough; `--macos 2` makes two. Those that are missing are made at that moment: tugg shows the script, and `sudo` asks for the password of an administrator, which tugg does not see. Nothing later needs these rights. An account is no administrator, is not shown at the login window, and is not in the group `staff`, whose members can read much of the other home directories. Only the owner's SSH key opens it. Its shell is `/bin/sh`: tugg reaches the account over SSH, outside the sandbox, and zsh would run what a step has written to `~/.zshenv` each time.
 
 **An account runs one step at a time,** and further ones wait. Two steps under one account would share a home directory, and the processes that one leaves behind could not be told from those of the other. An account that has nothing to do takes about 20 MB of disk.
 
 Accounts are made beforehand and not for each step, because that would need the rights of an administrator all the time. Each step still finds a clean one. Nix does the same with its build users.
 
-**The accounts and the Docker of a Mac are one worker** with one amount of memory. What its owner gives holds for all of them together, so a step on macOS waits for a container that needs the memory, and the other way round.
+**The accounts and the Docker of a Mac are one worker** with [one amount of memory](assignment.md#side-by-side-on-one-machine). What its owner gives holds for all of them together, so a step on macOS waits for a container that needs the memory, and the other way round.
 
 Removing the worker deletes what tugg has placed under the accounts. The accounts themselves stay, since macOS can refuse to delete them over SSH. tugg says how the owner deletes them.
 
@@ -72,7 +72,7 @@ Removing the worker deletes what tugg has placed under the accounts. The account
 1. The step gets a copy of its environment. Copies share their disk with the original until they write (APFS).
 2. Everything of the last step is gone before the command starts: the processes of the account are ended, its shared memory (System V) is deleted, its home directory and its directory for temporary files are emptied. Only `.ssh` and `.tugg` stay, and no step can read them. A step can protect its files from being deleted, and that is taken away.
 3. The project's files are placed in `~/work`, and the command starts there, in the sandbox. `HOME` is the home directory of the account, because a program that asks the system gets the same answer. `TMPDIR` is the one that macOS gives to the account, since Apple's compilers use it whatever the variable says. `DEVELOPER_DIR` names the Xcode, and `PATH` has only what comes with macOS.
-4. Twice a second the runner looks at the memory of the step's processes, and ends the step above the limit. Time, disk and log have the same limits as [elsewhere](runner.md#limits).
+4. Twice a second the runner looks at the memory of the step's processes, and ends the step above the limit. The limit is in a file that the coordinator can [change meanwhile](assignment.md#memory-is-lent). macOS itself decides what it compresses or swaps, so the runner adds up what is allowed for both. Time, disk and log have the same limits as [elsewhere](runner.md#limits).
 5. When the command has ended, the runner ends every process of the account but tugg's own, and those that belong to macOS itself, such as the one that keeps preferences. A process that has left its parent, as servers do, is found in no other way.
 6. Outputs, the record and the log are the same as in a container. A pattern for outputs that leads through a link to `.ssh` or `.tugg` is refused.
 

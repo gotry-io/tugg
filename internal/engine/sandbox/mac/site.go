@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -33,6 +34,7 @@ import (
 //	attempts/<name>/home          its copy of the environment, until it begins
 //	attempts/<name>/lock          held by the process that sees to the attempt
 //	attempts/<name>/started       is there from the moment at which it has begun
+//	attempts/<name>/memory        how many bytes its processes can use, which the runner reads again and again
 //	attempts/<name>/log
 //	attempts/<name>/left          the home directory as the step left it
 //
@@ -53,7 +55,6 @@ const (
 
 	endingPatience = 30 * time.Second // for the process of an attempt that is to end
 	pollLog        = 50 * time.Millisecond
-	measuring      = time.Second
 )
 
 func (s *site) dir() string { return filepath.Join(s.own.Place(), s.name) }
@@ -166,6 +167,8 @@ func (s *site) answer(operation string, r Request) (a Answer, err error) {
 		}
 	case Measure:
 		a.Use, err = s.measure(r.ID)
+	case Limit:
+		err = s.limit(r.ID, r.Memory)
 	case Keep:
 		err = s.keep(r.ID, r.Environment)
 	case End:
@@ -408,17 +411,24 @@ func (s *site) measure(id string) (*engine.Use, error) {
 	if err != nil || now == nil || now.Installation != s.name || now.Attempt != id {
 		return &engine.Use{}, err // it waits for the account, or has ended
 	}
-	before, err := s.own.Using(now.Group)
+	use, err := s.own.Using(now.Group)
 	if err != nil {
 		return nil, err
 	}
-	began := time.Now()
-	time.Sleep(measuring)
-	after, err := s.own.Using(now.Group)
-	if err != nil {
-		return nil, err
+	return &engine.Use{Memory: use.Memory, Processor: use.Processor}, nil
+}
+
+func (s *site) memoryFile(id string) string { return filepath.Join(s.attempt(id), "memory") }
+
+// sum is what the runner compares with. macOS decides by itself what it compresses, and counts that
+// like the rest.
+func sum(m engine.Memory) []byte { return strconv.AppendInt(nil, m.Limit+m.Swap, 10) }
+
+func (s *site) limit(id string, m engine.Memory) error {
+	if !exists(s.attempt(id)) {
+		return engine.ErrUnknown
 	}
-	return &engine.Use{Memory: after.Memory, Processors: max(0, (after.Processor-before.Processor).Seconds()/time.Since(began).Seconds())}, nil
+	return replace(s.memoryFile(id), sum(m))
 }
 
 func (s *site) keep(id, environment string) error {

@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 )
 
 // An Engine runs attempts on one worker. Every implementation passes the tests in enginetest.
@@ -42,8 +43,12 @@ type Engine interface {
 	// asked when the kernel does not tell the runner.
 	OutOfMemory(ctx context.Context, attempt string) (bool, error)
 
-	// Measure says what a running attempt uses at this moment. It takes about a second.
+	// Measure says what an attempt uses at this moment.
 	Measure(ctx context.Context, attempt string) (Use, error)
+
+	// Limit gives a running attempt another limit of memory, larger or smaller. One that has ended
+	// stays as it is.
+	Limit(ctx context.Context, attempt string, memory Memory) error
 
 	// Keep makes an environment of an ended attempt. It does not contain volumes.
 	Keep(ctx context.Context, attempt, environment string) error
@@ -74,8 +79,14 @@ var ErrRunning = errors.New("the attempt has not ended")
 
 // Use is what an attempt uses at one moment.
 type Use struct {
-	Memory     int64   // without the files that the kernel keeps there
-	Processors float64 // that it keeps busy
+	Memory    int64         // without the files that the kernel keeps there and can give up at once
+	Processor time.Duration // so far, by those of its processes that run
+}
+
+// Memory is how much an attempt can use. When it needs more, one of its processes is ended.
+type Memory struct {
+	Limit int64 `json:"limit"` // bytes
+	Swap  int64 `json:"swap"`  // bytes on top of it, compressed or on the disk. An engine that cannot count them leaves them out
 }
 
 // A Machine is what a worker offers to containers. On a Mac that is less than the computer has.
@@ -158,7 +169,7 @@ type Attempt struct {
 	From       Source
 	Command    []string
 	Mounts     []Mount
-	Memory     int64 // bytes; swap space is not added to it
+	Memory     Memory
 	Processors []int // which of the machine's, counted from 0
 	Processes  int64 // at most
 	Network    bool

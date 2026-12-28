@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/containerd/errdefs"
 	"github.com/distribution/reference"
@@ -293,10 +294,14 @@ func (e *Engine) create(ctx context.Context, kind engine.Kind, id, image string,
 	config.StopSignal = "SIGTERM"
 	config.Healthcheck = &container.HealthConfig{Test: []string{"NONE"}}
 	config.Labels = e.labels(kind, id)
-	host.MemorySwap = host.Memory
 	host.CPUShares = share
 	r, err := e.api.ContainerCreate(ctx, client.ContainerCreateOptions{Name: e.container(id), Config: config, HostConfig: host})
 	return r.ID, err
+}
+
+// limited is a limit in Docker's words, for which swap space is a part of the sum.
+func limited(m engine.Memory) container.Resources {
+	return container.Resources{Memory: m.Limit, MemorySwap: m.Limit + m.Swap}
 }
 
 // Begin creates the container and starts it. The engine lets only one have the name.
@@ -304,7 +309,7 @@ func (e *Engine) Begin(ctx context.Context, a engine.Attempt) error {
 	if !engine.ValidID(a.ID) {
 		return fmt.Errorf("not the name of an attempt: %q", a.ID)
 	}
-	if len(a.Command) == 0 || a.Memory <= 0 || a.Processes <= 0 || len(a.Processors) == 0 {
+	if len(a.Command) == 0 || a.Memory.Limit <= 0 || a.Processes <= 0 || len(a.Processors) == 0 {
 		return fmt.Errorf("the attempt %s has no command or lacks a limit", a.ID)
 	}
 	mounts, err := e.mounts(a.Mounts)
@@ -325,8 +330,9 @@ func (e *Engine) Begin(ctx context.Context, a engine.Attempt) error {
 	}
 	host := &container.HostConfig{
 		Mounts: mounts, NetworkMode: network, LogConfig: logging,
-		Resources: container.Resources{Memory: a.Memory, CpusetCpus: strings.Join(set, ","), PidsLimit: &a.Processes},
+		Resources: limited(a.Memory),
 	}
+	host.CpusetCpus, host.PidsLimit = strings.Join(set, ","), &a.Processes
 	begin := func(image string) error {
 		_, err := e.create(ctx, engine.KindAttempt, a.ID, image, &container.Config{Entrypoint: a.Command[:1], Cmd: a.Command[1:]}, host)
 		return err
@@ -417,12 +423,29 @@ func (e *Engine) OutOfMemory(ctx context.Context, attempt string) (bool, error) 
 	return state.OOMKilled, nil
 }
 
-// Measure has Docker look twice, one second apart.
+// Limit changes the container's limits. Docker's answer can have a warning, that this kernel does not
+// count swap space.
+func (e *Engine) Limit(ctx context.Context, attempt string, memory engine.Memory) error {
+	if !engine.ValidID(attempt) {
+		return fmt.Errorf("not the name of an attempt: %q", attempt)
+	}
+	limits := limited(memory)
+	_, err := e.api.ContainerUpdate(ctx, e.container(attempt), client.ContainerUpdateOptions{Resources: &limits})
+	if errdefs.IsNotFound(err) {
+		return fmt.Errorf("the attempt %s: %w", attempt, engine.ErrUnknown)
+	}
+	if err != nil {
+		return fmt.Errorf("limiting the attempt %s: %w", attempt, err)
+	}
+	return nil
+}
+
+// Measure asks for one reading.
 func (e *Engine) Measure(ctx context.Context, attempt string) (engine.Use, error) {
 	if !engine.ValidID(attempt) {
 		return engine.Use{}, fmt.Errorf("not the name of an attempt: %q", attempt)
 	}
-	r, err := e.api.ContainerStats(ctx, e.container(attempt), client.ContainerStatsOptions{IncludePreviousSample: true})
+	r, err := e.api.ContainerStats(ctx, e.container(attempt), client.ContainerStatsOptions{})
 	if errdefs.IsNotFound(err) {
 		return engine.Use{}, fmt.Errorf("the attempt %s: %w", attempt, engine.ErrUnknown)
 	}
@@ -434,15 +457,14 @@ func (e *Engine) Measure(ctx context.Context, attempt string) (engine.Use, error
 	if err := json.NewDecoder(r.Body).Decode(&s); err != nil {
 		return engine.Use{}, fmt.Errorf("measuring the attempt %s: %w", attempt, err)
 	}
-	files, ok := s.MemoryStats.Stats["inactive_file"]
-	if !ok {
-		files = s.MemoryStats.Stats["total_inactive_file"] // the older way of counting
+	// The kernel gives up a file when it needs the space, but for one that exists only in memory, or is
+	// not on the disk yet. In its older way of counting, all has other names.
+	of := s.MemoryStats.Stats
+	held := int64(s.MemoryStats.Usage) - int64(of["file"]) - int64(of["slab_reclaimable"]) + int64(of["shmem"]+of["file_dirty"]+of["file_writeback"])
+	if rss, older := of["total_rss"]; older {
+		held = int64(rss + of["total_shmem"] + of["total_dirty"] + of["total_writeback"])
 	}
-	u := engine.Use{Memory: max(0, int64(s.MemoryStats.Usage)-int64(files))}
-	if d := s.Read.Sub(s.PreRead); !s.PreRead.IsZero() && d > 0 && s.CPUStats.CPUUsage.TotalUsage > s.PreCPUStats.CPUUsage.TotalUsage {
-		u.Processors = float64(s.CPUStats.CPUUsage.TotalUsage-s.PreCPUStats.CPUUsage.TotalUsage) / float64(d)
-	}
-	return u, nil
+	return engine.Use{Memory: max(0, held), Processor: time.Duration(s.CPUStats.CPUUsage.TotalUsage)}, nil
 }
 
 // Keep commits the container.

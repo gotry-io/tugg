@@ -352,6 +352,12 @@ func (e *Engine) Measure(ctx context.Context, attempt string) (engine.Use, error
 	return *a.Use, nil
 }
 
+// Limit gives an attempt another limit of memory.
+func (e *Engine) Limit(ctx context.Context, attempt string, memory engine.Memory) error {
+	_, err := e.simple(ctx, mac.Limit, mac.Request{ID: attempt, Memory: memory})
+	return err
+}
+
 // Keep makes an environment of what an attempt has left.
 func (e *Engine) Keep(ctx context.Context, attempt, environment string) error {
 	_, err := e.simple(ctx, mac.Keep, mac.Request{ID: attempt, Environment: environment})

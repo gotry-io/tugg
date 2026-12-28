@@ -52,7 +52,7 @@ When the command has ended, the runner writes one small record and waits until i
 - which declared outputs are missing;
 - whether it used the network;
 - the list of output files with their checksums;
-- what the step used: processor time, processors kept busy, highest memory use. [Assignment](assignment.md) needs these.
+- what the step used: how long it ran, its processor time, and the most memory it held, also what was swapped out, but without the files that the kernel keeps in memory. [Assignment](assignment.md) needs these.
 
 **Without this record, a step has not run to its end,** whatever the engine reports. A shutdown, a power cut and an engine that asks containers to stop all leave no record. Tested: a program that answers such a request with exit code 0 was stopped half way, and no record existed.
 
@@ -78,7 +78,7 @@ The tests of the engine boundary repeat the main cases. A prototype was tried in
 - **Time.** The runner ends the command and everything it started when the limit is reached, also while nobody is connected.
 - **Disk.** Twice a second it looks at the free space where the volumes are, and ends the command when too little is left. On a Mac this is the disk of the virtual machine in which the engine runs.
 - **Log.** It passes on the first half of the limit as it comes. Of the rest it keeps the last part, and shows that when the command has ended, with a line that says how much is missing. The reason for a failure is usually at the end.
-- **Memory** is limited by the engine. On a Mac the runner does it, by looking twice a second. When the limit has ended one of the command's processes, the step cannot succeed, and the runner ends the rest within half a second. The runner asks the kernel to end the command's processes before itself, so there is a record that says so. Some old kernels do not say it; then the record is marked as unsure, and [the engine is asked](engines.md#docker).
+- **Memory** is limited by the engine, and the limit can [change while the step runs](assignment.md#memory-is-lent). On a Mac the runner does it, by looking twice a second. When the limit has ended one of the command's processes, the step cannot succeed, and the runner ends the rest within half a second. The runner asks the kernel to end the command's processes before itself, so there is a record that says so. Some old kernels do not say it; then the record is marked as unsure, and [the engine is asked](engines.md#docker).
 
 ## Comparable products
 

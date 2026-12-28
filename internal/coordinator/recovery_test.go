@@ -44,6 +44,7 @@ func (p *pretended) List(context.Context) ([]engine.Item, error)          { retu
 func (p *pretended) Close() error                                         { return nil }
 func (p *pretended) Load(context.Context) (load.Load, error)              { return load.Load{}, nil }
 func (p *pretended) Measure(context.Context, string) (engine.Use, error)  { return engine.Use{}, nil }
+func (p *pretended) Limit(context.Context, string, engine.Memory) error   { return nil }
 
 func (p *pretended) Talk(_ context.Context, t engine.Talk) (io.ReadWriteCloser, error) {
 	here, there := net.Pipe()
