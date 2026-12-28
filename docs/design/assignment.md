@@ -13,7 +13,7 @@ A worker has a name, an architecture (`arm64`, `amd64`) and the labels its owner
 
 ## What is known
 
-**About a command,** from its last five runs, which the [runner](runner.md) measures: how long it took, how many processors it kept busy, and its highest memory use. So does each install command of an environment.
+**About a command,** from its last five runs, which the [runner](runner.md) measures: how long it took, how much processor time it used, how many processors it kept busy, and its highest memory use. The same is known of each install command of an environment.
 
 **About a worker:**
 
@@ -40,12 +40,21 @@ done = wait + prepare + run
 
 wait     until steps before it have ended there, and enough memory and processors are free
 prepare  the install commands of the environment that this worker lacks
-run      what it took there before
+run      pauses + work / (speed of a processor × processors it gets)
 ```
 
-- If the command never ran on this worker, its longest run elsewhere counts, since the caches are empty here. It is converted by the speed of one processor, and by the number of processors if the step kept more of them busy than there are here.
-- If it never ran anywhere, 5 minutes on the strongest worker are assumed, and 1 minute for an install command.
-- If other programs keep processors busy that the step would use, it is assumed to take that much longer, up to four times.
+What a command takes and how fast a machine is are kept apart. How long a run lasted mixes them with how busy the machine was at that moment, so one slow run would speak against a machine for good. The runs on all workers together say what the command takes:
+
+| | From its last five runs | |
+|---|---|---|
+| Work | Processor time, times the speed of the machine it ran on | The middle one counts |
+| Pauses | The part of the run in which it did not even keep one processor busy: it slept, or waited for a server | The middle one counts. They are the same on a fast machine |
+| Processors it can use | Processor time divided by duration | The highest counts, because a busy machine gives it fewer |
+
+- **It gets** as many processors as it can use, the owner gives to tugg, and are idle at the moment, whichever is least. Other programs do not go on for ever, so they make it up to four times as long, not more.
+- **Caches** can save most of the work. A worker on which the command ran before is compared with runs that were not the first on their worker, any other one with those that were.
+- **The network** is not as fast everywhere. If the command used it, and ran on this worker before, the pauses are those it had here.
+- **If it never ran anywhere,** 5 minutes on the strongest worker are assumed, and 1 minute for an install command.
 
 **Take the earliest.** If that is a worker without room at the moment, the task waits for it, and later ones can use the rest. Two exceptions: nobody waits for a worker because of an assumed 5 minutes when another one can start now, and estimates closer than a tenth count as equal. Then the one that can start now wins, then the one on which the command ran before, then the one with more free memory.
 
@@ -125,15 +134,23 @@ It costs time and nothing else: whether a step succeeded does not depend on wher
 
 ## Checked by simulation
 
-This was done before it was built, with a model of it. Four hours of tasks from four projects, on three machines (8, 10 and 4 processors, relative speed 0.85, 1 and 0.5, memory allowances of 12, 5 and 14 GB) whose owners also use them at times. 24 random runs, 2,108 tasks for each way of choosing; estimates were off by up to 30 percent.
+A model of three houses, with machines of different speed whose owners use them at times, and with four hours of tasks from four projects: tests, type checks, commands of a second, and commands that mostly wait. The amount of work varies by about a quarter from run to run. Each number is from 200 random runs, and compares the mean time until a task is done.
 
-| Way of choosing | Mean time until a task is done, empty compiler cache costs 5 times the work | The same, 30 times |
+| Compared with the first machine that has room | A task every 100 seconds | Every 400 seconds |
 |---|---|---|
-| The first machine with enough memory | 307 s | 281 s |
-| Queue, preparation and earlier duration only | 276 s | 257 s |
-| As described here | 222 s | 212 s |
+| A laptop and a network storage device | -8 % | -5 % |
+| A fast desktop, a laptop and a network storage device | -13 % | -2 % |
+| A weak desktop, a strong server and a network storage device | -29 % | -30 % |
 
-It is a model with assumed machines and loads, not a measurement of tugg. It says which way of choosing is better, not by how much in a real house.
+Each is uncertain by 2 to 3 percentage points. Taking the duration of earlier runs instead of work and pauses, and a look up to 30 seconds old, is 2 to 5 percent slower with a task every 100 seconds, and no different with one every 400.
+
+These were tried in the same model and left out, because they made no difference that can be told from chance:
+
+- measuring the speed of a machine for each number of processors, although ten of them together did only 5.5 times the work of one on a machine with two kinds;
+- adding the time for sending files and starting a container to the estimate. It helped commands of a second in one of the three houses;
+- expecting a step that is late to stay late.
+
+It is a model with assumed tasks and loads, not a measurement of tugg. It says which way of choosing is better, not by how much in a real house.
 
 ## Comparable products
 

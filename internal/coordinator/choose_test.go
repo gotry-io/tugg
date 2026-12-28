@@ -585,7 +585,7 @@ func TestPick(t *testing.T) {
 			if one.used > 0 {
 				w.room.occupy(&claim{takes: m}, one.used)
 			}
-			options = append(options, option{w: w, need: need{1 << 30, 2}, prepare: one.prepare, run: one.run, warm: one.warm, guessed: one.guessed})
+			options = append(options, option{w: w, need: need{1 << 30, 2}, prepare: one.prepare, effort: effort{work: 2 * one.run.Seconds(), processors: 2}, warm: one.warm, guessed: one.guessed})
 		}
 		mine := &claim{}
 		got, why := c.pick(mine, options, c1.waited)
@@ -627,18 +627,19 @@ func TestOptions(t *testing.T) {
 		}
 		return by
 	}
+	takes := func(o option) time.Duration { return o.effort.on(o.w, load.Load{}).Round(time.Millisecond) }
 	ran := func(worker, name string, took time.Duration, processors float64, held int64) {
 		t.Helper()
 		a, err := c.ledger.NewAttempt(ledger.Attempt{Task: record.ID, Project: r.Project, Name: name, Worker: worker}, false)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := c.ledger.EndAttempt(a.ID, ledger.Done, &runner.Ending{Usage: runner.Usage{Duration: took, Processors: processors, Held: held, Peak: held}}); err != nil {
+		if _, err := c.ledger.EndAttempt(a.ID, ledger.Done, &runner.Ending{Usage: runner.Usage{Duration: took, Processor: time.Duration(float64(took) * processors), Processors: processors, Held: held, Peak: held}}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	// Nothing is known but how strong they are, and everything has to be installed.
-	if o := get(); o["fast"].run != usualRun || o["slow"].run != 16*usualRun || o["fast"].prepare != 2*usualInstall || o["fast"].warm || o["fast"].need != (need{}) {
+	if o := get(); takes(o["fast"]) != usualRun || takes(o["slow"]) != 16*usualRun || o["fast"].prepare != 2*usualInstall || o["fast"].warm || o["fast"].need != (need{}) {
 		t.Errorf("without a measurement: %+v", o)
 	}
 	// What one has measured says something about the other: a quarter of the speed, and half of
@@ -655,7 +656,7 @@ func TestOptions(t *testing.T) {
 		}
 	}
 	o := get()
-	if f, s := o["fast"], o["slow"]; !f.warm || s.warm || f.run != 10*time.Second || s.run != 80*time.Second || f.prepare != usualInstall || s.prepare != 32*time.Second+usualInstall {
+	if f, s := o["fast"], o["slow"]; !f.warm || s.warm || takes(f) != 10*time.Second || takes(s) != 80*time.Second || f.prepare != usualInstall || s.prepare != 32*time.Second+usualInstall {
 		t.Errorf("with a measurement: %+v", o)
 	}
 	// It is known how much memory it takes where it has run, with the caches it has there.
@@ -678,6 +679,77 @@ func TestOptions(t *testing.T) {
 	one.request.Settings.On = []string{"home", "arm64"}
 	if _, err := one.options(); err == nil || !strings.Contains(err.Error(), "labeled home and arm64; there are fast (arm64), slow (amd64, home)") {
 		t.Errorf("with labels that no worker has: %v", err)
+	}
+}
+
+// What a command takes is learned from its runs on all machines. How long that lasts on one of them
+// follows from the machine.
+func TestEffort(t *testing.T) {
+	const s = time.Second
+	type run struct {
+		worker          string
+		took, processor time.Duration
+		network         bool
+	}
+	fast, slow := ledger.Worker{Name: "fast", Speed: 100, Processors: 8}, ledger.Worker{Name: "slow", Speed: 25, Processors: 2}
+	for name, c1 := range map[string]struct {
+		runs       []run
+		cpus       int
+		fast, slow time.Duration
+	}{
+		"it computes with one processor":      {[]run{{"fast", 10 * s, 10 * s, false}}, 0, 10 * s, 40 * s},
+		"with more than the other one has":    {[]run{{"fast", 10 * s, 40 * s, false}}, 0, 10 * s, 80 * s},
+		"it only waits":                       {[]run{{"fast", 10 * s, 0, false}}, 0, 10 * s, 10 * s},
+		"it waits and computes":               {[]run{{"fast", 10 * s, 2 * s, false}}, 0, 10 * s, 16 * s},
+		"for a moment":                        {[]run{{"fast", s / 100, s / 100, false}}, 0, s, s},
+		"it may use fewer processors now":     {[]run{{"fast", 10 * s, 40 * s, false}}, 1, 40 * s, 160 * s},
+		"the first run fills the caches":      {[]run{{"fast", 90 * s, 90 * s, false}, {"fast", 4 * s, 4 * s, false}}, 0, 4 * s, 360 * s},
+		"wherever it was the first":           {[]run{{"slow", 80 * s, 80 * s, false}, {"slow", 8 * s, 8 * s, false}}, 0, 20 * s, 8 * s},
+		"once, the machine was busy":          {[]run{{"fast", 9 * s, 9 * s, false}, {"fast", 8 * s, 16 * s, false}, {"fast", 4 * s, 16 * s, false}, {"fast", 4 * s, 16 * s, false}}, 0, 4 * s, 36 * s},
+		"the runs of both count":              {[]run{{"fast", 9 * s, 9 * s, false}, {"slow", 9 * s, 9 * s, false}, {"slow", 8 * s, 8 * s, false}}, 0, 2 * s, 8 * s},
+		"the network of one is slow":          {[]run{{"slow", 90 * s, 0, true}, {"fast", 5 * s, 0, true}}, 0, 5 * s, 90 * s},
+		"one was removed, with another speed": {[]run{{"gone", 10 * s, 10 * s, false}}, 0, 10 * s, 10 * s},
+	} {
+		h := house{}
+		c := h.open(t, t.TempDir())
+		c.workers["fast"], c.workers["slow"] = newWorker(c, fast), newWorker(c, slow)
+		r := ask("a")
+		r.Settings.CPUs = c1.cpus
+		record, _, err := c.ledger.NewTask(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, one := range c1.runs {
+			a, err := c.ledger.NewAttempt(ledger.Attempt{Task: record.ID, Project: r.Project, Name: "run: x", Worker: one.worker}, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			e := &runner.Ending{Usage: runner.Usage{Duration: one.took, Processor: one.processor}}
+			if one.network {
+				e.Network.Packets = 1
+			}
+			if _, err := c.ledger.EndAttempt(a.ID, ledger.Done, e); err != nil {
+				t.Fatal(err)
+			}
+		}
+		one := &task{c: c, record: record, request: r}
+		for at, want := range map[string]time.Duration{"fast": c1.fast, "slow": c1.slow} {
+			e, known, err := one.effort(c.workers[at], "run: x", c1.cpus)
+			if got := e.on(c.workers[at], load.Load{}).Round(time.Millisecond); err != nil || !known || got != want {
+				t.Errorf("%s: on %s it takes %v, want %v (%v, %v)", name, at, got, want, known, err)
+			}
+		}
+		if _, known, err := one.effort(c.workers["fast"], "run: y", 0); err != nil || known {
+			t.Errorf("a command that never ran is known, %v", err)
+		}
+		c.Close()
+	}
+	// Others keep processors busy that it would use. It does not get slower without end.
+	e, w := effort{waits: s, work: 800, processors: 4}, &worker{Worker: fast}
+	for idle, want := range map[float64]time.Duration{8: 3 * s, 4: 3 * s, 2: 5 * s, 0: 9 * s} {
+		if got := e.on(w, load.Load{Processors: 8, Idle: idle}); got != want {
+			t.Errorf("with %v idle processors it takes %v, want %v", idle, got, want)
+		}
 	}
 }
 

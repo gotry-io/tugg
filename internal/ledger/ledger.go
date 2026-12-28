@@ -433,6 +433,14 @@ func (l *Ledger) Measured(project, name, worker string, limit int) ([]Attempt, e
 		readAttempt, project, name, worker, worker, limit)
 }
 
+// Runs returns the last attempts at a step of this name that have a record, on any worker, the
+// newest first: either those that were the first on their worker, or the others.
+func (l *Ledger) Runs(project, name string, first bool, limit int) ([]Attempt, error) {
+	return query(l.db, attemptColumns+`AS a WHERE project = ? AND name = ? AND state = 'done' AND ? = NOT EXISTS (
+		SELECT 1 FROM attempts WHERE project = a.project AND name = a.name AND worker = a.worker AND state = 'done' AND id < a.id) ORDER BY id DESC LIMIT ?`,
+		readAttempt, project, name, first, limit)
+}
+
 // HasEnvironment says whether an environment was made on a worker, or is being made.
 func (l *Ledger) HasEnvironment(worker, id string) (bool, error) {
 	all, err := query(l.db, "SELECT id FROM environments WHERE worker = ? AND id = ?", readID, worker, id)

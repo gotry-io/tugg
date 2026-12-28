@@ -496,9 +496,14 @@ func (t *task) claim(p plan, everything bool) error {
 	if everything {
 		n.memory = 0
 	}
-	takes := t.c.lasts(runs, p.worker, here)
-	if takes == 0 {
-		takes = usualRun
+	takes := usualRun
+	e, known, err := t.effort(p.worker, p.name, p.settings.CPUs)
+	if err != nil {
+		return err
+	}
+	if known {
+		now, _, _ := p.worker.seen(time.Time{})
+		takes = e.on(p.worker, now)
 	}
 	p.claim.most = p.settings.CPUs
 	ctx, done := p.worker.within(t.ctx)

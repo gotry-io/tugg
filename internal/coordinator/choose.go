@@ -31,8 +31,8 @@ type option struct {
 	w       *worker
 	need    need
 	prepare time.Duration
-	run     time.Duration
-	guessed bool // run is, because the command never ran anywhere
+	effort  effort
+	guessed bool // the effort is, because the command never ran anywhere
 	warm    bool // it ran there before, so its caches are there
 }
 
@@ -129,9 +129,9 @@ func (t *task) waits(why string) error {
 func (c *Coordinator) pick(mine *claim, options []option, waited time.Duration) (w *worker, why string) {
 	type candidate struct {
 		option
-		wait, total time.Duration
-		busy        bool
-		free        int64
+		wait, run, total time.Duration
+		busy             bool
+		free             int64
 	}
 	var best *candidate
 	var silent []string
@@ -166,9 +166,9 @@ func (c *Coordinator) pick(mine *claim, options []option, waited time.Duration) 
 		one.free, _ = o.w.room.use()
 		if one.wait == 0 && taken(used, o.need, o.w.Worker, waited) {
 			one.wait, one.busy = busyFor, true
-		} else {
-			one.run = time.Duration(float64(one.run) * slowed(used, o.need, o.w.Worker))
+			used = load.Load{} // which is over then
 		}
+		one.run = o.effort.on(o.w, used)
 		one.total = one.wait + one.prepare + one.run
 		if best == nil {
 			best = &one
@@ -216,14 +216,6 @@ func taken(now load.Load, n need, w ledger.Worker, waited time.Duration) bool {
 	}
 	return now.Processors > 0 && now.Idle < n.wants(w)/4 && waited < busyPatience ||
 		now.Available > 0 && now.Available < memory
-}
-
-// slowed says how many times longer a step takes because other programs use the processors.
-func slowed(now load.Load, n need, w ledger.Worker) float64 {
-	if now.Processors == 0 {
-		return 1
-	}
-	return min(max(n.wants(w)/max(now.Idle, 0.1), 1), 4)
 }
 
 // wants is how many processors a step can keep busy on a worker.
@@ -275,9 +267,13 @@ func (t *task) options() ([]option, error) {
 			continue
 		}
 		o.need = o.need.on(warm, r.Settings.Memory)
-		o.run = t.c.lasts(runs, w, warm)
-		if o.run == 0 {
-			o.run, o.guessed = time.Duration(float64(usualRun)*strongest/w.strength(r.Settings.CPUs)), true
+		var known bool
+		if o.effort, known, err = t.effort(w, "run: "+r.Command, r.Settings.CPUs); err != nil {
+			return nil, err
+		}
+		if !known {
+			o.effort = effort{work: usualRun.Seconds() * strongest, processors: o.need.wants(w.Worker)}
+			o.guessed = true
 		}
 		if o.prepare, err = t.preparing(w); err != nil {
 			return nil, err
@@ -309,29 +305,72 @@ func (t *task) measured(w *worker, name string) (runs []ledger.Attempt, here boo
 	return runs, false, err
 }
 
-// lasts says how long a step takes on a worker, from its middle run there. If it only ran
-// elsewhere, the longest of those counts, because its caches are empty here. Zero if it never ran.
-func (c *Coordinator) lasts(runs []ledger.Attempt, w *worker, here bool) time.Duration {
-	if len(runs) == 0 {
-		return 0
+// An effort is what a step takes wherever it runs, as its earlier runs have shown. A run that took
+// long because its machine was busy says little about the step, and nothing about the machine.
+type effort struct {
+	waits      time.Duration // in which it does not even keep one processor busy
+	work       float64       // seconds of a processor, times the speed of that processor
+	processors float64       // that it keeps busy while it works
+}
+
+// effort says what a step takes on a worker, if it ever ran. Where it ran before, it finds its
+// caches, so it is compared with runs that found theirs too.
+func (t *task) effort(w *worker, name string, limit int) (e effort, known bool, err error) {
+	here, err := t.c.ledger.Measured(t.request.Project, name, w.Name, measuredRuns)
+	if err != nil {
+		return e, false, err
 	}
-	runs = slices.SortedFunc(slices.Values(runs), func(a, b ledger.Attempt) int {
-		return cmp.Compare(a.Ending.Usage.Duration, b.Ending.Usage.Duration)
-	})
-	run := runs[len(runs)-1]
-	if here {
-		run = runs[len(runs)/2]
+	first := len(here) == 0
+	runs, err := t.c.ledger.Runs(t.request.Project, name, first, measuredRuns)
+	if err == nil && len(runs) == 0 {
+		runs, err = t.c.ledger.Runs(t.request.Project, name, !first, measuredRuns)
 	}
-	took := max(run.Ending.Usage.Duration, time.Second)
-	from := c.worker(run.Worker)
-	if from == nil || from == w {
-		return took
+	if err != nil || len(runs) == 0 {
+		return e, false, err
 	}
-	slower := from.speed() / w.speed()
-	if busy := run.Ending.Usage.Processors; busy > float64(w.Processors) {
-		slower *= busy / float64(w.Processors)
+	var work []float64
+	e.processors = 1
+	for _, a := range runs {
+		speed := w.speed()
+		if from := t.c.worker(a.Worker); from != nil {
+			speed = from.speed()
+		}
+		u := a.Ending.Usage
+		work = append(work, u.Processor.Seconds()*speed)
+		if u.Duration > 0 {
+			// The most counts, because it gets fewer when others keep them busy.
+			e.processors = max(e.processors, u.Processor.Seconds()/u.Duration.Seconds())
+		}
 	}
-	return time.Duration(float64(took) * slower)
+	if limit > 0 {
+		e.processors = min(e.processors, float64(limit))
+	}
+	e.work = middle(work)
+	// The network is not as fast everywhere.
+	if slices.ContainsFunc(here, func(a ledger.Attempt) bool { return a.Ending.Network.Used() }) {
+		runs = here
+	}
+	var waits []time.Duration
+	for _, a := range runs {
+		waits = append(waits, max(0, a.Ending.Usage.Duration-a.Ending.Usage.Processor))
+	}
+	e.waits = middle(waits)
+	return e, true, nil
+}
+
+func middle[T cmp.Ordered](all []T) T {
+	return slices.Sorted(slices.Values(all))[len(all)/2]
+}
+
+// on says how long the step takes on a worker of which so much is free. What other programs do
+// makes it up to four times as long, since they do not go on for ever. Differences below a second
+// are no reason to prefer one worker.
+func (e effort) on(w *worker, now load.Load) time.Duration {
+	n := min(e.processors, float64(w.Processors))
+	if now.Processors > 0 {
+		n = min(n, max(now.Idle, n/4))
+	}
+	return max(e.waits+time.Duration(e.work/(w.speed()*n)*float64(time.Second)), time.Second)
 }
 
 // preparing says how long it takes to make what a worker lacks of the environment.
@@ -358,15 +397,15 @@ func (t *task) preparing(w *worker) (time.Duration, error) {
 	}
 	var all time.Duration
 	for _, in := range want.Install[len(want.Install)-missing:] {
-		runs, here, err := t.measured(w, "install: "+in.Run)
+		e, known, err := t.effort(w, "install: "+in.Run, 0)
 		if err != nil {
 			return 0, err
 		}
-		took := t.c.lasts(runs, w, here)
-		if took == 0 {
-			took = usualInstall
+		if known {
+			all += e.on(w, load.Load{})
+		} else {
+			all += usualInstall
 		}
-		all += took
 	}
 	return all, nil
 }

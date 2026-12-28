@@ -110,6 +110,43 @@ func TestAnAttemptHasOneResult(t *testing.T) {
 	}
 }
 
+func TestRuns(t *testing.T) {
+	l, err := Open(filepath.Join(t.TempDir(), "db"))
+	must(t, err)
+	defer l.Close()
+	task, _, err := l.NewTask(api.Request{})
+	must(t, err)
+	ran := func(project, name, worker string, state AttemptState) {
+		a, err := l.NewAttempt(Attempt{Task: task.ID, Project: project, Name: name, Worker: worker}, false)
+		must(t, err)
+		_, err = l.EndAttempt(a.ID, state, &runner.Ending{})
+		must(t, err)
+	}
+	ran("p", "n", "a", Lost) // 1, which says nothing about the caches
+	ran("p", "n", "a", Done) // 2
+	ran("p", "other", "b", Done)
+	ran("other", "n", "b", Done)
+	ran("p", "n", "a", Done) // 5
+	ran("p", "n", "b", Done) // 6
+	ran("p", "n", "a", Done) // 7
+	ran("p", "n", "b", Done) // 8
+	for _, c := range []struct {
+		first bool
+		limit int
+		want  []int64
+	}{{true, 5, []int64{6, 2}}, {false, 5, []int64{8, 7, 5}}, {false, 2, []int64{8, 7}}} {
+		runs, err := l.Runs("p", "n", c.first, c.limit)
+		must(t, err)
+		var got []int64
+		for _, r := range runs {
+			got = append(got, r.ID)
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("first %v, at most %d: %v, want %v", c.first, c.limit, got, c.want)
+		}
+	}
+}
+
 func TestUnusedEnvironments(t *testing.T) {
 	l, err := Open(filepath.Join(t.TempDir(), "db"))
 	must(t, err)
