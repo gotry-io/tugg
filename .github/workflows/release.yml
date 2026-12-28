@@ -10,10 +10,22 @@ on:
 permissions: {}
 
 jobs:
+  # A tag is for a commit on which CI has passed. Checking it once more would find nothing new, and
+  # wait for a runner with macOS, which GitHub does not always have.
   check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     permissions:
-      contents: read
-    uses: ./.github/workflows/ci.yml
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: CI has passed on this commit
+        run: |
+          passed=$(gh run list --workflow ci.yml --branch main --event push --commit "$GITHUB_SHA" --status success --json url --jq '.[0].url // empty')
+          [ "$passed" ] || { echo "::error::CI has not passed on $GITHUB_SHA"; exit 1; }
+          echo "$passed"
 
   build:
     needs: check

@@ -32,7 +32,7 @@ Whoever installs for the first time trusts the place the script came from. Rustu
 
 [release.yml](../../.github/workflows/release.yml) runs on a tag `v*`:
 
-1. everything [ci.yml](../../.github/workflows/ci.yml) checks, on Linux and macOS;
+1. a look whether [ci.yml](../../.github/workflows/ci.yml), which checks on Linux and macOS, has passed on this commit on `main`; without that, nothing is published;
 2. `make release`, whose program must say the tag's version;
 3. the attestations, and then the release itself;
 4. the website, [tugg.gotry.io](https://tugg.gotry.io), with the install script of this version.

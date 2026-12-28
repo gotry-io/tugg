@@ -1,5 +1,5 @@
-# Runs on pushes to main, on every pull request and before a release. Third-party actions are
-# pinned to commit hashes.
+# Runs on pushes to main and on every pull request. A release needs a run on main that has passed.
+# Third-party actions are pinned to commit hashes.
 
 name: CI
 
@@ -7,7 +7,6 @@ on:
   push:
     branches: [main]
   pull_request:
-  workflow_call:
 
 permissions:
   contents: read
@@ -19,8 +18,8 @@ concurrency:
 jobs:
   # What `make check` checks. The runner with macOS has no Docker, so the tests that need one say
   # there that they are skipped, and run on Linux.
-  # GitHub has too few runners with macOS on arm64, and cancels a job that gets none for 15 minutes.
-  # It has enough on Intel.
+  # GitHub has too few runners with macOS, fewest on arm64, and cancels a job that gets none for 15
+  # minutes. Such a run is started again.
   check:
     strategy:
       fail-fast: false # what fails on one says nothing of the other
