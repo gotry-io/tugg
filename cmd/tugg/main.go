@@ -33,7 +33,8 @@ const usage = `tugg runs a command of your project on a machine that has room fo
   tugg worker add <address>   use a machine: a name that ssh knows, [user@]host[:port], or "local"
   tugg worker list            the workers and what runs on them
   tugg worker remove <name>   remove everything of tugg from it
-  tugg setup                  start the coordinator with this computer
+  tugg upgrade                get the latest version of tugg, and start the coordinator with it
+  tugg setup                  set up the coordinator on this computer, or do that again
   tugg uninstall              remove everything of tugg, here and from all workers
   tugg coordinator            run the coordinator in this terminal
 
@@ -157,6 +158,8 @@ func run(ctx context.Context, args []string, out, errOut io.Writer) error {
 		return c.coordinator(ctx)
 	case "setup":
 		return c.setup(ctx, rest)
+	case "upgrade":
+		return c.upgrade(ctx, rest)
 	case "uninstall":
 		return c.uninstall(ctx, rest)
 	case "why", "check-steps":

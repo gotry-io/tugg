@@ -97,7 +97,8 @@ func (c *command) agreed(args []string) (bool, error) {
 	fmt.Fprint(c.out, "Go on? [y/N] ")
 	answer, err := bufio.NewReader(os.Stdin).ReadString('\n')
 	if err != nil {
-		return false, nil // nobody is there to agree
+		fmt.Fprintln(c.out)
+		return false, errors.New("nobody is there to answer, so nothing was done; --yes agrees beforehand")
 	}
 	answer = strings.ToLower(strings.TrimSpace(answer))
 	return answer == "y" || answer == "yes", nil

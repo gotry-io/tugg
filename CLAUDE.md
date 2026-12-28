@@ -20,7 +20,7 @@ Breaking any of these needs the owner's explicit consent.
 7. **What may act on the outside world is not repeated by itself.** A step that used the network, or may have, is run again automatically only when it is declared repeatable, and its result is not used again.
 8. **Everything has a bound:** time, size, count, history. Reaching one is reported.
 9. **The engine can be replaced.** Only its own package knows Docker. Identities, records, the API and `tugg.toml` contain nothing of an engine, and every engine passes the same tests ([docs/design/engines.md](docs/design/engines.md)).
-10. **No telemetry.** tugg talks to the machines its user names.
+10. **No telemetry.** tugg talks to the machines its user names. Only `tugg upgrade` asks tugg's website, and only for the latest version.
 
 ## How to write
 

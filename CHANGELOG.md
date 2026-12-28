@@ -4,9 +4,10 @@ User-visible changes by version. Versions follow [Semantic Versioning](https://s
 
 ## [Unreleased]
 
+- `tugg upgrade` brings the latest version and starts the coordinator with it. The speed of each worker is measured again by itself.
 - A task goes to a machine by what its command takes and by how fast and how idle the machines are at that moment. One slow run no longer speaks against a machine.
 - When other programs have taken the memory of a machine while an environment was made there, the task looks for another place instead of starting.
-- The speed of each worker is measured again by itself after an upgrade.
+- `tugg setup` and `tugg uninstall` fail when nobody is there to answer their question, instead of ending as if all was done. `--yes` agrees beforehand.
 
 ## [0.1.1] - 2026-12-27
 

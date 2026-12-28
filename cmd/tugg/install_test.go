@@ -32,10 +32,14 @@ func TestInstall(t *testing.T) {
 	go func() { _ = server.Serve(l) }()
 	defer server.Close()
 	target := runtime.GOOS + "/" + runtime.GOARCH
-	release := exec.Command("make", "-s", "-C", "../..", "-o", "runners", "release", "VERSION=1.2.3", "BASE=http://"+l.Addr().String(), "OUT="+out, "TARGETS="+target)
-	if text, err := release.CombinedOutput(); err != nil {
-		t.Fatalf("%v: %s", err, text)
+	release := func(version string) {
+		t.Helper()
+		c := exec.Command("make", "-s", "-C", "../..", "-o", "runners", "release", "VERSION="+version, "BASE=http://"+l.Addr().String(), "OUT="+out, "TARGETS="+target)
+		if text, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, text)
+		}
 	}
+	release("1.2.3")
 	install := func() (string, error) {
 		c := exec.Command("sh", "-c", "curl -fsSL http://"+l.Addr().String()+"/install.sh | sh")
 		c.Env = append(os.Environ(), "HOME="+home)
@@ -66,10 +70,52 @@ func TestInstall(t *testing.T) {
 	if err := exec.Command(installed, "--version").Run(); err != nil {
 		t.Errorf("the old program is damaged: %v", err)
 	}
+	run := func(program string, args ...string) (string, error) {
+		c := exec.Command(program, args...)
+		c.Env = []string{"HOME=" + home, "PATH=" + os.Getenv("PATH")}
+		c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		text, err := c.CombinedOutput()
+		return string(text), err
+	}
+	// Without anybody to ask, a setup is no success.
+	if text, err := run(installed, "setup"); err == nil || !strings.Contains(text, "--yes agrees beforehand") || exists(filepath.Join(home, ".tugg")) {
+		t.Errorf("a setup that nobody has agreed to: %v\n%s", err, text)
+	}
+
+	// Upgrading replaces a program that the script has placed, when there is another version.
+	build := func(to, version string) {
+		t.Helper()
+		c := exec.Command("go", "build", "-ldflags", "-X main.version="+version+" -X main.website=http://"+l.Addr().String(), "-o", to, ".")
+		if text, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, text)
+		}
+	}
+	elsewhere := filepath.Join(t.TempDir(), "tugg")
+	build(elsewhere, "1.2.3")
+	if text, err := run(elsewhere, "upgrade"); err == nil || !strings.Contains(text, "not placed by the install script") {
+		t.Errorf("upgrading one that is elsewhere: %v\n%s", err, text)
+	}
+	build(installed, "1.2.3")
+	if text, err := run(installed, "upgrade"); err != nil || !strings.Contains(text, "1.2.3 is the latest version") {
+		t.Errorf("upgrading the latest one: %v\n%s", err, text)
+	}
+	release("1.2.4")
+	if text, err := run(installed, "upgrade"); err != nil || strings.Contains(text, "setup") {
+		t.Errorf("upgrading: %v\n%s", err, text)
+	}
+	if version, err := run(installed, "--version"); err != nil || version != "tugg 1.2.4\n" {
+		t.Errorf("after upgrading it is %q, %v", version, err)
+	}
+	build(installed, "1.2.3")
+	if err := os.WriteFile(filepath.Join(out, "install.sh"), []byte("<html>not found</html>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if text, err := run(installed, "upgrade"); err == nil || !strings.Contains(text, "is not an install script of tugg") {
+		t.Errorf("upgrading with something else: %v\n%s", err, text)
+	}
+
 	// Uninstalling removes the program where the script has put it.
-	c := exec.Command(installed, "uninstall", "--yes")
-	c.Env = []string{"HOME=" + home, "PATH=" + os.Getenv("PATH")}
-	if text, err := c.CombinedOutput(); err != nil {
+	if text, err := run(installed, "uninstall", "--yes"); err != nil {
 		t.Errorf("uninstalling it: %v\n%s", err, text)
 	}
 	if exists(installed) {

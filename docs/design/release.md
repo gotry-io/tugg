@@ -18,9 +18,13 @@ The notes are the version's section of `CHANGELOG.md`; without one, there is no 
 curl -fsSL https://tugg.gotry.io/install.sh | sh
 ```
 
-The script holds the version and the checksums of its archives. It downloads the one for this system, compares, puts the program into `~/.local/bin` in one step and runs `tugg setup`, which shows what it will place and asks. Without a terminal it says how to do that later. It needs neither root nor a package manager, and [the only list](../architecture.md#what-tugg-places-on-a-machine) of what is placed stays as it is.
+The script holds the version and the checksums of its archives. It downloads the one for this system, compares, puts the program into `~/.local/bin` in one step and runs `tugg setup`, which shows what it will place and asks. Without a terminal it says how to do that later, and `--yes` agrees beforehand. It needs neither root nor a package manager, and [the only list](../architecture.md#what-tugg-places-on-a-machine) of what is placed stays as it is.
 
-**Updating** is the same command. `tugg setup` then starts the coordinator with the new program, and what runs on workers goes on. tugg does not look for new versions by itself, because it talks only to the machines its user names.
+**Upgrading** is `tugg upgrade`. It fetches this script from the website, compares the version in it with its own, and runs it if they differ. Then it starts the coordinator with the new program, and what runs on workers goes on. The command that installs tugg does the same. uv upgrades itself in this way too (read in December 2026).
+
+- A program that the script has not placed, such as one built from source, is not replaced.
+- tugg does not look for new versions by itself, because it talks only to the machines its user names.
+- How fast each worker is gets measured once more when it is used the next time, since two versions may measure differently.
 
 Whoever installs for the first time trusts the place the script came from. Rustup, uv, Tailscale and Homebrew are installed in the same way.
 

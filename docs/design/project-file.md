@@ -78,7 +78,8 @@ A command runs in the directory in which you typed it. An unknown key is an erro
 | `tugg worker add <address>` | Adds a machine, or sets everything of it anew |
 | `tugg worker list` | The workers, and the steps on them |
 | `tugg worker remove <name>` | Removes everything of tugg from it |
-| `tugg setup` | Puts the coordinator on this machine. Given again, it starts it with the present version |
+| `tugg upgrade` | [Gets the latest version](release.md#installing) and starts the coordinator with it |
+| `tugg setup` | Puts the coordinator on this machine. The install script does this. Given again, it writes the service anew and starts it |
 | `tugg uninstall` | Removes everything of tugg: from all workers, then here |
 | `tugg coordinator` | Runs the coordinator in a terminal, without placing a service |
 

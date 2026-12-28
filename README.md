@@ -23,7 +23,7 @@ On macOS or Linux, on the computer you work on:
 curl -fsSL https://tugg.gotry.io/install.sh | sh
 ```
 
-The script checks the download, puts one program into `~/.local/bin`, and runs `tugg setup`, which shows what it will place and asks first. The same command updates tugg. `tugg uninstall` removes everything, from all machines.
+The script checks the download, puts one program into `~/.local/bin`, and runs `tugg setup`, which shows what it will place and asks first. `tugg upgrade` brings the latest version. `tugg uninstall` removes everything, from all machines.
 
 ## Use
 

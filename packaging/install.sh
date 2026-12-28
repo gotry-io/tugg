@@ -63,8 +63,10 @@ case ":$PATH:" in
     *":$to:"*) ;;
     *) printf '%s is not in your PATH. Add it in the settings of your shell.\n' "$to" ;;
 esac
-if (: </dev/tty) 2>/dev/null; then
+if [ -n "${TUGG_NO_SETUP:-}" ]; then # tugg upgrade does the rest
+    :
+elif (: </dev/tty) 2>/dev/null; then
     "$to/tugg" setup </dev/tty
 else
-    printf 'Next: %s setup\n' "$to/tugg"
+    printf 'Next: %s setup --yes, which starts the coordinator when you log in\n' "$to/tugg"
 fi
