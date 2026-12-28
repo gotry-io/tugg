@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -160,18 +161,22 @@ func (e *Engine) Resolve(ctx context.Context, name string) (engine.Image, error)
 	return image, nil
 }
 
-// refused tells an answer of the registry from the lack of one. For a registry that asks for a name
-// and a password, and gets none, Docker has only a text.
+// refusal is how Docker writes that a registry does not accept a login, or wants one that it did not
+// get. Some of its versions have a code for that, and others answer as if they had failed.
+var refusal = regexp.MustCompile(`": (unauthorized|denied): |no basic auth credentials`)
+
+// refused tells an answer of the registry from the lack of one.
 func refused(err error) error {
 	if errdefs.IsNotFound(err) || errdefs.IsUnauthorized(err) || errdefs.IsPermissionDenied(err) || errdefs.IsInvalidArgument(err) ||
-		strings.Contains(err.Error(), "no basic auth credentials") {
+		refusal.MatchString(err.Error()) {
 		return fmt.Errorf("%w: %w", engine.ErrNoImage, err)
 	}
 	return err
 }
 
-// asked asks a registry with the user's login for it. One that is not valid any more must not keep
-// from the user what everybody gets.
+// asked asks a registry with the user's login for it, and then without one, whatever the reason is
+// that this failed. A login that is not valid any more must not keep from the user what everybody
+// gets, and registries say in many ways that it is not.
 func (e *Engine) asked(ctx context.Context, image reference.Named, ask func(login string) error) error {
 	l, unread := e.logins(ctx, image.Name())
 	var first error
@@ -184,7 +189,7 @@ func (e *Engine) asked(ctx context.Context, image reference.Named, ask func(logi
 		if err != nil {
 			return err
 		}
-		if first = ask(base64.URLEncoding.EncodeToString(login)); first == nil || !errors.Is(refused(first), engine.ErrNoImage) {
+		if first = ask(base64.URLEncoding.EncodeToString(login)); first == nil || ctx.Err() != nil {
 			return first
 		}
 	}

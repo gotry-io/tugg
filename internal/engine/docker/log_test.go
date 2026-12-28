@@ -17,6 +17,30 @@ import (
 	"github.com/gotry-io/tugg/internal/engine"
 )
 
+// pretend is an engine whose Docker gives the answers of a test.
+func pretend(t *testing.T, mux *http.ServeMux, logins Logins) *Engine {
+	t.Helper()
+	mux.HandleFunc("/_ping", func(w http.ResponseWriter, _ *http.Request) { w.Header().Set("Api-Version", "1.52") })
+	dir, err := os.MkdirTemp("", "tugg") // a socket's path has to be short
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	l, err := net.Listen("unix", filepath.Join(dir, "s"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &http.Server{Handler: mux}
+	go server.Serve(l)
+	t.Cleanup(func() { server.Close() })
+	e, err := New("test", Socket(l.Addr().String()), logins)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { e.Close() })
+	return e
+}
+
 // The outputs of a command are written down side by side, so times in a log can go back a
 // little. The log here breaks after every entry once.
 func TestFollowWithTimesOutOfOrder(t *testing.T) {
@@ -47,25 +71,7 @@ func TestFollowWithTimesOutOfOrder(t *testing.T) {
 			w.Write(append(head, line...))
 		}
 	})
-	mux.HandleFunc("/_ping", func(w http.ResponseWriter, _ *http.Request) { w.Header().Set("Api-Version", "1.52") })
-
-	dir, err := os.MkdirTemp("", "tugg") // a socket's path has to be short
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(dir)
-	l, err := net.Listen("unix", filepath.Join(dir, "s"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := &http.Server{Handler: mux}
-	go server.Serve(l)
-	defer server.Close()
-	e, err := New("test", Socket(l.Addr().String()), nobody)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer e.Close()
+	e := pretend(t, mux, nobody)
 
 	var want []string
 	for i := range seconds {

@@ -6,6 +6,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
 	"net/netip"
 	"os"
 	"slices"
@@ -363,5 +365,58 @@ func TestAnImageThatNeedsALogin(t *testing.T) {
 	mine.Password = "secret"
 	if got, err := e.Resolve(ctx, private); err != nil || !strings.Contains(got.Name, "/private@sha256:") {
 		t.Errorf("with the login: %+v, %v", got, err)
+	}
+}
+
+// Registries and versions of Docker say in different ways that a login is wrong. In each of them an
+// image for everyone is fetched all the same, and one that is not for everyone is refused.
+func TestAWrongLogin(t *testing.T) {
+	const digest = "sha256:4bcff63911fcb4448bd4fdacec207030997caf25e9bea4045fa6c8c44de311d1"
+	refusals := map[string]struct {
+		code int
+		text string
+		over bool // whether asking again can help
+	}{
+		"Docker 29 and Docker Hub":   {401, `Head "https://registry-1.docker.io/v2/me/app/manifests/1": unauthorized: incorrect username or password`, false},
+		"Docker 28.0 and Docker Hub": {500, `Head "https://registry-1.docker.io/v2/me/app/manifests/1": unauthorized: incorrect username or password`, false},
+		"Docker 28.0 and GitHub":     {500, `Head "https://ghcr.io/v2/me/app/manifests/1": denied: denied`, false},
+		"Quay after some tries":      {429, `Head "https://quay.io/v2/me/app/manifests/1": toomanyrequests: Too many login attempts.`, true},
+		"no answer":                  {500, `Get "https://registry.example.com/v2/": net/http: request canceled while waiting for connection`, true},
+	}
+	for name, refusal := range refusals {
+		for _, everyone := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, for everyone %v", name, everyone), func(t *testing.T) {
+				mux := http.NewServeMux()
+				answer := func(w http.ResponseWriter, code int, v any) {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(code)
+					_ = json.NewEncoder(w).Encode(v)
+				}
+				mux.HandleFunc("GET /{version}/distribution/{name...}", func(w http.ResponseWriter, r *http.Request) {
+					switch login, _ := base64.URLEncoding.DecodeString(r.Header.Get("X-Registry-Auth")); {
+					case strings.Contains(string(login), "old"):
+						answer(w, refusal.code, map[string]string{"message": refusal.text})
+					case everyone:
+						answer(w, http.StatusOK, map[string]any{"Descriptor": map[string]string{"digest": digest}})
+					default:
+						answer(w, http.StatusUnauthorized, map[string]string{"message": "unauthorized: authentication required"})
+					}
+				})
+				mux.HandleFunc("GET /{version}/images/{name...}", func(w http.ResponseWriter, _ *http.Request) {
+					answer(w, http.StatusOK, map[string]any{"Id": digest})
+				})
+				mux.HandleFunc("POST /{version}/images/{name...}", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusCreated) })
+				e := pretend(t, mux, func(context.Context, string) (engine.Login, error) {
+					return engine.Login{User: "me", Password: "old"}, nil
+				})
+				got, err := e.Resolve(t.Context(), "registry.example.com/me/app:1")
+				switch {
+				case everyone && (err != nil || !strings.HasSuffix(got.Name, digest)):
+					t.Errorf("got %+v, %v", got, err)
+				case !everyone && (err == nil || errors.Is(err, engine.ErrNoImage) == refusal.over || !strings.Contains(err.Error(), refusal.text)):
+					t.Errorf("got %+v, %v", got, err)
+				}
+			})
+		}
 	}
 }
