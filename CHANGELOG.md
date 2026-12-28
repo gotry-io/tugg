@@ -5,6 +5,7 @@ User-visible changes by version. Versions follow [Semantic Versioning](https://s
 ## [Unreleased]
 
 - Images from private registries: tugg uses the logins that `docker login` and `podman login` have left on the coordinator's computer.
+- A worker whose SSH server does not forward connections works, if it has the `docker` command.
 - When a machine asks for a password, or is not known yet, `tugg worker add` offers to put your public key there with `ssh-copy-id`.
 
 ## [0.1.2] - 2026-12-28

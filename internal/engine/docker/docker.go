@@ -574,14 +574,21 @@ func (e *Engine) removeName(ctx context.Context, name string) error {
 	return nil
 }
 
-// Find is a shell script that writes how Docker is reached on a machine: "socket" and its path,
-// or "command" and one whose input and output are a connection. The command is for an account
-// that may use Docker only through sudo, and may do so without a password.
+// Find is a shell script that writes the ways in which Docker is reached on a machine, one per
+// line and the best first: "socket" and its path, or "command" and one whose input and output are a
+// connection. The command is for an account that may use Docker only through sudo, and may do so
+// without a password, and for a machine whose SSH server forwards no sockets.
 const Find = `
 for s in /var/run/docker.sock "$HOME/.orbstack/run/docker.sock" "$HOME/.docker/run/docker.sock" \
 	"$HOME/.colima/default/docker.sock" "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/docker.sock"; do
 	if [ -S "$s" ]; then
-		if [ -w "$s" ]; then echo "socket $s"; exit 0; fi
+		if [ -w "$s" ]; then
+			echo "socket $s"
+			for d in docker /usr/local/bin/docker /usr/bin/docker; do
+				if command -v "$d" >/dev/null; then echo "command $d -H unix://$s system dial-stdio"; break; fi
+			done
+			exit 0
+		fi
 		closed=$s
 	fi
 done

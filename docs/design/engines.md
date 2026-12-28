@@ -44,7 +44,7 @@ Names of containers and images, the engine's own codes and its error texts stay 
 
 ## Docker
 
-- The engine's socket is forwarded over SSH, which needs nothing but the socket. Where only root may use it and the account may run `docker` with `sudo` without a password, as is usual on a NAS, each connection is a `docker system dial-stdio` through the SSH connection that is there. Docker's own command uses this for `ssh://` addresses. It works where the SSH server does not forward anything.
+- The engine's socket is forwarded over SSH, which needs nothing but the socket. Where the SSH server forwards nothing, each connection is a `docker system dial-stdio` through the SSH connection that is there. So it is where only root may use the socket and the account may run `docker` with `sudo` without a password, as is usual on a NAS. Docker's own command uses this for `ssh://` addresses. `tugg worker add` tries both and keeps the one that works.
 - An image is fetched by its checksum, so the tags the machine's owner uses stay as they are. tugg gives it a name of its own, also when somebody else has named it already, and removes the image with that name if nobody has another for it. So two installations of tugg can use one machine, and one that leaves takes nothing from the other.
 - After a broken connection, the log is read again from a minute before its newest entry, and the entries seen are counted off (rule 4). The two outputs of a command are written down side by side, so the times in a log are not quite in order.
 - `Keep` is a commit. It does not contain directories that the base image declares as volumes, such as the data directory of a database image.

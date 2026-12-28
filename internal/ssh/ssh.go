@@ -34,7 +34,7 @@ var (
 	// It must not look like an option of ssh.
 	address = regexp.MustCompile(`^(ssh://)?[A-Za-z0-9_\[][A-Za-z0-9_.@:%\[\]-]*$`)
 	port    = regexp.MustCompile(`^[^:]+:[0-9]+$`)
-	word    = regexp.MustCompile(`^[A-Za-z0-9_./-]+$`)
+	word    = regexp.MustCompile(`^[A-Za-z0-9_.:/-]+$`)
 )
 
 // destination checks an address, and returns it as ssh wants it: a name from its settings, a

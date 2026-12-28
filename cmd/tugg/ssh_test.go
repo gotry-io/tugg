@@ -82,6 +82,9 @@ func forward(l net.Listener, there string) {
 		}
 		go func() {
 			defer near.Close()
+			if os.Getenv("TUGG_TEST_SSH_ALONE") != "" { // the server forwards nothing, and says so now
+				return
+			}
 			far, err := net.Dial("unix", there)
 			if err != nil {
 				return
@@ -216,6 +219,14 @@ func TestThroughACommand(t *testing.T) {
 	if err := c.Wait(); err != nil || out.String() != "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\n" {
 		t.Errorf("after a cut it ended with %v:\n%s", err, out.String())
 	}
+}
+
+// An SSH server can refuse to forward sockets, which is noticed when one is used.
+func TestAServerThatForwardsNothing(t *testing.T) {
+	t.Parallel()
+	env, _ := fakeSSH(t)
+	p := newPlaceOn(t, "worker.example.com", "", append(env, "TUGG_TEST_SSH_ALONE=1")...)
+	p.expect(0, []string{"hello", "echo hello succeeded on worker.example.com"}, "echo", "hello")
 }
 
 // When ssh wants a password, a person at a terminal can have ssh-copy-id end that, and tugg goes on

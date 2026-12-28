@@ -44,15 +44,26 @@ func (c *command) coordinator(ctx context.Context) error {
 	// Connections are made by a coordinator that has the lock. So what is there before the first
 	// one was left by one that was killed.
 	empty := sync.OnceValue(func() error { return os.RemoveAll(links) })
+	reach := func(ctx context.Context, w ledger.Worker) (coordinator.Machine, error) {
+		if err := errors.Join(empty(), os.MkdirAll(links, 0o700)); err != nil {
+			return nil, err
+		}
+		return connect(ctx, installation, links, w)
+	}
 	k, err := coordinator.Open(coordinator.Options{
-		Dir:      c.dir,
-		Runner:   payload.Runner,
-		Discover: findEngine,
-		Connect: func(ctx context.Context, w ledger.Worker) (coordinator.Machine, error) {
-			if err := errors.Join(empty(), os.MkdirAll(links, 0o700)); err != nil {
-				return nil, err
-			}
-			return connect(ctx, installation, links, w)
+		Dir:     c.dir,
+		Runner:  payload.Runner,
+		Connect: reach,
+		Discover: func(ctx context.Context, w *ledger.Worker) error {
+			return findEngine(ctx, w, func(w ledger.Worker) error {
+				m, err := reach(ctx, w)
+				if err != nil {
+					return err
+				}
+				defer m.Close()
+				_, err = m.Describe(ctx)
+				return err
+			})
 		},
 	})
 	if err != nil {
@@ -101,8 +112,9 @@ func installation(path string) (string, error) {
 	return strings.TrimSpace(string(b)), err
 }
 
-// findEngine asks a machine how its Docker is reached.
-func findEngine(ctx context.Context, w *ledger.Worker) error {
+// findEngine asks a machine how its Docker is reached, and takes the first way that works. An SSH
+// server can refuse to forward a socket, and says so only when it is used.
+func findEngine(ctx context.Context, w *ledger.Worker, try func(ledger.Worker) error) error {
 	var out string
 	var err error
 	if w.Address == api.Local {
@@ -117,15 +129,27 @@ func findEngine(ctx context.Context, w *ledger.Worker) error {
 		}
 		return err
 	}
-	switch way := strings.Fields(out); {
-	case len(way) > 1 && way[0] == "socket":
-		w.Socket = strings.TrimPrefix(strings.TrimSpace(out), "socket ")
-	case len(way) > 1 && way[0] == "command":
-		w.Command = way[1:]
-	default:
-		return fmt.Errorf("%s: looking for its Docker, the machine answers %q", w.Name, out)
+	var problems []error
+	for line := range strings.Lines(out) {
+		way := strings.Fields(line)
+		if len(way) < 2 || way[0] != "socket" && way[0] != "command" {
+			return fmt.Errorf("%s: looking for its Docker, the machine answers %q", w.Name, line)
+		}
+		if w.Socket, w.Command = "", nil; way[0] == "socket" {
+			w.Socket = strings.TrimPrefix(strings.TrimSpace(line), "socket ")
+		} else {
+			w.Command = way[1:]
+		}
+		err := try(*w)
+		if err == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		problems = append(problems, fmt.Errorf("through its %s: %w", strings.TrimSpace(line), err))
 	}
-	return nil
+	return fmt.Errorf("%s: its Docker cannot be used: %w", w.Name, errors.Join(problems...))
 }
 
 // here runs a shell script on this machine.
