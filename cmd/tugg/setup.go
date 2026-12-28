@@ -94,14 +94,29 @@ func (c *command) agreed(args []string) (bool, error) {
 	if len(args) > 0 {
 		return false, mistake("the only option is --yes")
 	}
-	fmt.Fprint(c.out, "Go on? [y/N] ")
-	answer, err := bufio.NewReader(os.Stdin).ReadString('\n')
-	if err != nil {
-		fmt.Fprintln(c.out)
-		return false, errors.New("nobody is there to answer, so nothing was done; --yes agrees beforehand")
+	return c.agreedTo("")
+}
+
+// agreedTo asks the person at the terminal. If there is a script, they can have a look at it first.
+func (c *command) agreedTo(script string) (bool, error) {
+	question := "Go on? [y/N] "
+	if script != "" {
+		question = "Go on? [y/N, or s to see the script] "
 	}
-	answer = strings.ToLower(strings.TrimSpace(answer))
-	return answer == "y" || answer == "yes", nil
+	answers := bufio.NewReader(os.Stdin)
+	for {
+		fmt.Fprint(c.out, question)
+		answer, err := answers.ReadString('\n')
+		if err != nil {
+			fmt.Fprintln(c.out)
+			return false, errors.New("nobody is there to answer, so nothing was done; --yes agrees beforehand")
+		}
+		answer = strings.ToLower(strings.TrimSpace(answer))
+		if answer != "s" || script == "" {
+			return answer == "y" || answer == "yes", nil
+		}
+		fmt.Fprintf(c.out, "\n%s\n", script)
+	}
 }
 
 func all(ctx context.Context, commands [][]string) error {

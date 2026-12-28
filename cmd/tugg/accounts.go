@@ -30,27 +30,30 @@ const (
 // otherwise, may read much of what is in the home directories of others. The usual shell, zsh, runs
 // what is in ~/.zshenv each time that tugg does something there, and a step could have written that.
 // sh reads no such file.
+//
+// The programs of macOS write a lot also when all is well, so that is shown only when something fails.
 const makeAccounts = `set -eu
 cd /
 refuse() { echo "$1" >&2; exit 1; }
-dseditgroup -o read tugg >/dev/null 2>&1 || dseditgroup -o create -r tugg tugg
+quietly() { said=$("$@" 2>&1) || refuse "$1 did not succeed: $said"; }
+dseditgroup -o read tugg >/dev/null 2>&1 || quietly dseditgroup -o create -r tugg tugg
 group=$(dscl . -read /Groups/tugg PrimaryGroupID)
 group=${group##* }
 [ "$group" -gt 500 ] || refuse "The group tugg has the number $group, which belongs to the system."
 for name in %s; do
 	if ! id "$name" >/dev/null 2>&1; then
-		sysadminctl -addUser "$name" -fullName "$name" -GID "$group" -shell /bin/sh -home "/Users/$name" -password "$(openssl rand -base64 30)"
-		id "$name" >/dev/null 2>&1 || refuse "The account $name could not be made."
-		dscl . -create "/Users/$name" IsHidden 1
-		[ -d "/Users/$name" ] || createhomedir -c -u "$name" >/dev/null
+		quietly sysadminctl -addUser "$name" -fullName "$name" -GID "$group" -shell /bin/sh -home "/Users/$name" -password "$(openssl rand -base64 30)"
+		id "$name" >/dev/null 2>&1 || refuse "The account $name could not be made: $said"
+		quietly dscl . -create "/Users/$name" IsHidden 1
+		[ -d "/Users/$name" ] || quietly createhomedir -c -u "$name"
 	fi
 	[ "$(id -g "$name")" = "$group" ] || refuse "The account $name was not made by tugg, so nothing was changed in it."
-	dscl . -create "/Users/$name" UserShell /bin/sh
+	quietly dscl . -create "/Users/$name" UserShell /bin/sh
 	for key in %s; do
 		sudo -u "$name" -H sh -c "umask 077; cd; chmod 700 .; mkdir -p .ssh; grep -qF \"$key\" .ssh/authorized_keys 2>/dev/null || echo \"$key\" >> .ssh/authorized_keys"
 	done
 	if dseditgroup -o read com.apple.access_ssh >/dev/null 2>&1; then
-		dseditgroup -o edit -a "$name" -t user com.apple.access_ssh
+		quietly dseditgroup -o edit -a "$name" -t user com.apple.access_ssh
 	fi
 done
 `
@@ -149,14 +152,11 @@ func (c *command) make(ctx context.Context, address, host string, names []string
 			return err
 		}
 	}
-	fmt.Fprintf(c.out, `Steps on macOS run under accounts that are only for them. %s has none yet with the name %s that is ready.
-Such an account is no administrator, cannot read your files, and is not shown at the login window.
-Only your ssh key opens it. Each step ends everything that runs under it, and empties its home.
-sudo asks for the password of an administrator of the Mac once now; tugg does not see it. This runs there:
-
-%s
-`, ssh.Host(host), strings.Join(names, " or "), script)
-	if yes, err := c.agreed(nil); err != nil {
+	fmt.Fprintf(c.out, `Steps on macOS run under accounts of their own on %s. tugg makes them now: %s.
+They are no administrators, cannot read your files, and only your ssh key opens them.
+macOS asks for the password of an administrator once. tugg does not see it.
+`, ssh.Host(host), strings.Join(names, ", "))
+	if yes, err := c.agreedTo(script); err != nil {
 		return err
 	} else if !yes {
 		return exit(unfinished)

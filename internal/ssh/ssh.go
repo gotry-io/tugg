@@ -167,7 +167,7 @@ func AtTerminal(ctx context.Context, to, command string) (*exec.Cmd, error) {
 	if err != nil {
 		return nil, err
 	}
-	return exec.CommandContext(ctx, "ssh", slices.Concat([]string{"-t"}, alone, []string{"--", to, command})...), nil
+	return exec.CommandContext(ctx, "ssh", slices.Concat([]string{"-t", "-o", "LogLevel=ERROR"}, alone, []string{"--", to, command})...), nil
 }
 
 // Introduce is the command that puts the user's public key on another machine, after which ssh

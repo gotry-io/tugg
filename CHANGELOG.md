@@ -5,6 +5,7 @@ User-visible changes by version. Versions follow [Semantic Versioning](https://s
 ## [Unreleased]
 
 - When a command on macOS was interrupted and ran again, another one could take its account in between, so that both ran under it. The account now stays with the command.
+- `tugg worker add --macos` says in a few lines what it is about to do on the Mac. It shows the script only when asked, and what the programs of macOS write only when something went wrong.
 
 ## [0.3.1] - 2026-12-28
 

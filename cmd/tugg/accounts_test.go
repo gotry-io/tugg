@@ -43,7 +43,7 @@ case "$*" in
 esac`,
 		"id":            `if [ "$1" = -g ]; then cat "$HOME/users/$2/group"; else [ -d "$HOME/users/$1" ]; fi`,
 		"openssl":       "echo secret",
-		"sysadminctl":   `mkdir -p "$HOME/users/$2"; echo "$6" > "$HOME/users/$2/group"; echo tugg > "$HOME/users/$2/group.name"; echo "made $2 with the group $6" >> "$HOME/log"`,
+		"sysadminctl":   `echo "sysadminctl[1:2] Creating user record" >&2; [ -e "$HOME/broken" ] && exit; mkdir -p "$HOME/users/$2"; echo "$6" > "$HOME/users/$2/group"; echo tugg > "$HOME/users/$2/group.name"; echo "made $2 with the group $6" >> "$HOME/log"`,
 		"createhomedir": "true",
 		"sudo": `
 if [ "$1" = -u ]; then HOME=$HOME/users/$2; export HOME; shift 3; fi
@@ -60,14 +60,28 @@ exec "$@"`,
 	}
 	p.expect(unfinished, []string{"mac.example.com has no account tugg or tugg2 that lets your key in"}, add...)
 	log := filepath.Join(home, "log")
-	if out := p.atTerminal("n", add...); !strings.Contains(out, "Go on?") || !strings.Contains(out, "for name in tugg tugg2; do") {
-		t.Errorf("it does not say what it will do:\n%s", out)
+	if out := p.atTerminal("n", add...); !strings.Contains(out, "tugg makes them now: tugg, tugg2") || !strings.Contains(out, "Go on?") || strings.Contains(out, "dseditgroup") {
+		t.Errorf("it does not say in short what it will do:\n%s", out)
+	}
+	if out := p.atTerminal("s\nn", add...); !strings.Contains(out, "for name in tugg tugg2; do") || strings.Count(out, "Go on?") != 2 {
+		t.Errorf("it does not show what runs:\n%s", out)
 	}
 	if _, err := os.Stat(log); err == nil {
 		t.Error("it went on after a no")
 	}
-	if out := p.atTerminal("y", add...); !strings.Contains(out, "Host is down") { // the coordinator tries to connect
-		t.Errorf("it does not go on:\n%s", out)
+	// What the programs of macOS say is of use only when something went wrong.
+	broken := filepath.Join(home, "broken")
+	if err := os.WriteFile(broken, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out := p.atTerminal("y", add...); !strings.Contains(out, "The account tugg could not be made: sysadminctl[1:2] Creating user record") {
+		t.Errorf("it does not say what went wrong:\n%s", out)
+	}
+	if err := errors.Join(os.Remove(broken), os.Remove(log)); err != nil {
+		t.Fatal(err)
+	}
+	if out := p.atTerminal("y", add...); !strings.Contains(out, "Host is down") || strings.Contains(out, "Creating user record") { // the coordinator tries to connect
+		t.Errorf("it does not go on, or says too much:\n%s", out)
 	}
 	b, err := os.ReadFile(log)
 	if err != nil {
@@ -92,7 +106,7 @@ exec "$@"`,
 	if err := os.WriteFile(shell, []byte("/bin/zsh\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if out := p.atTerminal("y", add...); !strings.Contains(out, "for name in tugg2; do") || !strings.Contains(out, "Host is down") {
+	if out := p.atTerminal("y", add...); !strings.Contains(out, "tugg makes them now: tugg2.") || !strings.Contains(out, "Host is down") {
 		t.Errorf("it does not mind the shell:\n%s", out)
 	}
 	if b, err := os.ReadFile(shell); err != nil || string(b) != "/bin/sh\n" {
