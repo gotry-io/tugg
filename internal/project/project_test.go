@@ -146,6 +146,46 @@ func TestFiles(t *testing.T) {
 	}
 }
 
+// The files of a submodule are a part of the project, whatever is in them now. One that was not
+// fetched is an empty directory, here as on the worker.
+func TestFilesOfSubmodules(t *testing.T) {
+	library, root := t.TempDir(), t.TempDir()
+	for _, dir := range []string{library, root} {
+		git(t, dir, "init", "--quiet")
+		git(t, dir, "config", "user.name", "x")
+		git(t, dir, "config", "user.email", "x@example.com")
+	}
+	write(t, library, map[string]string{"lib.c": "old", ".gitignore": "*.o\n", "a b/ü.h": "x"})
+	git(t, library, "add", ".")
+	git(t, library, "commit", "--quiet", "--message", "x")
+	write(t, root, map[string]string{"app/main.c": "x"})
+	for _, to := range []string{"app/lib", "app/absent"} {
+		git(t, root, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", library, to)
+	}
+	git(t, root, "add", ".")
+	git(t, root, "submodule", "--quiet", "deinit", "--force", "app/absent")
+	write(t, root, map[string]string{"app/lib/lib.c": "new", "app/lib/lib.o": "x", "app/lib/untracked.c": "x", "app/other/x": "x"})
+	git(t, filepath.Join(root, "app", "other"), "init", "--quiet")
+
+	p := &Project{Root: filepath.Join(root, "app")} // the project can be a directory of a repository
+	files, err := p.Files()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, f := range files {
+		names = append(names, f.Path)
+	}
+	if want := []string{"lib/.gitignore", "lib/a b/ü.h", "lib/lib.c", "lib/untracked.c", "main.c"}; !slices.Equal(names, want) {
+		t.Fatalf("the files are %q, want %q", names, want)
+	}
+	const sumOfNew = "11507a0e2f5e69d5dfa40a62a1bd7b6ee57e6bcd85c67c9b8431b36fff21c437"
+	if files[2].Sum != sumOfNew {
+		t.Errorf("got %+v", files[2])
+	}
+}
+
+// Two worktrees of a repository are the same project, and two directories of it are not.
 // Two worktrees of a repository are the same project, and two directories of it are not.
 func TestIdentity(t *testing.T) {
 	root := t.TempDir()

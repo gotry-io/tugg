@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -232,14 +233,47 @@ func (p *Project) git(args ...string) (string, error) {
 	return string(out), nil
 }
 
-// Files lists the project's files with their checksums: those Git tracks and new ones it does
-// not ignore, as they are on disk.
-func (p *Project) Files() ([]runner.File, error) {
-	out, err := p.git("ls-files", "-z", "--cached", "--others", "--exclude-standard")
+// tracked is what Git writes before the name of a file that it tracks: mode, checksum, and stage.
+// The mode of a submodule is 160000.
+var tracked = regexp.MustCompile(`^([0-7]{6}) [0-9a-f]{40,64} [0-3]\t`)
+
+// names lists what Git tracks below a directory of the project, and new files that it does not
+// ignore, also in submodules.
+func (p *Project) names(dir string) ([]string, error) {
+	out, err := p.git("-C", filepath.Join(p.Root, filepath.FromSlash(dir)), "ls-files", "-z", "--stage", "--cached", "--others", "--exclude-standard")
 	if err != nil {
 		return nil, err
 	}
-	names := strings.Split(strings.TrimRight(out, "\x00"), "\x00")
+	var names []string
+	for name := range strings.SplitSeq(strings.TrimRight(out, "\x00"), "\x00") {
+		entry := tracked.FindStringSubmatch(name)
+		if entry != nil {
+			name = name[len(entry[0]):]
+		}
+		full := path.Join(dir, name)
+		if entry == nil || entry[1] != "160000" {
+			names = append(names, full)
+			continue
+		}
+		// In the empty directory of one that was not fetched, Git would list the repository around it.
+		if _, err := os.Stat(filepath.Join(p.Root, filepath.FromSlash(full), ".git")); err == nil {
+			below, err := p.names(full)
+			if err != nil {
+				return nil, err
+			}
+			names = append(names, below...)
+		}
+	}
+	return names, nil
+}
+
+// Files lists the project's files with their checksums: those Git tracks and new ones it does
+// not ignore, as they are on disk.
+func (p *Project) Files() ([]runner.File, error) {
+	names, err := p.names("")
+	if err != nil {
+		return nil, err
+	}
 	slices.Sort(names)
 	names = slices.Compact(names) // a file with a conflict is in the list more than once
 	files := make([]runner.File, len(names))

@@ -21,7 +21,7 @@ memory = "6GB"
 
 Without `image`, tugg [recognizes the environment](recognition.md) from the project's files, and a project that needs nothing else has no `tugg.toml` at all. `tugg init` writes one with what it recognizes.
 
-The file above is enough for `tugg make check`: the command runs as one step that reads every file of the project. The project's files are those Git tracks, and new ones it does not ignore, as they are on disk.
+The file above is enough for `tugg make check`: the command runs as one step that reads every file of the project. The project's files are those Git tracks, and new ones it does not ignore, as they are on disk, also in its submodules.
 
 `on = ["arm64"]` at the top, before `[environment]`, says which [labels](assignment.md#labels) a worker needs for the project's commands.
 

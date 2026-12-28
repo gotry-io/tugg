@@ -5,6 +5,7 @@ User-visible changes by version. Versions follow [Semantic Versioning](https://s
 ## [Unreleased]
 
 - A command that runs out of memory is ended at once. It used to go on for as long as its other processes had work, although it could not succeed any more.
+- The files of Git submodules are sent too. Before, a command did not find them.
 - When tugg does not repeat a command because it had used the network, it names what the command had looked up.
 
 ## [0.2.1] - 2026-12-28
