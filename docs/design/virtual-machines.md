@@ -1,6 +1,6 @@
 # Virtual machines
 
-**Status: proposed. Nothing of this is built or tried.** The decision is [ADR 0008](../adr/0008-virtual-machines-for-what-containers-cannot-do.md). What is not known yet is under [the trial](#the-trial-comes-first).
+**Status: proposed, for when a project needs it. Nothing of this is built or tried.** The decision is [ADR 0008](../adr/0008-virtual-machines-for-what-containers-cannot-do.md). What is not known yet is under [the trial](#the-trial-comes-first).
 
 Some steps need a Docker of their own, or a macOS that they may change ([which way for what](macos.md#which-way-for-what)). They get a virtual machine that is made for them and deleted afterwards.
 
@@ -24,7 +24,7 @@ image = "ghcr.io/cirruslabs/macos-golden-gate-vanilla:latest"
 |---|---|---|
 | `containers` | Whether commands can start containers. They find a Docker at the usual place, and it is empty each time | No |
 
-`system` and `image` are described in [macos.md](macos.md#what-a-project-says). The other keys mean the same as in a container.
+With `system = "macos"`, `image` names the machine to run in. Without it, a command runs in [the sandbox of the Mac](macos.md). The other keys mean the same as in a container.
 
 A task goes only to workers that can give this. If none can, tugg says what is missing and on which worker.
 

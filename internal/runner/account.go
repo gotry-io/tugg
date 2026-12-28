@@ -41,9 +41,7 @@ func parseAccount(s string) (account, error) {
 
 // lookUp finds the account an image names: a user, or a user and a group, by name or number.
 // It means the same as the USER of a Dockerfile.
-func lookUp(name string) (account, error) { return lookUpIn("/etc", name) }
-
-func lookUpIn(etc, name string) (account, error) {
+func lookUp(etc, name string) (account, error) {
 	user, group, hasGroup := strings.Cut(name, ":")
 	if user == "" {
 		user = "0"

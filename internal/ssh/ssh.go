@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -64,6 +65,15 @@ func Host(to string) string {
 	return to
 }
 
+// As is the address of another account on the same machine.
+func As(user, to string) string {
+	to, url := strings.CutPrefix(to, "ssh://")
+	if to = user + "@" + to[strings.LastIndex(to, "@")+1:]; url {
+		return "ssh://" + to
+	}
+	return to
+}
+
 // Script runs a shell script on another machine and returns what it writes.
 func Script(ctx context.Context, to, script string) (string, error) {
 	to, err := destination(to)
@@ -103,6 +113,63 @@ func Asks(err error) bool {
 	return denied && (strings.Contains(ways, "password") || strings.Contains(ways, "keyboard-interactive"))
 }
 
+// Denied says whether another machine did not let the user in.
+func Denied(err error) bool { return strings.Contains(err.Error(), "Permission denied (") }
+
+var publicKey = regexp.MustCompile(`^(?:ssh|ecdsa|sk)-[A-Za-z0-9@.-]+ [A-Za-z0-9+/=]+`)
+
+// Keys are the public parts of the keys that ssh uses for an address without asking: those in files
+// that have no passphrase, and those that its agent has.
+func Keys(ctx context.Context, to string) (keys []string, err error) {
+	if to, err = destination(to); err != nil {
+		return nil, err
+	}
+	settings, err := exec.CommandContext(ctx, "ssh", "-G", "--", to).Output()
+	if err != nil {
+		return nil, fmt.Errorf("asking ssh for its settings: %w", err)
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, err
+	}
+	add := func(out []byte) {
+		for line := range strings.Lines(string(out)) {
+			if key := publicKey.FindString(line); key != "" && !slices.Contains(keys, key) {
+				keys = append(keys, key)
+			}
+		}
+	}
+	agent := true
+	for line := range strings.Lines(string(settings)) {
+		switch name, value, _ := strings.Cut(strings.TrimSpace(line), " "); name {
+		case "identityfile":
+			if below, ok := strings.CutPrefix(value, "~/"); ok {
+				value = filepath.Join(home, below)
+			}
+			if _, err := os.Stat(value); err == nil {
+				out, _ := exec.CommandContext(ctx, "ssh-keygen", "-y", "-P", "", "-f", value).Output() // nothing, if it has a passphrase
+				add(out)
+			}
+		case "identityagent":
+			agent = value != "none"
+		}
+	}
+	if agent {
+		out, _ := exec.CommandContext(ctx, "ssh-add", "-L").Output() // nothing, if there is no agent
+		add(out)
+	}
+	return keys, nil
+}
+
+// AtTerminal is a command on another machine for the person at the terminal of this one.
+func AtTerminal(ctx context.Context, to, command string) (*exec.Cmd, error) {
+	to, err := destination(to)
+	if err != nil {
+		return nil, err
+	}
+	return exec.CommandContext(ctx, "ssh", slices.Concat([]string{"-t"}, alone, []string{"--", to, command})...), nil
+}
+
 // Introduce is the command that puts the user's public key on another machine, after which ssh
 // asks nothing there. It asks the person at the terminal, and nobody else sees the answers.
 func Introduce(ctx context.Context, to string) (*exec.Cmd, error) {
@@ -140,7 +207,7 @@ func explain(err error, complaint string) error {
 }
 
 // A Route leads to something on the other machine: a Unix socket, or a command whose input and
-// output are a connection.
+// output are a connection. Without either, the connection is for Command.
 type Route struct {
 	Socket  string
 	Command []string
@@ -182,7 +249,7 @@ func Connect(ctx context.Context, to string, route Route, script, dir string) (*
 	}
 	c := &Connection{to: to, route: route, own: own, gone: make(chan struct{}), answers: make(chan string, 1)}
 	args, ready := append([]string{"-o", "ExitOnForwardFailure=yes", "-L", c.here() + ":" + route.Socket}, alone...), c.here()
-	if len(route.Command) > 0 {
+	if route.Socket == "" {
 		args, ready = []string{"-o", "ControlMaster=yes", "-o", "ControlPath=" + c.shared()}, c.shared()
 	}
 	// ssh lasts as long as its command, and that as long as its input, which the system closes
@@ -266,8 +333,17 @@ func (c *Connection) Dial(ctx context.Context) (net.Conn, error) {
 		var d net.Dialer
 		return d.DialContext(ctx, "unix", c.here())
 	}
-	return Through("ssh", append(append(append([]string{}, "-o", "ControlMaster=no", "-o", "ControlPath="+c.shared()), options...),
-		append([]string{"--", c.to}, c.route.Command...)...)...)
+	return Through("ssh", c.through(c.route.Command...)...)
+}
+
+// Command prepares a script for the shell of the other machine, on a connection without a socket. It
+// is one line without single quotes.
+func (c *Connection) Command(ctx context.Context, script string) *exec.Cmd {
+	return exec.CommandContext(ctx, "ssh", c.through("exec sh -c '"+script+"'")...)
+}
+
+func (c *Connection) through(command ...string) []string {
+	return slices.Concat([]string{"-o", "ControlMaster=no", "-o", "ControlPath=" + c.shared()}, options, []string{"--", c.to}, command)
 }
 
 // Through starts a command and returns the other end of its input and output.

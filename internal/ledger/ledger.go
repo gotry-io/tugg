@@ -2,6 +2,7 @@
 package ledger
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -13,6 +14,7 @@ import (
 	_ "modernc.org/sqlite" // the database
 
 	"github.com/gotry-io/tugg/internal/api"
+	"github.com/gotry-io/tugg/internal/engine"
 	"github.com/gotry-io/tugg/internal/runner"
 )
 
@@ -138,7 +140,20 @@ type Worker struct {
 	Memory        int64    `json:"memory"`
 	HasProcessors int      `json:"has_processors"`
 	HasMemory     int64    `json:"has_memory"`
+
+	// A Mac offers its own system under accounts that tugg has there. Each of them is a worker of its
+	// own here, because it has its own files and runs one step at a time.
+	System string   `json:"system,omitempty"` // of its steps; Linux if it is empty
+	Beside string   `json:"beside,omitempty"` // the worker that has the same machine, and shares what its owner gives
+	Host   string   `json:"host,omitempty"`   // the address that the owner has given, where Address names the account
+	Images []string `json:"images,omitempty"` // that are a part of the machine
 }
+
+// OnMac says whether steps run on the Mac itself.
+func (w Worker) OnMac() bool { return w.System == engine.MacOS }
+
+// Machine is the name that people know. All accounts on a Mac have the same.
+func (w Worker) Machine() string { return cmp.Or(w.Beside, w.Name) }
 
 // SetWorker records a worker, or changes it.
 func (l *Ledger) SetWorker(w Worker) error {

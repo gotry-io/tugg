@@ -42,6 +42,7 @@ type machine struct {
 	speed   float64
 	paced   int  // how often that was measured
 	hangs   bool // instead of measuring it
+	bare    bool // it runs no containers
 }
 
 func (h house) add(t *testing.T, name string, processors int, gigabytes int64) *machine {
@@ -71,10 +72,13 @@ func (h house) openWith(t *testing.T, dir, program string) *Coordinator {
 			if h[w.Address] == nil {
 				return errors.New("there is no such machine")
 			}
+			if h[w.Address].bare {
+				return fmt.Errorf("%w: no Docker", ErrNoContainers)
+			}
 			w.Socket = "/a/socket"
 			return nil
 		},
-		Runner: func(string) ([]byte, error) { return []byte(program), nil },
+		Runner: func(string, string) ([]byte, error) { return []byte(program), nil },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -94,12 +98,25 @@ func (m *machine) answer() error {
 	return m.away
 }
 
-func (m *machine) Describe(context.Context) (engine.Machine, error) { return m.is, m.answer() }
-func (m *machine) Resolve(context.Context, string) (engine.Image, error) {
+func (m *machine) Describe(context.Context) (engine.Machine, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.is, m.away
+}
+
+func (m *machine) Resolve(_ context.Context, name string) (engine.Image, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.asked++; m.offline {
 		return engine.Image{}, errors.New("403 Forbidden")
+	}
+	for _, one := range m.is.Images {
+		if engine.Offers([]string{one}, name) {
+			return engine.Image{Name: one}, m.away
+		}
+	}
+	if len(m.is.Images) > 0 {
+		return engine.Image{}, errors.Join(m.away, engine.ErrNoImage)
 	}
 	return engine.Image{Name: "x@sha256:1"}, m.away
 }
@@ -459,7 +476,7 @@ func TestAWorkerThatIsLost(t *testing.T) {
 		t.Errorf("a worker that answers was given up: %v", err)
 	}
 	one.set(func() { one.away = errors.New("broken") })
-	eventually(t, "it is noticed", func() bool { return !c.worker("one").describe().AwaySince.IsZero() })
+	eventually(t, "it is noticed", func() bool { return !c.describe(c.worker("one")).AwaySince.IsZero() })
 	if err := c.RemoveWorker(t.Context(), "one", true); err != nil {
 		t.Fatal(err)
 	}

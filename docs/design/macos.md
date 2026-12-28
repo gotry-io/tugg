@@ -1,6 +1,6 @@
 # Commands on macOS
 
-**Status: agreed, not built yet.** The decisions are [ADR 0009](../adr/0009-macos-commands-run-in-the-systems-sandbox.md) and [ADR 0008](../adr/0008-virtual-machines-for-what-containers-cannot-do.md).
+The sandbox is built. Virtual machines are [proposed](virtual-machines.md). The decisions are [ADR 0009](../adr/0009-macos-commands-run-in-the-systems-sandbox.md) and [ADR 0008](../adr/0008-virtual-machines-for-what-containers-cannot-do.md).
 
 ## Which way for what
 
@@ -8,7 +8,7 @@
 |---|---|
 | makes programs for macOS without Apple's tools, such as Go without cgo | A Linux container, as always |
 | needs Xcode or Apple's SDK: building, unit tests, linters | The sandbox on the Mac |
-| changes the system: needs `root`, sets routes, installs a service, tests an installer | A virtual machine with macOS |
+| changes the system: needs `root`, sets routes, installs a service, tests an installer | A virtual machine with macOS, which tugg does not have yet |
 | starts a program that uses the sandbox itself, such as the system's SSH server | The sandbox, with [that program outside](#programs-outside-the-sandbox) |
 
 The question is what a command does to the Mac, not what it makes. Compiling needs nothing that the sandbox lacks. A virtual machine is for commands that need a Mac of their own.
@@ -19,6 +19,7 @@ The question is what a command does to the Mac, not what it makes. Compiling nee
 [environment]
 system = "macos"
 xcode = "27.2"
+caches = [".build", "~/Library/Developer/Xcode/DerivedData"]
 
 [[environment.install]]
 run = "swift package resolve"
@@ -28,52 +29,76 @@ files = ["Package.swift", "Package.resolved"]
 | Key | Meaning | Without it |
 |---|---|---|
 | `system` | `"linux"` or `"macos"` | `"linux"` |
-| `xcode` | The version of Xcode, which has to be on the worker | Only the Command Line Tools |
-| `outside-sandbox` | Programs that run without the sandbox, by their full paths | None |
-| `image` | With `"macos"`: the virtual machine to run in | The sandbox on the Mac |
+| `xcode` | The version of Xcode, as the program itself says it. It has to be in `/Applications` of the worker | The Command Line Tools, or the newest Xcode on a Mac that has only that |
+| `outside-sandbox` | [Programs that run without the sandbox](#programs-outside-the-sandbox), by their full paths | None |
 
-The other keys mean the same as in a container, but for `network`: on a Mac tugg cannot see whether a step used it. So a step has none unless `network = true`, and then it counts as having used it. Installing always has it.
+With `system = "macos"` there is no `image`. The other keys mean the same as in a container, with two differences:
+
+- **`network`:** on a Mac tugg cannot see whether a step used it. So a step has none unless `network = true`, and then it counts as having used it. Installing always has it.
+- **Caches** outside the project are in the home directory: `~/Library/Caches/org.swift.swiftpm`.
+
+tugg does not [recognize](recognition.md) such an environment by itself.
 
 A project has one environment, so a repository with an app and a server gets a `tugg.toml` in each of the two directories.
 
-## What a worker needs
+## What a worker offers
 
-One or more accounts for tugg. `tugg worker add mac.example.com --macos 1` makes them, and asks for the password of an administrator at that moment. It is not kept, and nothing later needs these rights. An account is no administrator and not in the group `staff`, whose members can read much of the other home directories. tugg logs in with the owner's SSH key.
+```bash
+tugg worker add mac.example.com --macos 1
+```
 
-**An account runs one step at a time.** So the number of accounts is the number of steps that can run this way at once, and further ones wait. Two steps under one account would share a home directory, and the processes that one leaves behind could not be told from those of the other. An account that has nothing to do takes about 20 MB of disk.
+A Mac with Apple silicon can run containers, steps on itself, or both. Nobody has to say which: tugg looks when it adds the worker, and writes it down.
 
-Accounts are made beforehand and not for each step, because that would need the rights of an administrator all the time. Each step still finds a clean one: its processes have been ended and its home emptied. Nix does the same with its build users.
+| Known of a worker | From | Looked at again |
+|---|---|---|
+| Whether it runs containers | A Docker that answers | When it is added again |
+| How many steps run on macOS at once | The accounts made with `--macos` | When it is added again |
+| The version of macOS, of the Command Line Tools and of each Xcode | The Mac itself | With each new connection, since its owner updates them |
 
-The accounts belong to the worker that has the Docker of the same Mac. It is one worker with one amount of memory, and what its owner gives holds for both together.
+`tugg status` and `tugg worker list` show it, and a task goes only to workers that have what it needs. If none has, it ends at once and says what is missing. A Mac with neither the Command Line Tools nor an Xcode has no compiler and no Git, so it is not accepted.
 
-Removing the worker empties the accounts and leaves deleting them to the owner, since macOS can refuse that over SSH.
+**Accounts.** Steps on macOS run under accounts that are only for them, called `tugg`, `tugg2` and so on. `--macos` says how many. Those that are missing are made at that moment: tugg shows the script, and `sudo` asks for the password of an administrator, which tugg does not see. Nothing later needs these rights. An account is no administrator, is not shown at the login window, and is not in the group `staff`, whose members can read much of the other home directories. Only the owner's SSH key opens it. Its shell is `/bin/sh`: tugg reaches the account over SSH, outside the sandbox, and zsh would run what a step has written to `~/.zshenv` each time.
+
+**An account runs one step at a time,** and further ones wait. Two steps under one account would share a home directory, and the processes that one leaves behind could not be told from those of the other. An account that has nothing to do takes about 20 MB of disk.
+
+Accounts are made beforehand and not for each step, because that would need the rights of an administrator all the time. Each step still finds a clean one. Nix does the same with its build users.
+
+**The accounts and the Docker of a Mac are one worker** with one amount of memory. What its owner gives holds for all of them together, so a step on macOS waits for a container that needs the memory, and the other way round.
+
+Removing the worker deletes what tugg has placed under the accounts. The accounts themselves stay, since macOS can refuse to delete them over SSH. tugg says how the owner deletes them.
 
 ## A step in the sandbox
 
-1. The step gets a directory with the project's files and a copy of its environment. Copies share their disk with the original until they write (APFS).
-2. The runner empties the account's home directory and starts the command in the sandbox. `HOME` is that directory, because a program that logs in, or asks the system, gets the same answer. `TMPDIR` and the compilers' module cache are in the step's directory, and `DEVELOPER_DIR` names the Xcode.
-3. It looks at the memory of the step's processes twice a second and ends the step above the limit. Time, disk and log have the same limits as [elsewhere](runner.md).
-4. When the command has ended, the runner ends every process of the account but tugg's own. A process that has left its parent, as servers do, is found in no other way.
-5. Outputs, the record and the log are the same as in a container.
+1. The step gets a copy of its environment. Copies share their disk with the original until they write (APFS).
+2. Everything of the last step is gone before the command starts: the processes of the account are ended, its shared memory (System V) is deleted, its home directory and its directory for temporary files are emptied. Only `.ssh` and `.tugg` stay, and no step can read them. A step can protect its files from being deleted, and that is taken away.
+3. The project's files are placed in `~/work`, and the command starts there, in the sandbox. `HOME` is the home directory of the account, because a program that asks the system gets the same answer. `TMPDIR` is the one that macOS gives to the account, since Apple's compilers use it whatever the variable says. `DEVELOPER_DIR` names the Xcode, and `PATH` has only what comes with macOS.
+4. Twice a second the runner looks at the memory of the step's processes, and ends the step above the limit. Time, disk and log have the same limits as [elsewhere](runner.md#limits).
+5. When the command has ended, the runner ends every process of the account but tugg's own, and those that belong to macOS itself, such as the one that keeps preferences. A process that has left its parent, as servers do, is found in no other way.
+6. Outputs, the record and the log are the same as in a container. A pattern for outputs that leads through a link to `.ssh` or `.tugg` is refused.
+
+If the process that sees to a step is ended by force, the runner ends as well and writes no record. What it leaves is cleaned up before the next step.
 
 | The sandbox | Rule |
 |---|---|
-| Writing | The step's directory, the account's home, its directories in `/var/folders`, and `/dev` |
-| Reading | All but the home directories of others and other disks |
+| Writing | The account's home, its directories in `/var/folders`, and `/dev`. The rights of the home directory itself stay as they are, since the SSH server would let nobody in otherwise |
+| Reading | All but the home directories of others, other disks, and `/opt` and `/usr/local`, where package managers put things |
 | Neither | The account's SSH keys, and what tugg keeps there of other steps |
 | Network | None but the Mac itself, unless declared. Names of other machines are not looked up either |
 | Signals | Only to processes of the step |
 
-Because a home directory is emptied and processes are ended, tugg refuses to work under an account that is an administrator, or whose name does not begin with `tugg`.
+**Tools from Homebrew are not there,** although the Mac may have them. They differ from Mac to Mac, and a result would depend on something that nobody declared. A project installs what it needs with `install`, into the home directory or its own.
 
-Learned while trying it:
+Because a home directory is emptied and processes are ended, tugg refuses to work under any account that it has not made: one that is an administrator, is not called `tugg` or `tugg` and a number, or whose first group is not `tugg`.
+
+Learned while building it:
 
 - Several conditions in one rule mean "or". A rule that allows connections *from* the Mac itself allows all of them, so incoming and outgoing connections have a rule each.
 - The system looks up names for a program that has no network. The program asks it through a socket on the Mac, and that one has to be closed too. `localhost` needs no such question.
 - A server that a step starts on all addresses can be reached from the local network. The sandbox cannot prevent it, as Bazel notes in its source.
 - SwiftPM uses the sandbox itself and needs `--disable-sandbox`.
+- When a service of macOS is ended, it takes about 10 seconds until macOS starts it again, and programs wait for that. So these stay.
 
-Emptying the home leaves a few empty directories, such as `Library/Preferences`, which macOS protects from being deleted.
+Two things stay from step to step: a few empty directories, such as `Library/Preferences`, which macOS protects from being deleted, and shared memory with a name (`shm_open`) that a step does not remove. macOS does not list the latter. It is gone when the Mac starts again.
 
 ## Programs outside the sandbox
 
@@ -89,11 +114,7 @@ What such a program starts is outside as well. A command given to that SSH serve
 
 Bazel does this for `/bin/ps`, for all actions. Here nothing is outside unless the project says so.
 
-The tests of the [boundary](engines.md) hold for this way too, where they apply.
-
 ## What replaces a container
-
-Tried in December 2026 with a small Go program under such an account, on macOS 27. It needs no C compiler and no rights of an administrator.
 
 | A container has | On a Mac |
 |---|---|
@@ -101,12 +122,21 @@ Tried in December 2026 with a small Go program under such an account, on macOS 2
 | An end for all its processes | The list of the account's processes |
 | Running on without a connection | A session of its own, and a locked file that shows whether the runner lives |
 | A copy of its environment | One call copies a directory with all in it: 10,000 files in 0.16 seconds |
+| An image, by its checksum | The build numbers of macOS and of the Xcode. After an update, environments are made again |
+| A container engine | [The runner](runner.md), which the coordinator brings along. It is started over SSH for each operation, under the account, and needs no rights of an administrator |
+| A quarter of the usual claim on processors | A lower priority (`nice`) |
 
-An environment is what installing has left in the home directory and in the step's directory. The versions of macOS and Xcode take the place of the image.
+Under an account, tugg has one directory, `~/.tugg`, which holds for each installation of tugg the runner, the environments, the volumes and the attempts. Two installations can use one account. Their steps take turns.
+
+**Caches** are moved to their places when a step begins, and back when it has ended. So nothing is copied, and tools find them where they expect them. If the Mac loses its power in between, the next step puts them back first. A cache that cannot be moved back is lost, and the log says so. It does not keep the account from the next step.
+
+**After a power cut** a file can be there without all of its contents. So an environment gets its name when it is on the disk, and the checksum of the runner is compared with each new connection.
+
+It passes the [tests of every engine](engines.md#what-every-engine-has-to-hold), a shutdown and a power cut among them, on macOS 27.3 in December 2026. The two were imitated by ending everything under the account at once. An empty step takes 0.3 seconds.
 
 ## What is not known yet
 
-- Whether simulators work. They run as services of the system, outside the sandbox.
+- Whether simulators and tests of a user interface work. Simulators run as services of the system, outside the sandbox.
 - Whether everything works under an account that never logs in at the screen.
 
 Signing with the owner's keys and real devices are left out.

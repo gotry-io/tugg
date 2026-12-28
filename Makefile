@@ -10,9 +10,10 @@ build: runners
 
 # The same source gives the same bytes, so a worker that has this runner is not sent it again.
 runners:
-	@for arch in arm64 amd64; do \
-		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build -trimpath -buildvcs=false -ldflags "-s -w -buildid=" -o $(RUNNERS)/$$arch ./cmd/tugg-runner && \
-		gzip -9 -n -f $(RUNNERS)/$$arch || exit 1; \
+	@for target in linux/arm64 linux/amd64 darwin/arm64; do \
+		to=$(RUNNERS)/$${target%/*}-$${target#*/} && \
+		CGO_ENABLED=0 GOOS=$${target%/*} GOARCH=$${target#*/} go build -trimpath -buildvcs=false -ldflags "-s -w -buildid=" -o $$to ./cmd/tugg-runner && \
+		gzip -9 -n -f $$to || exit 1; \
 	done
 
 TARGETS ?= darwin/arm64 darwin/amd64 linux/arm64 linux/amd64
@@ -42,13 +43,14 @@ check: runners fmt vet lint test
 fmt:
 	@test -z "$$(gofmt -l cmd internal)" || { gofmt -l cmd internal; echo "run gofmt -w on these files"; exit 1; }
 
-# The runner is a Linux program, and the rest runs on macOS too.
+# Some files are only for Linux, and some only for a Mac.
 vet:
 	GOOS=linux go vet ./...
-	GOOS=darwin go vet ./...
+	GOOS=darwin GOARCH=arm64 go vet ./...
 
 lint:
 	GOOS=linux "$$(go tool -n $(STATICCHECK))" ./...
+	GOOS=darwin GOARCH=arm64 "$$(go tool -n $(STATICCHECK))" ./internal/runner ./internal/macos ./internal/engine/... ./cmd/tugg-runner
 
 # Without a Docker or a Mac, the tests that need one are skipped. A result has to say so, or it would
 # claim more than was tested. go test itself shows it only among all the rest.

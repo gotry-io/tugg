@@ -31,11 +31,12 @@ type bench struct {
 	engine  engine.Engine
 	machine engine.Machine
 	outside Outside
+	system  string // of the programs, as Go names it
 	probe   []byte
 	count   atomic.Int64
 }
 
-func newBench(t *testing.T, e engine.Engine) *bench {
+func newBench(t *testing.T, e engine.Engine, outside Outside) *bench {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), patience)
 	defer cancel()
@@ -49,15 +50,26 @@ func newBench(t *testing.T, e engine.Engine) *bench {
 	if m.ID == "" || m.Processors < 1 || m.Memory < 1<<30 || m.Architecture == "" {
 		t.Fatalf("the engine describes its machine as %+v", m)
 	}
-	b := &bench{engine: e, machine: m}
-	b.probe = build(t, m.Architecture, "./internal/engine/enginetest/probe")
-	if err := e.Import(ctx, runnerEnvironment, runner.InImage, build(t, m.Architecture, "./cmd/tugg-runner")); err != nil {
+	b := &bench{engine: e, machine: m, outside: outside, system: "linux"}
+	if outside.Mac {
+		b.system = "darwin"
+	}
+	b.probe = Build(t, b.system, m.Architecture, "./internal/engine/enginetest/probe")
+	if err := e.Import(ctx, runnerEnvironment, runner.InImage, Build(t, b.system, m.Architecture, "./cmd/tugg-runner")); err != nil {
 		t.Fatal(err)
 	}
 	return b
 }
 
-func build(t *testing.T, architecture, name string) []byte {
+// parallel lets a test run together with others, where an engine runs several attempts at once.
+func (b *bench) parallel(t *testing.T) {
+	if !b.outside.Mac {
+		t.Parallel()
+	}
+}
+
+// Build builds a program of this module.
+func Build(t *testing.T, system, architecture, name string) []byte {
 	t.Helper()
 	root, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}").Output()
 	if err != nil {
@@ -66,7 +78,7 @@ func build(t *testing.T, architecture, name string) []byte {
 	to := filepath.Join(t.TempDir(), "program")
 	c := exec.Command("go", "build", "-trimpath", "-ldflags", "-s -w", "-o", to, name)
 	c.Dir = strings.TrimSpace(string(root))
-	c.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+architecture)
+	c.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS="+system, "GOARCH="+architecture)
 	if text, err := c.CombinedOutput(); err != nil {
 		t.Fatalf("building %s: %v\n%s", name, err, text)
 	}
@@ -90,6 +102,7 @@ type trial struct {
 	files    map[string][]byte
 	sent     int    // how many files the worker lacked
 	path     string // of the runner that was sent
+	caches   []engine.Mount
 }
 
 // try prepares an attempt that runs the probe in an image that has nothing else.
@@ -116,10 +129,10 @@ func (c *trial) context() (context.Context, context.CancelFunc) {
 }
 
 func (c *trial) mounts(storeReadOnly bool) []engine.Mount {
-	return []engine.Mount{
+	return append([]engine.Mount{
 		{Volume: "store", Path: runner.Inside.Store, ReadOnly: storeReadOnly},
 		{Volume: c.id, Path: runner.Inside.Attempt},
-	}
+	}, c.caches...)
 }
 
 // begin sends the files and starts the attempt.

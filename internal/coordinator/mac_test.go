@@ -1,0 +1,243 @@
+package coordinator
+
+import (
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gotry-io/tugg/internal/api"
+	"github.com/gotry-io/tugg/internal/engine"
+	"github.com/gotry-io/tugg/internal/ledger"
+	"github.com/gotry-io/tugg/internal/load"
+)
+
+const (
+	withoutXcode = "macos:27.3-26D1,tools:27.2"
+	withXcode    = "macos:27.3-26D1,xcode:27.2-27B52"
+)
+
+func (h house) addAccount(t *testing.T, address string) *machine {
+	m := h.add(t, address, 8, 16)
+	m.is.Images = []string{withoutXcode, withXcode}
+	return m
+}
+
+func submitFor(t *testing.T, c *Coordinator, key, system, image string) int64 {
+	t.Helper()
+	r := ask(key)
+	r.Environment.System, r.Environment.Image = system, image
+	task, err := c.Submit(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return task.ID
+}
+
+// A Mac runs containers, and steps on itself under accounts, each of which has one step at a time.
+func TestAMacWithAccounts(t *testing.T) {
+	t.Parallel()
+	h, dir := house{}, t.TempDir()
+	mac, first, second := h.add(t, "mac", 8, 16), h.addAccount(t, "tugg@mac"), h.addAccount(t, "tugg2@mac")
+	c := h.open(t, dir)
+	defer func() { c.Close() }()
+	asked := api.Worker{Name: "mac", Address: "mac", Labels: []string{"home"}, Memory: 7 << 30, Accounts: []string{"tugg@mac", "tugg2@mac"}}
+	w := added(t, c, asked)
+	if w.Name != "mac" || w.Address != "mac" || w.NoContainers || !slices.Equal(w.Accounts, asked.Accounts) || !slices.Equal(w.Images, first.is.Images) || w.Memory != 7<<30 {
+		t.Errorf("it was added as %+v", w)
+	}
+	accounts := func() int { return first.runs() + second.runs() }
+
+	// Each account runs one, and the third waits, although there is room for it.
+	one := submitFor(t, c, "1", engine.MacOS, "macos")
+	eventually(t, "the first runs", func() bool { return accounts() == 1 })
+	two := submitFor(t, c, "2", engine.MacOS, "xcode:27.2")
+	eventually(t, "the second runs on the other account", func() bool { return first.runs() == 1 && second.runs() == 1 })
+	three := submitFor(t, c, "3", engine.MacOS, withXcode)
+	eventually(t, "the third waits", func() bool {
+		task, err := c.ledger.Task(three)
+		return err == nil && task.Waits == "Waiting for other steps on mac."
+	})
+	// A container shares the memory with them.
+	four := submitFor(t, c, "4", "", "x")
+	eventually(t, "a container runs beside them", func() bool { return mac.runs() == 1 })
+	five := submitFor(t, c, "5", "", "x")
+	eventually(t, "there is no memory for another one", func() bool {
+		task, err := c.ledger.Task(five)
+		return err == nil && task.Waits == "Waiting for other steps on mac."
+	})
+	all := c.Workers(t.Context(), true)
+	if len(all) != 1 || len(all[0].Steps) != 3 || all[0].Steps[0].Now == nil {
+		t.Errorf("the workers are described as %+v", all)
+	}
+	if err := c.RemoveWorker(t.Context(), "mac", false); err == nil || !strings.Contains(err.Error(), "mac runs a step") {
+		t.Errorf("it was removed while it ran steps: %v", err)
+	}
+
+	// The next coordinator knows all of that.
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	c = h.open(t, dir)
+	eventually(t, "the steps are known again", func() bool { return len(c.Workers(t.Context(), false)[0].Steps) == 3 })
+	if accounts() != 2 || mac.runs() != 1 {
+		t.Errorf("after a restart, %d run on the accounts, and %d containers", accounts(), mac.runs())
+	}
+	eventually(t, "both that wait have looked at the machine", func() bool {
+		c.waiting.mu.Lock()
+		defer c.waiting.mu.Unlock()
+		return len(c.waiting.claims) == 2 && !slices.ContainsFunc(c.waiting.claims, func(one *claim) bool { return one.wants == nil })
+	})
+	second.end()
+	eventually(t, "the third runs", func() bool { return second.runs() == 1 })
+	if first.runs() != 1 {
+		t.Error("the third did not run where there was room")
+	}
+	for _, id := range []int64{two, three, one, four, five} {
+		eventually(t, "it ends", func() bool {
+			first.end()
+			second.end()
+			mac.end()
+			task, err := c.ledger.Task(id)
+			return err == nil && task.State.Ended()
+		})
+		if end, said := outcome(t, c, id); end.State != api.Succeeded || end.Worker != "mac" {
+			t.Errorf("task %d ended as %+v: %s", id, end, said)
+		}
+	}
+
+	// An Xcode that it does not have is said once, not for each account.
+	if end, _ := outcome(t, c, submitFor(t, c, "6", engine.MacOS, "xcode:26.0")); end.State != api.Unable || strings.Count(end.Reason, "mac: ") != 1 {
+		t.Errorf("without the Xcode, it ended as %+v", end)
+	}
+	// One that its owner has put there meanwhile is found.
+	for _, m := range []*machine{first, second} {
+		m.set(func() { m.is.Images = append(slices.Clone(m.is.Images), "macos:27.3-26D1,xcode:26.0-26A1") })
+	}
+	for _, m := range c.list() {
+		m.mu.Lock()
+		if m.link != nil {
+			m.link.Close()
+			m.link = nil
+		}
+		m.mu.Unlock()
+	}
+	seven := submitFor(t, c, "7", engine.MacOS, "xcode:26.0")
+	eventually(t, "it runs with the new Xcode", func() bool { return accounts() == 1 })
+	first.end()
+	second.end()
+	if end, said := outcome(t, c, seven); end.State != api.Succeeded {
+		t.Errorf("with the new Xcode, it ended as %+v: %s", end, said)
+	}
+
+	// An account that is not given any more is left clean.
+	left := engine.Item{Kind: engine.KindVolume, ID: "cache"}
+	second.set(func() { second.items = []engine.Item{left} })
+	asked.Accounts = asked.Accounts[:1]
+	if w := added(t, c, asked); len(w.Accounts) != 1 || len(c.list()) != 2 || !slices.Contains(second.removed, left) {
+		t.Errorf("with an account less, it is %+v, and there are %d", w, len(c.list()))
+	}
+	first.set(func() { first.items = []engine.Item{left} })
+	if err := c.RemoveWorker(t.Context(), "mac", false); err != nil || len(c.list()) != 0 || !slices.Contains(first.removed, left) {
+		t.Errorf("it was removed with %v, and there are %d", err, len(c.list()))
+	}
+}
+
+// Steps on a Mac and its containers take their memory from one room, in the order in which they came.
+// One that waits for an account keeps no container waiting.
+func TestTheRoomOfAMac(t *testing.T) {
+	c := house{}.open(t, t.TempDir())
+	defer c.Close()
+	const gb = 1 << 30
+	idle := load.Load{Processors: 8, Idle: 8, Available: 16 * gb}
+	for name, one := range map[string]struct {
+		busy   int    // accounts that have a step
+		before string // systems of those that wait already, in their order: c for a container, m for macOS
+		mine   string
+		want   bool // it runs now
+	}{
+		"nobody before it":                     {0, "", "c", true},
+		"one that takes the account":           {1, "m", "c", false},
+		"one that waits for an account":        {2, "m", "c", true},
+		"two, one of which gets an account":    {1, "mm", "c", false},
+		"on macOS, nobody before it":           {1, "", "m", true},
+		"on macOS, one that takes the account": {1, "m", "m", false},
+		"on macOS, a container before it":      {1, "c", "m", false},
+		"on macOS, without a free account":     {2, "", "m", false},
+	} {
+		mac := newWorker(c, ledger.Worker{Name: "mac", Processors: 8, Memory: 16 * gb})
+		accounts := []*worker{newWorker(c, ledger.Worker{Name: "mac/tugg", Beside: "mac", System: engine.MacOS, Processors: 8, Memory: 16 * gb}), newWorker(c, ledger.Worker{Name: "mac/tugg2", Beside: "mac", System: engine.MacOS, Processors: 8, Memory: 16 * gb})}
+		for i, w := range accounts {
+			w.share(mac)
+			if i < one.busy {
+				w.room.occupy(&claim{wants: w, takes: time.Hour}, gb)
+			}
+		}
+		mac.room.occupy(&claim{wants: mac, takes: time.Hour}, mac.room.memory-3*gb) // so there is room for one step of 2 GB
+		c.waiting.claims = nil
+		run := func(system byte) (*worker, string) {
+			options := []option{{w: mac}}
+			if system == 'm' {
+				options = []option{{w: accounts[0]}, {w: accounts[1]}}
+			}
+			for i := range options {
+				options[i].w.load, options[i].w.looked = idle, time.Now()
+				options[i].need, options[i].effort = need{2 * gb, 1}, effort{work: 60, processors: 1}
+			}
+			mine := &claim{}
+			c.waiting.claims = append(c.waiting.claims, mine)
+			return c.pick(mine, options, 0)
+		}
+		for i := range one.before {
+			// They are about to choose, and it is not their turn to do so.
+			w := mac
+			if one.before[i] == 'm' {
+				w = accounts[0]
+			}
+			c.waiting.claims = append(c.waiting.claims, &claim{need: need{2 * gb, 1}, takes: time.Minute, wants: w})
+		}
+		if w, why := run(one.mine[0]); (w != nil) != one.want {
+			t.Errorf("%s: it got %v, %q", name, w != nil, why)
+		}
+	}
+}
+
+// A Mac needs no Docker for steps on itself.
+func TestAMacWithoutDocker(t *testing.T) {
+	t.Parallel()
+	h, dir := house{}, t.TempDir()
+	mac, account := h.add(t, "mac", 8, 16), h.addAccount(t, "tugg@mac")
+	mac.bare = true
+	c := h.open(t, dir)
+	defer func() { c.Close() }()
+	asked := api.Worker{Name: "mac", Address: "mac"}
+	if _, err := c.AddWorker(t.Context(), asked); err == nil || !strings.Contains(err.Error(), "no Docker") {
+		t.Errorf("one that runs nothing was added: %v", err)
+	}
+	asked.Accounts = []string{"tugg@mac"}
+	if w := added(t, c, asked); w.Address != "mac" || !w.NoContainers || len(w.Accounts) != 1 {
+		t.Errorf("it was added as %+v", w)
+	}
+	if end, _ := outcome(t, c, submitFor(t, c, "1", "", "x")); end.State != api.Unable || !strings.Contains(end.Reason, "no worker runs containers") {
+		t.Errorf("a container ended as %+v", end)
+	}
+	// With Docker, it becomes the worker that has this account beside it.
+	mac.bare = false
+	if w := added(t, c, asked); w.NoContainers || len(w.Accounts) != 1 || len(c.list()) != 2 {
+		t.Errorf("with Docker, it is %+v", w)
+	}
+	id := submitFor(t, c, "2", engine.MacOS, "macos")
+	eventually(t, "it runs", func() bool { return account.runs() == 1 })
+	account.end()
+	if end, said := outcome(t, c, id); end.State != api.Succeeded {
+		t.Errorf("it ended as %+v: %s", end, said)
+	}
+	if err := c.RemoveWorker(t.Context(), "mac/tugg", false); err == nil {
+		t.Error("an account was removed as if it were a worker")
+	}
+	asked.Accounts = nil
+	added(t, c, asked)
+	if end, _ := outcome(t, c, submitFor(t, c, "3", engine.MacOS, "macos")); end.State != api.Unable || !strings.Contains(end.Reason, "--macos") {
+		t.Errorf("without an account, it ended as %+v", end)
+	}
+}

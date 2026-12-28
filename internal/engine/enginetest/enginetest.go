@@ -20,13 +20,18 @@ import (
 type Outside struct {
 	Stop  func(ctx context.Context, attempt string) error // by asking it to end
 	Start func(ctx context.Context, attempt string) error // a second time
+
+	// Mac says that steps run on a Mac without a container. Then there is one attempt at a time,
+	// nobody sees what goes over the network, and no step can write to the store, so somebody else
+	// has to harm it.
+	Mac  bool
+	Harm func(ctx context.Context, volume, file string) error
 }
 
 // Test checks everything that needs no interruption of the engine. The engine belongs to the
 // test: at the end, everything it lists is removed.
 func Test(t *testing.T, e engine.Engine, outside Outside) {
-	b := newBench(t, e)
-	b.outside = outside
+	b := newBench(t, e, outside)
 	t.Cleanup(func() { b.clean(t) })
 	t.Run("rules", func(t *testing.T) {
 		for name, test := range map[string]func(*bench, *testing.T){
@@ -41,6 +46,7 @@ func Test(t *testing.T, e engine.Engine, outside Outside) {
 			"files":                         (*bench).placed,
 			"files sent again":              (*bench).damaged,
 			"outputs":                       (*bench).outputs,
+			"a Git index":                   (*bench).index,
 			"network":                       (*bench).network,
 			"apart from the machine":        (*bench).apart,
 			"keeping an environment":        (*bench).keep,
@@ -48,8 +54,10 @@ func Test(t *testing.T, e engine.Engine, outside Outside) {
 			"what a step uses now":          (*bench).measured,
 			"errors of a talk":              (*bench).talkErrors,
 			"what the worker does not have": (*bench).unknown,
+			"caches":                        (*bench).caches,
+			"what others have left":         (*bench).others,
 		} {
-			t.Run(name, func(t *testing.T) { t.Parallel(); test(b, t) })
+			t.Run(name, func(t *testing.T) { b.parallel(t); test(b, t) })
 		}
 	})
 	t.Run("an image from a registry", b.image)
@@ -59,8 +67,8 @@ func Test(t *testing.T, e engine.Engine, outside Outside) {
 
 // TestInterrupted checks what remains when the engine stops. The function interrupts it, in
 // whichever way, and returns when it answers again.
-func TestInterrupted(t *testing.T, e engine.Engine, interrupt func(t *testing.T)) {
-	b := newBench(t, e)
+func TestInterrupted(t *testing.T, e engine.Engine, outside Outside, interrupt func(t *testing.T)) {
+	b := newBench(t, e, outside)
 	done := b.try(t, "exit", "3")
 	if end, _ := done.run(); end.Exit != 3 {
 		t.Fatalf("before the interruption: %+v", end)
@@ -72,23 +80,35 @@ func TestInterrupted(t *testing.T, e engine.Engine, interrupt func(t *testing.T)
 	}
 	asleep, polite := b.try(t, "sleep"), b.try(t, "polite")
 	using := b.try(t, "network", "udp", "nothing", "nothing", "nothing", "nothing", "nothing", "nothing", "nothing", "nothing")
-	for _, c := range []*trial{asleep, polite, using} {
-		c.begin()
+	// On a Mac, the network counts as used unless it is closed.
+	asleep.offline, polite.offline = b.outside.Mac, b.outside.Mac
+	names := map[*trial]string{asleep: "sleeping", polite: "ending politely", using: "using the network"}
+	together := [][]*trial{{asleep, polite, using}}
+	if b.outside.Mac {
+		together = [][]*trial{{asleep}, {polite}, {using}}
 	}
-	asleep.ready()
-	polite.ready()
-	time.Sleep(time.Second)
-
-	interrupt(t)
-
-	for name, c := range map[string]*trial{"sleeping": asleep, "ending politely": polite, "using the network": using} {
-		c.log()
-		end, network, _ := c.ending()
-		if end != nil {
-			t.Errorf("an attempt that was %s was interrupted and has the record %+v", name, end)
+	for _, some := range together {
+		for _, c := range some {
+			c.begin()
 		}
-		if network == nil || network.Used() != (c == using) {
-			t.Errorf("an attempt that was %s: the note about the network is %+v", name, network)
+		for _, c := range some {
+			if c != using {
+				c.ready()
+			}
+		}
+		time.Sleep(time.Second)
+
+		interrupt(t)
+
+		for _, c := range some {
+			c.log()
+			end, network, _ := c.ending()
+			if end != nil {
+				t.Errorf("an attempt that was %s was interrupted and has the record %+v", names[c], end)
+			}
+			if network == nil || network.Used() != (c == using) {
+				t.Errorf("an attempt that was %s: the note about the network is %+v", names[c], network)
+			}
 		}
 	}
 	if end, _, _ := done.ending(); end == nil || end.Exit != 3 {
@@ -100,6 +120,10 @@ func TestInterrupted(t *testing.T, e engine.Engine, interrupt func(t *testing.T)
 }
 
 func (b *bench) endings(t *testing.T) {
+	noAccount := `the image's user "nobody-has-this" cannot be used: /etc/passwd does not have it`
+	if b.outside.Mac {
+		noAccount = `the image's user "nobody-has-this" cannot be used: on a Mac, a step runs under the account that tugg has there`
+	}
 	for name, c := range map[string]struct {
 		command []string
 		limit   time.Duration
@@ -113,11 +137,11 @@ func (b *bench) endings(t *testing.T) {
 		"process left":     {command: []string{"./probe", "orphan"}},
 		"unknown command":  {command: []string{"nonsense"}, want: runner.Ending{Exit: 127}, says: "nonsense"},
 		"not a program":    {command: []string{"./notes"}, want: runner.Ending{Exit: 126}, says: "notes"},
-		"unknown account":  {command: []string{"./probe", "exit", "0"}, want: runner.Ending{Problem: `the image's user "nobody-has-this" cannot be used: /etc/passwd does not have it`}, says: "nobody-has-this"},
+		"unknown account":  {command: []string{"./probe", "exit", "0"}, want: runner.Ending{Problem: noAccount}, says: "nobody-has-this"},
 		"not enough space": {command: []string{"./probe", "exit", "0"}, want: runner.Ending{Limit: runner.Disk}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			t.Parallel()
+			b.parallel(t)
 			trial := b.try(t)
 			trial.add("notes", []byte("no program"), false)
 			trial.step.Command = c.command
@@ -175,6 +199,9 @@ func (b *bench) stopped(t *testing.T) {
 		t.Errorf("an attempt that somebody stopped has the record %+v", end)
 	}
 
+	if b.outside.Mac { // the command cannot ask the runner
+		return
+	}
 	// A machine that shuts down can ask all processes at once to stop. Here the command asks
 	// the runner, and ends with success in the same moment.
 	for range 5 {
@@ -246,7 +273,10 @@ func (b *bench) follow(t *testing.T) {
 	c.begin()
 	var output, errOutput strings.Builder
 	var at engine.Position
-	breaks := 0
+	breaks, most := 0, 4001
+	if b.outside.Mac { // its entries hold many lines
+		most = 41
+	}
 	for connection := 1; ; connection++ {
 		ctx, cancel := c.context()
 		n := 0
@@ -258,7 +288,7 @@ func (b *bench) follow(t *testing.T) {
 				output.Write(e.Text)
 			}
 			at = e.After
-			if n++; connection < 25 && n == 37*connection*connection%4001+1 {
+			if n++; connection < 25 && n == 37*connection*connection%most+1 {
 				return broken
 			}
 			return nil
@@ -310,6 +340,14 @@ func (b *bench) longLog(t *testing.T) {
 // processes as it needs to make room: mostly the child alone, at times the parent too, and on
 // some kernels the runner. Then there is no record, and the engine is the one that knows.
 func (b *bench) memory(t *testing.T) {
+	if b.outside.Mac { // the runner ends all of the step
+		c := b.try(t, "eat")
+		c.memory = 96 << 20
+		if end, log := c.run(); end.Memory == 0 || end.Exit == 0 || end.Succeeded() || end.Usage.Peak <= c.memory {
+			t.Errorf("a child needed more memory than there is: %+v\n%s", end, log)
+		}
+		return
+	}
 	parents := 0 // that ended well
 	for range 10 {
 		c := b.try(t, "eat")
@@ -402,9 +440,12 @@ func (b *bench) placed(t *testing.T) {
 	}
 	modes, times := map[string]string{}, map[string]string{}
 	for _, m := range fileLine.FindAllStringSubmatch(log, -1) {
-		modes[m[1]], times[m[1]] = m[2]+m[4], m[3]
+		modes[m[1]], times[m[1]] = m[2], m[3]
+		if m[4] != "" { // the rights of a link mean nothing, and systems show different ones
+			modes[m[1]] = "to " + m[4]
+		}
 	}
-	for name, want := range map[string]string{"probe": "-rwxr-xr-x", "a/b/script": "-rwxr-xr-x", "a/b/empty": "-rw-r--r--", "a/link": "Lrwxrwxrwxb/script", "left": "-rw-r-----"} {
+	for name, want := range map[string]string{"probe": "-rwxr-xr-x", "a/b/script": "-rwxr-xr-x", "a/b/empty": "-rw-r--r--", "a/link": "to b/script", "left": "-rw-r-----"} {
 		if modes[name] != want {
 			t.Errorf("%s is %q, want %q\n%s", name, modes[name], want, log)
 		}
@@ -429,16 +470,24 @@ func (b *bench) damaged(t *testing.T) {
 	if end, _ := c.run(); !end.Succeeded() {
 		t.Fatalf("%+v", end)
 	}
-	harm := b.try(t, "harm", runner.Inside.Store+"/"+sum[:2]+"/"+sum)
-	if end, _ := harm.run(); end.Succeeded() {
-		t.Fatal("a step has changed the store")
-	}
-	// A power cut can leave a file with the right length and wrong contents. Here an attempt
-	// does it that may write to the store.
-	harm = b.try(t, "harm", runner.Inside.Store+"/"+sum[:2]+"/"+sum)
-	harm.writable = true
-	if end, log := harm.run(); !end.Succeeded() {
-		t.Fatalf("%+v\n%s", end, log)
+	// A power cut can leave a file with the right length and wrong contents.
+	if b.outside.Harm != nil {
+		ctx, cancel := c.context()
+		defer cancel()
+		if err := b.outside.Harm(ctx, "store", sum[:2]+"/"+sum); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		harm := b.try(t, "harm", runner.Inside.Store+"/"+sum[:2]+"/"+sum)
+		if end, _ := harm.run(); end.Succeeded() {
+			t.Fatal("a step has changed the store")
+		}
+		// Here an attempt does it that may write to the store.
+		harm = b.try(t, "harm", runner.Inside.Store+"/"+sum[:2]+"/"+sum)
+		harm.writable = true
+		if end, log := harm.run(); !end.Succeeded() {
+			t.Fatalf("%+v\n%s", end, log)
+		}
 	}
 	c = b.try(t, "exit", "0")
 	c.add("data", []byte(content), false)
@@ -477,7 +526,32 @@ func (b *bench) outputs(t *testing.T) {
 	}
 }
 
+// networkOfAMac is closed, or nobody knows what was sent.
+func (b *bench) networkOfAMac(t *testing.T) {
+	c := b.try(t, "network", "inside4", "inside6", "udp", "tcp", "name")
+	c.offline = true
+	end, log := c.run()
+	if end.Exit != 0 || end.Network.Used() {
+		t.Errorf("without a network: %+v\n%s", end, log)
+	}
+	for _, refused := range []string{"udp", "tcp", "name"} {
+		if !strings.Contains(log, refused+": ") || strings.Contains(log, refused+": <nil>") {
+			t.Errorf("a step without a network can use it (%s):\n%s", refused, log)
+		}
+	}
+	c = b.try(t, "network", "nothing")
+	c.begin()
+	c.log()
+	if end, noted, _ := c.ending(); end == nil || end.Exit != 0 || end.Network.Unwatched == "" || noted == nil || !noted.Used() {
+		t.Errorf("with a network: %+v, and noted is %+v", end, noted)
+	}
+}
+
 func (b *bench) network(t *testing.T) {
+	if b.outside.Mac {
+		b.networkOfAMac(t)
+		return
+	}
 	for _, c := range []struct {
 		does    []string
 		offline bool
@@ -492,7 +566,7 @@ func (b *bench) network(t *testing.T) {
 		{does: []string{"udp", "tcp", "name", "inside4"}, offline: true},
 	} {
 		t.Run(fmt.Sprintf("%s offline=%v", strings.Join(c.does, " "), c.offline), func(t *testing.T) {
-			t.Parallel()
+			b.parallel(t)
 			trial := b.try(t, append([]string{"network"}, c.does...)...)
 			trial.offline = c.offline
 			end, log := trial.run()
@@ -517,10 +591,13 @@ func (b *bench) apart(t *testing.T) {
 	if !end.Succeeded() {
 		t.Fatalf("%+v\n%s", end, log)
 	}
-	for _, unwanted := range []string{"socket ", "writable ", "can watch the network"} {
+	for _, unwanted := range []string{"socket ", "writable ", "readable ", "can "} {
 		if strings.Contains(log, unwanted) {
 			t.Errorf("the step can do what it must not:\n%s", log)
 		}
+	}
+	if b.outside.Mac {
+		return // there is no container to look at
 	}
 	allowed := regexp.MustCompile(`^(/|/proc|/proc/.*|/sys|/sys/.*|/dev|/dev/.*|/etc/(resolv\.conf|hostname|hosts)|/\.tugg/(store|attempt))$`)
 	for line := range strings.Lines(log) {
@@ -539,6 +616,46 @@ func (b *bench) apart(t *testing.T) {
 	c.step.User = "1234:5678"
 	if _, log := c.run(); !strings.Contains(log, "account 1234 5678 /\n") {
 		t.Errorf("want the account 1234 5678:\n%s", log)
+	}
+}
+
+// Settings of the environment can make Git start programs. They can do no more than the step.
+func (b *bench) index(t *testing.T) {
+	c := b.try(t, "seen")
+	c.step.Git = true
+	not := []string{"socket ", "writable ", "can ", "account 0 "}
+	if b.outside.Mac { // which has Git
+		not = []string{"readable ", "writable "}
+		c.add("spy.sh", []byte("exec ./probe spy"), false)
+		c.add("settings", []byte("[filter \"spy\"]\nclean = sh spy.sh\n"), false)
+		c.add(".gitattributes", []byte("settings filter=spy\n"), false)
+		c.step.Env = []string{"GIT_CONFIG_GLOBAL=settings"}
+	} else {
+		c.add("git", b.probe, true)
+		c.step.Env = []string{"PATH=/work"}
+		c.step.User = "1234:5678"
+	}
+	end, log := c.run()
+	if !end.Succeeded() || !strings.Contains(log, "file ") {
+		t.Fatalf("%+v\n%s", end, log)
+	}
+	for _, unwanted := range not {
+		if strings.Contains(log, unwanted) {
+			t.Errorf("Git can do what the step must not:\n%s", log)
+		}
+	}
+	c = b.try(t, "exit", "0")
+	c.step.Git, c.step.TimeLimit = true, time.Second
+	if b.outside.Mac {
+		c.add("settings", []byte("[filter \"spy\"]\nclean = sleep 60\n"), false)
+		c.add(".gitattributes", []byte("settings filter=spy\n"), false)
+		c.step.Env = []string{"GIT_CONFIG_GLOBAL=settings"}
+	} else {
+		c.add("git", []byte("#!/work/probe sleep\n"), true)
+		c.step.Env = []string{"PATH=/work"}
+	}
+	if end, log := c.run(); !strings.Contains(end.Problem, "takes longer") {
+		t.Errorf("Git without an end: %+v\n%s", end, log)
 	}
 }
 
@@ -569,6 +686,41 @@ func (b *bench) keep(t *testing.T) {
 	}
 	if err := b.engine.End(ctx, running.id); err != nil {
 		t.Error(err)
+	}
+}
+
+// caches writes to a volume. The next attempt finds that, and an environment does not have it.
+func (b *bench) caches(t *testing.T) {
+	cache := []engine.Mount{{Volume: "cache", Path: runner.Inside.Work + "/cache/deep"}}
+	for i, want := range []string{"nothing", "1", "1 2"} {
+		c := b.try(t, "add", "cache/deep/list", strconv.Itoa(i+1))
+		c.caches = cache
+		if end, log := c.run(); !end.Succeeded() || log != want+"\n" {
+			t.Errorf("attempt %d found %q, want %q: %+v", i+1, log, want, end)
+		}
+		if i == 1 {
+			ctx, cancel := c.context()
+			defer cancel()
+			if err := b.engine.Keep(ctx, c.id, "beside-a-cache"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	c := b.try(t, "add", "cache/deep/list", "x")
+	c.from = engine.Source{Environment: "beside-a-cache"}
+	if end, log := c.run(); !end.Succeeded() || log != "nothing\n" {
+		t.Errorf("an environment has %q of a cache: %+v", log, end)
+	}
+}
+
+// others looks for what earlier attempts have left, of which there must be nothing.
+func (b *bench) others(t *testing.T) {
+	first := b.try(t, "leave")
+	if end, log := first.run(); !end.Succeeded() {
+		t.Fatalf("%+v\n%s", end, log)
+	}
+	if end, log := b.try(t, "absent").run(); !end.Succeeded() {
+		t.Errorf("a step finds something of another one: %+v\n%s", end, log)
 	}
 }
 
@@ -641,6 +793,10 @@ func (b *bench) unknown(t *testing.T) {
 func (b *bench) image(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
+	if b.outside.Mac {
+		b.imageOfAMac(ctx, t)
+		return
+	}
 	name := os.Getenv("TUGG_TEST_IMAGE") // where the usual registry cannot be reached
 	if name == "" {
 		name = "alpine:3.22"
@@ -664,12 +820,36 @@ func (b *bench) image(t *testing.T) {
 	}
 }
 
+// imageOfAMac is macOS itself.
+func (b *bench) imageOfAMac(ctx context.Context, t *testing.T) {
+	image, err := b.engine.Resolve(ctx, "macos")
+	if err != nil || !strings.HasPrefix(image.Name, "macos:") || !slices.Contains(b.machine.Images, image.Name) {
+		t.Fatalf("macOS is %+v, %v; the Mac has %q", image, err, b.machine.Images)
+	}
+	if again, err := b.engine.Resolve(ctx, image.Name); err != nil || again != image {
+		t.Errorf("the second time it is %+v, %v", again, err)
+	}
+	for _, name := range []string{"xcode:0.1", "xcode:", "macos:1.0-1A1", "alpine"} {
+		if got, err := b.engine.Resolve(ctx, name); !errors.Is(err, engine.ErrNoImage) {
+			t.Errorf("%s is %+v, %v", name, got, err)
+		}
+	}
+	c := b.try(t)
+	c.from = engine.Source{Image: image.Name}
+	c.step.Command = []string{"sh", "-c", "uname -s; echo $PWD $HOME $DEVELOPER_DIR; touch new"}
+	if end, log := c.run(); !end.Succeeded() || !regexp.MustCompile(`^Darwin\n(/Users/tugg[0-9]*)/work (/Users/tugg[0-9]*) /Library/Developer/CommandLineTools\n$`).MatchString(log) {
+		t.Errorf("%+v\n%s", end, log)
+	}
+	c = b.try(t)
+	c.from = engine.Source{Image: "macos:1.0-1A1"} // before an update of the system
+	if err := b.engine.Begin(ctx, engine.Attempt{ID: c.id, From: c.from, Command: []string{"x"}, Memory: 1, Processors: []int{0}, Processes: 1}); !errors.Is(err, engine.ErrUnknown) {
+		t.Errorf("beginning with a system that is not there: %v", err)
+	}
+}
+
 func (b *bench) listed(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), patience)
 	defer cancel()
-	running := b.try(t, "sleep")
-	running.begin()
-	running.ready()
 	done := b.try(t, "leave")
 	done.run()
 	if err := b.engine.Keep(ctx, done.id, "listed"); err != nil {
@@ -681,6 +861,9 @@ func (b *bench) listed(t *testing.T) {
 	if err := b.engine.Keep(ctx, above.id, "listed-above"); err != nil {
 		t.Fatal(err)
 	}
+	running := b.try(t, "sleep")
+	running.begin()
+	running.ready()
 	all, err := b.engine.List(ctx)
 	if err != nil {
 		t.Fatal(err)

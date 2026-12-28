@@ -151,7 +151,7 @@ func TestWhatTheNextCoordinatorFinds(t *testing.T) {
 				k, err := Open(Options{
 					Dir:     dir,
 					Connect: func(context.Context, ledger.Worker) (Machine, error) { return p, nil },
-					Runner:  func(string) ([]byte, error) { return []byte("a program"), nil },
+					Runner:  func(string, string) ([]byte, error) { return []byte("a program"), nil },
 				})
 				if err != nil {
 					t.Fatal(err)
@@ -234,7 +234,7 @@ func TestAnEnvironmentThatDisappears(t *testing.T) {
 			k, err := Open(Options{
 				Dir:     withWorker(t),
 				Connect: func(context.Context, ledger.Worker) (Machine, error) { return p, nil },
-				Runner:  func(string) ([]byte, error) { return []byte("a program"), nil },
+				Runner:  func(string, string) ([]byte, error) { return []byte("a program"), nil },
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -283,7 +283,7 @@ func TestOutOfMemory(t *testing.T) {
 			k, err := Open(Options{
 				Dir:     withWorker(t),
 				Connect: func(context.Context, ledger.Worker) (Machine, error) { return p, nil },
-				Runner:  func(string) ([]byte, error) { return []byte("a program"), nil },
+				Runner:  func(string, string) ([]byte, error) { return []byte("a program"), nil },
 			})
 			if err != nil {
 				t.Fatal(err)

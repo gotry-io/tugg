@@ -61,6 +61,20 @@ run = "uv sync --frozen"
 files = ["pyproject.toml", "uv.lock"]     # made again when one of these changes
 ```
 
+**4. If a command needs a Mac,** such as one that uses Xcode, it runs on the Mac itself, in the sandbox of macOS and under an account that cannot read your files:
+
+```bash
+tugg worker add laptop --macos 1   # makes that account, and shows how before it does
+```
+
+```toml
+[environment]
+system = "macos"
+xcode = "27.2"
+```
+
+[Commands on macOS](docs/design/macos.md) says what such a command finds there, and what it does not.
+
 **Further commands:**
 
 ```bash
@@ -74,7 +88,7 @@ tugg help
 
 ## What it does not do
 
-It runs commands in Linux containers, so nothing that needs macOS or Windows. It serves one person, not a team. One command runs on one machine; splitting it over several is [the next stage](docs/roadmap.md).
+It runs commands in Linux containers and on Macs with Apple silicon, so nothing that needs Windows. It serves one person, not a team. One command runs on one machine; splitting it over several is [the next stage](docs/roadmap.md).
 
 ## Documentation
 

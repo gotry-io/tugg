@@ -23,10 +23,12 @@ var root = filepath.Join("..", "..")
 
 // foreign are the modules outside the standard library, and the only packages that use them.
 var foreign = map[string][]string{
-	"cmd/tugg":               {"github.com/mattn/go-isatty"},
-	"internal/engine/docker": {"github.com/moby/moby/", "github.com/containerd/errdefs", "github.com/distribution/reference"},
-	"internal/ledger":        {"modernc.org/sqlite"},
-	"internal/project":       {"github.com/BurntSushi/toml"},
+	"cmd/tugg":                    {"github.com/mattn/go-isatty"},
+	"internal/engine/docker":      {"github.com/moby/moby/", "github.com/containerd/errdefs", "github.com/distribution/reference"},
+	"internal/engine/sandbox/mac": {"golang.org/x/sys/unix"},
+	"internal/ledger":             {"modernc.org/sqlite"},
+	"internal/macos":              {"golang.org/x/sys/unix"},
+	"internal/project":            {"github.com/BurntSushi/toml"},
 }
 
 var tableRow = regexp.MustCompile("^\\| `([^`]+)` \\|.*\\|([^|]*)\\|$")
@@ -115,11 +117,14 @@ func TestPackages(t *testing.T) {
 }
 
 // machine matches paths on somebody's computer, which tools write into the files they make.
-var machine = regexp.MustCompile(`(^|[^\w.])(/Users|/home|/Volumes|/private/(tmp|var)|/var/folders|[A-Z]:\\Users)[/\\][\w.-]`)
+var machine = regexp.MustCompile(`(^|[^\w.])(/Users|/home|/Volumes|/private/tmp|(/private)?/var/folders|[A-Z]:\\Users)[/\\][\w.-]`)
+
+// everyMac has these.
+var everyMac = regexp.MustCompile(`/Users/(Shared|tugg)\b`)
 
 func TestNoPathsOfAMachine(t *testing.T) {
 	for text, want := range map[string]bool{
-		"# from /private/tmp/a": true, `C:\Users\a`: true, "/home/a": true,
+		"# from /private/tmp/a": true, `C:\Users\a`: true, "/home/a": true, "/private/var/folders/a": true,
 		"https://example.com/home/a": false, "/private/": false, "/homepage/a": false,
 	} {
 		if machine.MatchString(text) != want {
@@ -143,7 +148,7 @@ func TestNoPathsOfAMachine(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if at := machine.Find(text); at != nil {
+		if at := machine.Find(everyMac.ReplaceAll(text, nil)); at != nil {
 			t.Errorf("%s contains a path of somebody's machine: %q", name, at)
 		}
 	}

@@ -130,3 +130,14 @@ func TestIntroduce(t *testing.T) {
 		t.Errorf("an option is taken for a machine: %v", c)
 	}
 }
+
+func TestAs(t *testing.T) {
+	for to, want := range map[string]string{
+		"mac": "tugg@mac", "me@mac.example.com:2222": "tugg@mac.example.com:2222", "2001:db8::7": "tugg@2001:db8::7",
+		"ssh://me@[2001:db8::7]:2222": "ssh://tugg@[2001:db8::7]:2222", "ssh://mac:2222": "ssh://tugg@mac:2222",
+	} {
+		if got := As("tugg", to); got != want {
+			t.Errorf("%s: got %s, want %s", to, got, want)
+		}
+	}
+}

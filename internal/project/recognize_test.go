@@ -165,6 +165,7 @@ func TestNotRecognized(t *testing.T) {
 		says  string
 	}{
 		"nothing known":               {map[string]string{"main.c": ""}, "names an image"},
+		"for a Mac":                   {map[string]string{"App.xcodeproj/project.pbxproj": ""}, "system = \"macos\""},
 		"only in examples":            {map[string]string{"examples/go.mod": "go 1.27\n"}, "names an image"},
 		"two versions":                {map[string]string{"package.json": "{}", ".nvmrc": "22", "web/.node-version": "24"}, "web/.node-version names 24"},
 		"ranges that exclude another": {map[string]string{"a/pyproject.toml": "[project]\nrequires-python = \">=3.13\"", "b/pyproject.toml": "[project]\nrequires-python = \"<3.12\""}, "b/pyproject.toml"},

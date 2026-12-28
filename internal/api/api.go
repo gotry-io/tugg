@@ -39,6 +39,7 @@ type Request struct {
 
 // An Environment is an image and what is installed on it.
 type Environment struct {
+	System  string    `json:"system,omitempty"` // engine.MacOS, or empty for a container
 	Image   string    `json:"image"`
 	Install []Install `json:"install,omitempty"`
 	Shared  []string  `json:"shared,omitempty"` // those of the step's caches that all projects have in common
@@ -132,6 +133,10 @@ type Worker struct {
 	Load          load.Load `json:"load,omitzero"` // of the machine, whoever uses it
 	AwaySince     time.Time `json:"away_since,omitzero"`
 	Problem       string    `json:"problem,omitempty"`
+
+	NoContainers bool     `json:"no_containers,omitempty"` // it is a Mac that only runs steps on itself
+	Images       []string `json:"images,omitempty"`        // macOS and each Xcode, if it runs steps on itself
+	Accounts     []string `json:"accounts,omitempty"`      // under which it does, as ssh reaches them
 }
 
 // A Step is a part of a task that runs on a worker.

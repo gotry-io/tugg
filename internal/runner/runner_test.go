@@ -68,7 +68,7 @@ func TestLogBelowItsLimitIsWhole(t *testing.T) {
 
 func TestLookUp(t *testing.T) {
 	etc := t.TempDir()
-	if a, err := lookUpIn(etc, ""); err != nil || a.uid != 0 || a.gid != 0 {
+	if a, err := lookUp(etc, ""); err != nil || a.uid != 0 || a.gid != 0 {
 		t.Errorf("an image without /etc/passwd: %+v, %v", a, err)
 	}
 	for name, text := range map[string]string{
@@ -83,7 +83,7 @@ func TestLookUp(t *testing.T) {
 		"": "0,0 /root", "root": "0,0 /root", "app": "1000,1001,2000 /srv/app", "1000": "1000,1001,2000 /srv/app",
 		"app:extra": "1000,2000 /srv/app", "app:7": "1000,7 /srv/app", "5000": "5000,0 /", "5000:app": "5000,1001 /",
 	} {
-		a, err := lookUpIn(etc, name)
+		a, err := lookUp(etc, name)
 		if got := a.String() + " " + a.home; err != nil || got != want {
 			t.Errorf("%q is %s, %v; want %s", name, got, err, want)
 		}
@@ -92,7 +92,7 @@ func TestLookUp(t *testing.T) {
 		}
 	}
 	for _, name := range []string{"unknown", "bad", "app:unknown", "-1", ":unknown"} {
-		if a, err := lookUpIn(etc, name); err == nil {
+		if a, err := lookUp(etc, name); err == nil {
 			t.Errorf("%q is %+v", name, a)
 		}
 	}

@@ -25,7 +25,7 @@ func TestInterrupted(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			e, inner := inside(t)
-			enginetest.TestInterrupted(t, e, func(t *testing.T) {
+			enginetest.TestInterrupted(t, e, enginetest.Outside{}, func(t *testing.T) {
 				command(t, append(stop, inner)...)
 				command(t, "start", inner)
 				answers(t, e)

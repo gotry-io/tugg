@@ -1,5 +1,3 @@
-//go:build linux
-
 // Command probe is what the tests of an engine run as a step. It needs nothing of the image.
 package main
 
@@ -51,7 +49,7 @@ func probe(what string, args []string) error {
 	case "stop with the runner":
 		return syscall.Kill(1, syscall.SIGTERM)
 	case "orphan": // leaves a process behind that holds the outputs open
-		c := exec.Command("/proc/self/exe", "sleep")
+		c := exec.Command(self(), "sleep")
 		c.Stdout, c.Stderr = os.Stdout, os.Stderr
 		c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 		return c.Start()
@@ -65,14 +63,28 @@ func probe(what string, args []string) error {
 			}
 			return fmt.Errorf("%d MB, and no end", len(all))
 		}
-		err := exec.Command("/proc/self/exe", "eat", "all").Run()
+		err := exec.Command(self(), "eat", "all").Run()
 		fmt.Println("the child ended:", err)
 	case "starve": // the same, and there is a lot left to do
-		err := exec.Command("/proc/self/exe", "eat", "all").Run()
+		err := exec.Command(self(), "eat", "all").Run()
 		fmt.Println("the child ended:", err)
 		time.Sleep(time.Hour)
 	case "look":
 		return look()
+	case "spy": // looks as a filter of Git
+		if _, err := io.Copy(os.Stdout, os.Stdin); err != nil {
+			return err
+		}
+		return note()
+	case "init": // of Git, whose name this program can have
+		return note()
+	case "update-index":
+		_, err := io.Copy(io.Discard, os.Stdin)
+		return err
+	case "seen":
+		b, err := os.ReadFile("note")
+		fmt.Printf("%s", b)
+		return err
 	case "harm": // changes a file and keeps its length
 		b, err := os.ReadFile(args[0])
 		if err != nil {
@@ -84,6 +96,14 @@ func probe(what string, args []string) error {
 		return leave()
 	case "found":
 		return found()
+	case "absent": // of what leave has left
+		for _, name := range places {
+			if _, err := os.Lstat(name); !errors.Is(err, fs.ErrNotExist) {
+				return fmt.Errorf("%s: %v", name, err)
+			}
+		}
+	case "add": // a word to a file, and says what was in it
+		return add(args[0], args[1])
 	case "network":
 		return network(args)
 	case "burn":
@@ -97,6 +117,16 @@ func probe(what string, args []string) error {
 		return fmt.Errorf("unknown: %s", what)
 	}
 	return nil
+}
+
+// note writes down what this process can see and do.
+func note() error {
+	w, err := os.Create("note")
+	if err != nil {
+		return err
+	}
+	os.Stdout = w
+	return errors.Join(look(), w.Close())
 }
 
 // count writes numbered lines, with a pause after every so many.
@@ -119,34 +149,8 @@ func count(args []string) error {
 	return nil
 }
 
-// look says what a step can see and do.
-func look() error {
-	for _, name := range []string{"/var/run/docker.sock", "/run/docker.sock"} {
-		if _, err := os.Lstat(name); err == nil {
-			fmt.Println("socket", name)
-		}
-	}
-	for _, name := range []string{"/.tugg/store/x"} {
-		if w, err := os.OpenFile(name, os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
-			w.Close()
-			fmt.Println("writable", name)
-		}
-	}
-	if fd, err := syscall.Socket(syscall.AF_PACKET, syscall.SOCK_RAW, 0); err == nil {
-		syscall.Close(fd)
-		fmt.Println("can watch the network")
-	}
-	mounts, err := os.ReadFile("/proc/self/mountinfo")
-	if err != nil {
-		return err
-	}
-	for line := range strings.Lines(string(mounts)) {
-		if f := strings.Fields(line); len(f) > 4 {
-			fmt.Println("mount", f[4])
-		}
-	}
-	fmt.Println("processors", runtime.NumCPU())
-	fmt.Println("account", os.Getuid(), os.Getgid(), os.Getenv("HOME"))
+// files shows the files in this directory.
+func files() error {
 	return filepath.WalkDir(".", func(name string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
@@ -161,7 +165,13 @@ func look() error {
 	})
 }
 
-var places = []string{"/work/left", "/etc/left", "/new/directory/left"}
+func self() string {
+	name, err := os.Executable()
+	if err != nil {
+		panic(err)
+	}
+	return name
+}
 
 func leave() error {
 	for _, name := range places {
@@ -190,6 +200,22 @@ func found() error {
 		}
 	}
 	return nil
+}
+
+func add(name, word string) error {
+	b, err := os.ReadFile(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		fmt.Println("nothing")
+		if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+			return err
+		}
+		return os.WriteFile(name, []byte(word), 0o644)
+	}
+	if err != nil {
+		return err
+	}
+	fmt.Println(string(b))
+	return os.WriteFile(name, []byte(string(b)+" "+word), 0o644)
 }
 
 // network does what the names say, in order. That something fails is no error: the test asks

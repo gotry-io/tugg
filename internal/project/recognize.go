@@ -117,7 +117,11 @@ func recognize(root string, files []runner.File) (found, error) {
 		}
 	}
 	if len(r.languages) == 0 {
-		return found{}, errors.New("there is no tugg.toml that names an image, and none of the project's files says which language it uses. Write a tugg.toml, for example:\n\n[environment]\nimage = \"debian:13\"")
+		example := "image = \"debian:13\""
+		if len(r.by["Package.swift"])+len(r.by["project.pbxproj"]) > 0 {
+			example = "system = \"macos\""
+		}
+		return found{}, errors.New("there is no tugg.toml that names an image, and none of the project's files says which language it uses. Write a tugg.toml, for example:\n\n[environment]\n" + example)
 	}
 	r.image()
 	if err := r.dependencies(); err != nil {

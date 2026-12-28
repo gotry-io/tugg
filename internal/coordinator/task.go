@@ -42,7 +42,7 @@ type task struct {
 
 	there  *claim           // for the worker on which an attempt goes on
 	others bool             // whether more than one worker can run it
-	unfit  map[string]error // workers that turned out not to be able to, and why
+	unfit  map[string]error // machines that turned out not to be able to, and why
 }
 
 // An unfitting error says why a command cannot run on one worker, and perhaps can on another.
@@ -155,10 +155,10 @@ func (t *task) work() (*runner.Ending, error) {
 			return nil, err
 		}
 		if len(t.c.list()) > 1 {
-			t.say("It runs on %s.", w.Name)
+			t.say("It runs on %s.", w.Machine())
 		}
-		t.record.Worker = w.Name
-		if err := t.waits("Preparing on " + w.Name + "."); err != nil {
+		t.record.Worker = w.Machine()
+		if err := t.waits("Preparing on " + w.Machine() + "."); err != nil {
 			return nil, err
 		}
 		ending, err := t.workOn(w, mine)
@@ -172,17 +172,19 @@ func (t *task) work() (*runner.Ending, error) {
 			if t.unfit == nil {
 				t.unfit = map[string]error{}
 			}
-			t.unfit[w.Name] = why.error
-			w.lacks(t.request.Environment.Image, true)
+			t.unfit[w.Machine()] = why.error
+			if !w.OnMac() { // which says itself what it has
+				w.lacks(t.request.Environment.Image, true)
+			}
 			if t.others {
-				t.say("%s cannot run it: %v. The task looks for another worker.", w.Name, why)
+				t.say("%s cannot run it: %v. The task looks for another worker.", w.Machine(), why)
 			}
 			continue
 		}
 		if !errors.Is(err, errGone) {
 			return ending, err
 		}
-		t.say("%s was removed from the workers. The task looks for another one.", w.Name)
+		t.say("%s was removed from the workers. The task looks for another one.", w.Machine())
 	}
 }
 
@@ -214,7 +216,7 @@ func (t *task) workOn(w *worker, mine *claim) (*runner.Ending, error) {
 			ending, err = t.finish(p)
 		}
 		if errors.Is(err, engine.ErrUnknown) { // each time counts as an interruption, so this ends
-			t.say("The environment has disappeared from %s and is made again.", w.Name)
+			t.say("The environment has disappeared from %s and is made again.", w.Machine())
 			continue
 		}
 		return ending, err
@@ -246,7 +248,7 @@ func (t *task) environment(p plan) (base, string, error) {
 	if err != nil && !errors.Is(err, ledger.ErrUnknown) {
 		return base{}, "", err
 	}
-	if image.Pinned == "" || t.request.Refresh {
+	if image.Pinned == "" || t.request.Refresh || w.OnMac() { // each Mac has its own, and it changes with an update
 		if image, err = t.image(w, want.Image); err != nil {
 			return base{}, "", err
 		}
@@ -294,7 +296,7 @@ func (t *task) environment(p plan) (base, string, error) {
 		q := p
 		q.own = nil
 		q.ID, q.name, q.source, q.keep = stages[i].id, "install: "+in.Run, stages[i-1].source, stages[i].id.Short()
-		q.claim = &claim{task: t, doing: "installing: " + in.Run}
+		q.claim = &claim{task: t, doing: "installing: " + in.Run, wants: w}
 		q.step = runner.Step{
 			Command: []string{"sh", "-c", in.Run}, Files: in.Files, User: image.User,
 			Caches: slices.DeleteFunc(slices.Clone(p.step.Caches), func(dir string) bool { return slices.Contains(p.own, dir) }),
@@ -338,12 +340,14 @@ func (t *task) image(w *worker, name string) (ledger.Image, error) {
 		case err == nil:
 			w.lacks(t.request.Environment.Image, false)
 			return ledger.Image{Pinned: image.Name, User: image.User}, nil
+		case errors.Is(err, engine.ErrNoImage) && w.OnMac():
+			return ledger.Image{}, unfitting{fmt.Errorf("%s: %w", w.Machine(), err)}
 		case errors.Is(err, engine.ErrNoImage):
 			return ledger.Image{}, unable{fmt.Errorf("the image %s cannot be fetched: %w. If it needs a login, docker login or podman login on the computer of the coordinator gives it to tugg", name, err)}
 		case !errors.Is(err, errStop):
 			return ledger.Image{}, err
 		case try == registryTries || t.others && try == quickTries:
-			return ledger.Image{}, unfitting{fmt.Errorf("the registry of the image %s cannot be reached from %s: %w", name, w.Name, plain(err))}
+			return ledger.Image{}, unfitting{fmt.Errorf("the registry of the image %s cannot be reached from %s: %w", name, w.Machine(), plain(err))}
 		}
 		t.say("The registry of %s does not answer. Trying again in %v.", name, pause)
 		select {
@@ -587,7 +591,7 @@ type result struct {
 }
 
 func (t *task) carry(p plan, a ledger.Attempt, again []string) (result, error) {
-	program, err := t.c.Runner(p.worker.Architecture)
+	program, err := p.worker.runner()
 	if err != nil {
 		return result{lost: true}, err
 	}

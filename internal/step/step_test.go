@@ -45,6 +45,7 @@ func TestIdentities(t *testing.T) {
 		"directory":          func(s *runner.Step) { s.Dir = "sub" },
 		"outputs":            func(s *runner.Step) { s.Outputs = nil },
 		"variables":          func(s *runner.Step) { s.Env = []string{"A=1"} },
+		"a program outside":  func(s *runner.Step) { s.Outside = []string{"/usr/sbin/sshd"} },
 	} {
 		s := usual()
 		change(&s)

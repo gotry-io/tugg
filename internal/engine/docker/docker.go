@@ -579,6 +579,9 @@ func (e *Engine) removeName(ctx context.Context, name string) error {
 	return nil
 }
 
+// NoneRuns is what Find says of a machine that has no Docker, or none that runs.
+const NoneRuns = "no running Docker was found"
+
 // Find is a shell script that writes the ways in which Docker is reached on a machine, one per
 // line and the best first: "socket" and its path, or "command" and one whose input and output are a
 // connection. The command is for an account that may use Docker only through sudo, and may do so
@@ -603,6 +606,6 @@ if [ -n "$closed" ]; then
 	done
 fi
 if [ -n "$closed" ]; then echo "this account may not use the Docker that listens on $closed" >&2
-else echo "no running Docker was found" >&2; fi
+else echo "` + NoneRuns + `" >&2; fi
 exit 1
 `

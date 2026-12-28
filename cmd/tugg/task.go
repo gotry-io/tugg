@@ -14,6 +14,7 @@ import (
 
 	"github.com/gotry-io/tugg/internal/api"
 	"github.com/gotry-io/tugg/internal/client"
+	"github.com/gotry-io/tugg/internal/engine"
 	"github.com/gotry-io/tugg/internal/project"
 	"github.com/gotry-io/tugg/internal/runner"
 )
@@ -53,7 +54,7 @@ func (c *command) task(ctx context.Context, args []string, o options) error {
 	if err != nil {
 		return err
 	}
-	recognized := p.Environment.Image == ""
+	recognized := !p.Environment.Known()
 	r, err := c.request(p, here, args)
 	if err != nil {
 		return err
@@ -112,7 +113,7 @@ func (c *command) request(p *project.Project, here string, args []string) (api.R
 	if err != nil {
 		return api.Request{}, err
 	}
-	if p.Environment.Image == "" {
+	if !p.Environment.Known() {
 		said, err := p.Recognize(files)
 		if err != nil {
 			return api.Request{}, err
@@ -139,6 +140,14 @@ func (c *command) request(p *project.Project, here string, args []string) (api.R
 	}
 	if settings.On != nil {
 		r.Settings.On = settings.On
+	}
+	if e := p.Environment; e.OnMac() {
+		r.Environment.System, r.Environment.Image, r.Step.Outside = engine.MacOS, engine.MacOS, e.Outside
+		if e.Xcode != "" {
+			r.Environment.Image = "xcode:" + e.Xcode
+		}
+		// Nobody sees there whether a step uses the network, so it has none unless it asks for it.
+		r.Settings.Offline = settings.Network == nil || !*settings.Network
 	}
 	if settings.Run != "" {
 		r.Step.Command = []string{"sh", "-c", settings.Run}

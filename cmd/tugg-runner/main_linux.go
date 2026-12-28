@@ -1,7 +1,3 @@
-//go:build linux
-
-// Command tugg-runner is the program that tugg puts into containers
-// (docs/design/runner.md). People do not start it.
 package main
 
 import (

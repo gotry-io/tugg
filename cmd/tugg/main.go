@@ -31,7 +31,8 @@ const usage = `tugg runs a command of your project on a machine that has room fo
   tugg log <task>             what a task has written, followed while it runs
   tugg fetch <task> <dir>     bring its outputs into a new directory
   tugg cancel <task>          end a task
-  tugg worker add <address>   use a machine: a name that ssh knows, [user@]host[:port], or "local"
+  tugg worker add <address>   use a machine: a name that ssh knows, [user@]host[:port], or "local";
+                              with --macos 1, a Mac also runs commands on its own system
   tugg worker list            the workers and what runs on them
   tugg worker remove <name>   remove everything of tugg from it
   tugg upgrade                get the latest version of tugg, and start the coordinator with it
@@ -40,7 +41,8 @@ const usage = `tugg runs a command of your project on a machine that has room fo
   tugg coordinator            run the coordinator in this terminal
 
 tugg finds out from the project's files which languages and packages it needs. A tugg.toml
-with an image and what is installed on it counts instead.
+with an image and what is installed on it counts instead. One with system = "macos" has the
+commands run on a Mac.
 Before a command: --on <label> takes only workers with this name, label or architecture;
 --refresh-image looks up again what the image's tag stands for.
 With status and worker list: --watch goes on, --json prints data.

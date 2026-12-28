@@ -30,12 +30,12 @@ type Options struct {
 	// Connect reaches a worker.
 	Connect func(context.Context, ledger.Worker) (Machine, error)
 
-	// Discover finds out how the engine on the machine with this address is reached, and
-	// records that.
+	// Discover finds out how the engine for containers on the machine with this address is reached,
+	// and records that. The error is ErrNoContainers if there is none.
 	Discover func(context.Context, *ledger.Worker) error
 
-	// Runner returns the program for the containers of a processor architecture.
-	Runner func(architecture string) ([]byte, error)
+	// Runner returns the program for a system and a processor architecture, as Go names them.
+	Runner func(system, architecture string) ([]byte, error)
 }
 
 // A Machine is a connection to a worker.
@@ -63,6 +63,9 @@ type Coordinator struct {
 	changing sync.Mutex // held while a worker is added or removed
 	waiting  waiting
 }
+
+// ErrNoContainers says that a machine has nothing to run containers with.
+var ErrNoContainers = errors.New("it runs no containers")
 
 var (
 	errClosed   = errors.New("the coordinator is being stopped")
@@ -110,6 +113,7 @@ func (c *Coordinator) resume() error {
 	for _, w := range known {
 		c.workers[w.Name] = newWorker(c, w)
 	}
+	c.shareRooms()
 	open, err := c.ledger.Open()
 	if err != nil {
 		return err

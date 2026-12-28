@@ -48,8 +48,35 @@ on = ["arm64", "fast"]
 	}
 }
 
+func TestParseForMacOS(t *testing.T) {
+	p, err := parse([]byte(`
+[environment]
+system = "macos"
+xcode = "27.2"
+outside-sandbox = ["/usr/sbin/sshd"]
+caches = [".build", "~/Library/Developer/Xcode/DerivedData"]
+shared-caches = ["~/Library/Caches/org.swift.swiftpm"]
+[[environment.install]]
+run = "swift package resolve"
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := p.Environment
+	if !e.Known() || !e.OnMac() || e.Xcode != "27.2" || !slices.Equal(e.Outside, []string{"/usr/sbin/sshd"}) || len(e.Install) != 1 ||
+		!slices.Equal(e.Caches, []string{"/work/.build", "~/Library/Developer/Xcode/DerivedData"}) || !slices.Equal(e.Shared, []string{"~/Library/Caches/org.swift.swiftpm"}) {
+		t.Errorf("the environment is %+v", e)
+	}
+	for text, known := range map[string]bool{"system = \"macos\"": true, "system = \"linux\"": false, "system = \"linux\"\nimage = \"x\"": true} {
+		if p, err := parse([]byte("[environment]\n" + text)); err != nil || p.Environment.Known() != known {
+			t.Errorf("%s: %+v, %v", text, p, err)
+		}
+	}
+}
+
 func TestParseRefuses(t *testing.T) {
 	const image = "[environment]\nimage = \"x\"\n"
+	const mac = "[environment]\nsystem = \"macos\"\n"
 	for name, c := range map[string]struct{ text, says string }{
 		"installs on nothing": {"[[environment.install]]\nrun = \"x\"", "needs one"},
 		"typing mistake":      {image + "[command.\"make check\"]\nmemroy = \"1GB\"", "memroy"},
@@ -70,6 +97,18 @@ func TestParseRefuses(t *testing.T) {
 		"steps, not yet":      {image + "[command.x.step.lint]\nrun = \"make lint\"", "steps"},
 		"not TOML at all":     {"image: x", ""},
 		"negative processors": {image + "[command.x]\ncpus = -1", "negative"},
+		"no such system":      {"[environment]\nsystem = \"windows\"", "windows"},
+		"home in a container": {image + "caches = [\"~/.npm\"]", "full path"},
+		"Xcode on Linux":      {image + "xcode = \"27.2\"", "system"},
+		"sandbox on Linux":    {image + "outside-sandbox = [\"/x\"]", "system"},
+		"an image on macOS":   {mac + "image = \"x\"", "without an image"},
+		"not a version":       {mac + "xcode = \"latest\"", "27.2"},
+		"outside, no path":    {mac + "outside-sandbox = [\"sshd\"]", "full path"},
+		"cache of the system": {mac + "caches = [\"/Library/Caches\"]", "home directory"},
+		"the whole home":      {mac + "caches = [\"~/\"]", "home directory"},
+		"out of the home":     {mac + "shared-caches = [\"~/../x\"]", "home directory"},
+		"home of another":     {mac + "caches = [\"~other/x\"]", "home directory"},
+		"what tugg has there": {mac + "caches = [\"~/.tugg/x\"]", "home directory"},
 	} {
 		if _, err := parse([]byte(c.text)); err == nil || !strings.Contains(err.Error(), c.says) {
 			t.Errorf("%s: got %v, want an error with %q", name, err, c.says)
@@ -185,7 +224,6 @@ func TestFilesOfSubmodules(t *testing.T) {
 	}
 }
 
-// Two worktrees of a repository are the same project, and two directories of it are not.
 // Two worktrees of a repository are the same project, and two directories of it are not.
 func TestIdentity(t *testing.T) {
 	root := t.TempDir()

@@ -1,0 +1,204 @@
+package enginetest
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/gotry-io/tugg/internal/engine"
+)
+
+// A Mac is what the tests of one need besides its engine.
+type Mac struct {
+	Outside   Outside
+	Shell     func(ctx context.Context, script string) (string, error) // under the account
+	Reconnect func(t *testing.T)                                       // after breaking the connection
+	Other     engine.Engine                                            // of another installation under the same account
+}
+
+// TestMac checks what the kernel does in a container, and the engine itself on a Mac.
+func TestMac(t *testing.T, e engine.Engine, m Mac) {
+	b := newBench(t, e, m.Outside)
+	other := newBench(t, m.Other, m.Outside)
+	t.Cleanup(func() { b.clean(t); other.clean(t) })
+
+	t.Run("nothing goes on after a step", func(t *testing.T) {
+		if end, log := b.try(t, "orphan").run(); !end.Succeeded() {
+			t.Fatalf("%+v\n%s", end, log)
+		}
+		if text, err := m.Shell(t.Context(), "pgrep -lf probe || true"); err != nil || strings.Contains(text, "sleep") {
+			t.Errorf("these go on: %s %v", text, err)
+		}
+	})
+
+	t.Run("read-only directories", func(t *testing.T) {
+		// Go makes the directories of its modules like this.
+		c := b.try(t)
+		c.step.Command = []string{"sh", "-c", "mkdir -p $HOME/ro/deep ro/deep && touch $HOME/ro/deep/x ro/deep/x && chmod -R a-w $HOME/ro ro && chflags uchg ro/deep/x && mkdir kept && chmod +a 'everyone deny delete' kept"}
+		if end, log := c.run(); !end.Succeeded() {
+			t.Fatalf("%+v\n%s", end, log)
+		}
+		if err := b.engine.Keep(t.Context(), c.id, "read-only"); err != nil {
+			t.Fatal(err)
+		}
+		c = b.try(t)
+		c.from = engine.Source{Environment: "read-only"}
+		c.step.Command = []string{"sh", "-c", "ls ro/deep/x $HOME/ro/deep/x && ! touch $HOME/ro/deep/y"}
+		if end, log := c.run(); !end.Succeeded() {
+			t.Errorf("%+v\n%s", end, log)
+		}
+		if end, log := b.try(t, "exit", "0").run(); !end.Succeeded() {
+			t.Errorf("after them: %+v\n%s", end, log)
+		}
+	})
+
+	// shell runs a script as a step, which has to succeed.
+	shell := func(t *testing.T, caches []engine.Mount, script string) (*trial, string) {
+		t.Helper()
+		c := b.try(t)
+		c.caches = caches
+		c.step.Command = []string{"sh", "-ec", script}
+		end, log := c.run()
+		if !end.Succeeded() {
+			t.Errorf("%s: %+v\n%s", script, end, log)
+		}
+		return c, log
+	}
+	cache := []engine.Mount{{Volume: "cache", Path: "~/Library/Caches/deep"}, {Volume: "outer", Path: "~/Library/Caches"}}
+
+	t.Run("what a step protects", func(t *testing.T) {
+		shell(t, cache, `mkdir ~/kept
+			echo saved > ~/Library/Caches/deep/x
+			chmod -R a-w ~/Library/Caches
+			chmod +a 'everyone deny delete' ~/Library/Caches ~/kept
+			chflags uchg ~/Library/Caches/deep/x ~/Library/Caches/deep
+			! chmod 0 ~
+			! chflags uchg ~`)
+		if _, log := shell(t, cache, "cat ~/Library/Caches/deep/x; ls ~"); strings.Contains(log, "kept") || !strings.HasPrefix(log, "saved\n") {
+			t.Errorf("the next one finds\n%s", log)
+		}
+	})
+
+	t.Run("links to what is not the step's", func(t *testing.T) {
+		shell(t, cache, "chflags -R nouchg ~/Library/Caches; chmod -R u+w ~/Library/Caches; rm -rf ~/Library/Caches; ln -s ~/.tugg ~/Library/Caches")
+		if _, log := shell(t, cache, "ls ~/Library/Caches/deep"); log != "" {
+			t.Errorf("a cache behind a link was kept: %s", log)
+		}
+		// An environment can have such a link too.
+		if text, err := m.Shell(t.Context(), "mkdir -p ~/.tugg/deep; touch ~/.tugg/deep/x"); err != nil {
+			t.Fatal(text, err)
+		}
+		c, _ := shell(t, nil, "mkdir -p ~/Library; ln -s ~/.tugg ~/Library/Caches")
+		if err := b.engine.Keep(t.Context(), c.id, "linked"); err != nil {
+			t.Fatal(err)
+		}
+		c = b.try(t, "exit", "0")
+		c.from, c.caches = engine.Source{Environment: "linked"}, cache[:1]
+		c.begin()
+		if log := c.log(); !strings.Contains(log, "not a directory") {
+			t.Errorf("a cache was placed behind a link:\n%s", log)
+		}
+		if text, err := m.Shell(t.Context(), "rm ~/.tugg/deep/x && rmdir ~/.tugg/deep"); err != nil {
+			t.Error("what was behind the link is gone: ", text, err)
+		}
+		c = b.try(t)
+		c.step.Command = []string{"sh", "-c", "ln -s ~ out"}
+		c.step.Outputs = []string{"out/.ssh/**"}
+		if end, log := c.run(); !strings.Contains(end.Problem, "not the step's") || len(end.Outputs) > 0 {
+			t.Errorf("the account's keys are an output: %+v\n%s", end, log)
+		}
+	})
+
+	t.Run("what macOS keeps for a step", func(t *testing.T) {
+		shell(t, nil, `perl -e 'defined shmget(0x74756767, 4096, 01600) && defined semget(0x74756767, 1, 01600) or die $!'
+			defaults write com.example.tugg-probe word left
+			defaults read com.example.tugg-probe word
+			! launchctl submit -l com.example.tugg-probe -- /bin/sleep 1000`)
+		if text, err := m.Shell(t.Context(), `ipcs | grep "$(id -un)"; launchctl list | grep com.example; true`); err != nil || text != "" {
+			t.Errorf("after the step there is still: %s %v", text, err)
+		}
+		shell(t, nil, "! defaults read com.example.tugg-probe")
+	})
+
+	t.Run("what the owner has installed", func(t *testing.T) {
+		c := b.try(t)
+		c.step.Command = []string{"sh", "-c", "! ls /usr/local && ! ls /opt/homebrew"}
+		if end, log := c.run(); !end.Succeeded() {
+			t.Errorf("a step sees it: %+v\n%s", end, log)
+		}
+	})
+
+	t.Run("programs outside the sandbox", func(t *testing.T) {
+		c := b.try(t)
+		c.offline = true
+		c.step.Command = []string{"/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)", "/usr/bin/true"}
+		if end, log := c.run(); end.Succeeded() || end.Network.Used() {
+			t.Errorf("a sandbox opened inside another: %+v\n%s", end, log)
+		}
+		c = b.try(t)
+		c.offline = true
+		c.step.Command = []string{"/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)", "/usr/bin/true"}
+		c.step.Outside = []string{"/usr/bin/sandbox-exec"}
+		if end, log := c.run(); !end.Succeeded() || !strings.Contains(end.Network.Unwatched, "/usr/bin/sandbox-exec") {
+			t.Errorf("a program outside: %+v\n%s", end, log)
+		}
+	})
+
+	t.Run("the connection breaks", func(t *testing.T) {
+		c := b.try(t, "count", "60", "1") // for three seconds
+		c.begin()
+		m.Reconnect(t)
+		log := c.log()
+		if end, _, _ := c.ending(); end == nil || !end.Succeeded() || strings.Count(log, "line ") != 60 {
+			t.Errorf("without a connection it did not go on: %+v\n%s", end, log)
+		}
+	})
+
+	t.Run("two installations", func(t *testing.T) {
+		first, second, never := b.try(t, "count", "40", "1"), other.try(t, "exit", "0"), other.try(t, "exit", "0")
+		first.begin()
+		second.begin()
+		never.begin()
+		ctx, cancel := first.context()
+		defer cancel()
+		if err := m.Other.End(ctx, never.id); err != nil {
+			t.Error(err)
+		}
+		if end, network, _ := never.ending(); end != nil || network != nil {
+			t.Errorf("one that was ended while it waited has the record %+v, %+v", end, network)
+		}
+		if use, err := m.Other.Measure(ctx, second.id); err != nil || use != (engine.Use{}) {
+			t.Errorf("one that waits uses %+v, %v", use, err)
+		}
+		if end, _, _ := second.ending(); end != nil {
+			t.Errorf("the second did not wait: %+v", end)
+		}
+		if log := first.log(); strings.Count(log, "line ") != 40 {
+			t.Errorf("the first was disturbed:\n%s", log)
+		}
+		for _, c := range []*trial{first, second} {
+			c.log()
+			if end, _, _ := c.ending(); end == nil || !end.Succeeded() {
+				t.Errorf("%s ended with %+v", c.id, end)
+			}
+		}
+	})
+
+	t.Run("a cache after its attempt was killed", func(t *testing.T) {
+		c := b.try(t)
+		c.caches = cache
+		c.step.Command = []string{"sh", "-c", "echo saved > ~/Library/Caches/deep/x && ./probe sleep"}
+		c.begin()
+		c.ready()
+		if text, err := m.Shell(t.Context(), `pkill -KILL -f "supervise$"; sleep 1; pgrep -lf "/runner-[0-9a-f]* run"`); err == nil {
+			t.Errorf("the runner goes on: %s", text)
+		}
+		c.log()
+		if _, log := shell(t, cache, "cat ~/Library/Caches/deep/x"); log != "saved\n" {
+			t.Errorf("the cache is gone: %s", log)
+		}
+		if end, _, _ := c.ending(); end != nil {
+			t.Errorf("it has the record %+v", end)
+		}
+	})
+}

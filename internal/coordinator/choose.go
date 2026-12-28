@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gotry-io/tugg/internal/engine"
 	"github.com/gotry-io/tugg/internal/ledger"
 	"github.com/gotry-io/tugg/internal/load"
 	"github.com/gotry-io/tugg/internal/step"
@@ -146,23 +147,23 @@ func (c *Coordinator) pick(mine *claim, options []option, waited time.Duration) 
 		}
 		used, known, problem := o.w.seen(since)
 		if problem != nil {
-			silent = append(silent, fmt.Sprintf("%s does not answer: %v", o.w.Name, problem))
+			silent = append(silent, fmt.Sprintf("%s does not answer: %v", o.w.Machine(), problem))
 			continue
 		}
 		if !known {
 			if waited < lookPatience {
 				return nil, ""
 			}
-			silent = append(silent, o.w.Name+" has not answered yet")
+			silent = append(silent, o.w.Machine()+" has not answered yet")
 			continue
 		}
-		var ahead []*claim
-		for _, b := range before {
-			if b.wants == o.w {
-				ahead = append(ahead, b)
+		ahead, accounts := o.w.room.first(before)
+		one := candidate{option: o, wait: o.w.room.when(o.need, ahead)}
+		if o.w.OnMac() {
+			if one.wait = max(one.wait, o.w.room.turn(o.w, before)); accounts == 0 {
+				one.wait = max(one.wait, time.Second) // one that came earlier gets the last account
 			}
 		}
-		one := candidate{option: o, wait: o.w.room.when(o.need, ahead)}
 		one.free, _ = o.w.room.use()
 		if one.wait == 0 && taken(used, o.need, o.w.Worker, waited) {
 			one.wait, one.busy = busyFor, true
@@ -195,7 +196,7 @@ func (c *Coordinator) pick(mine *claim, options []option, waited time.Duration) 
 	mine.need, mine.takes, mine.wants = best.need, best.prepare+best.run, best.w
 	switch {
 	case best.busy:
-		return nil, fmt.Sprintf("Waiting for %s, which is busy with other programs.", best.w.Name)
+		return nil, fmt.Sprintf("Waiting for %s, which is busy with other programs.", best.w.Machine())
 	case best.wait > 0:
 		return nil, waitingFor(best.w)
 	case !best.w.room.expect(mine):
@@ -204,7 +205,7 @@ func (c *Coordinator) pick(mine *claim, options []option, waited time.Duration) 
 	return best.w, ""
 }
 
-func waitingFor(w *worker) string { return fmt.Sprintf("Waiting for other steps on %s.", w.Name) }
+func waitingFor(w *worker) string { return fmt.Sprintf("Waiting for other steps on %s.", w.Machine()) }
 
 // taken says whether other programs leave a machine too little for a step, whatever its owner
 // gives to tugg. Processors that are always busy do not keep a step waiting for good, because it
@@ -233,23 +234,30 @@ func (t *task) options() ([]option, error) {
 	if len(workers) == 0 {
 		return nil, unable{errors.New("there is no worker; add one with: tugg worker add")}
 	}
+	onMac := r.Environment.System == engine.MacOS
+	if workers = slices.DeleteFunc(workers, func(w *worker) bool { return w.OnMac() != onMac }); len(workers) == 0 {
+		if onMac {
+			return nil, unable{errors.New("no worker is a Mac that runs steps on itself; make one with: tugg worker add <address of the Mac> --macos 1")}
+		}
+		return nil, unable{errors.New("no worker runs containers; add a machine with Docker with: tugg worker add")}
+	}
 	var fit []*worker
 	var there []string
 	for _, w := range workers {
 		if !slices.ContainsFunc(r.Settings.On, func(label string) bool { return !slices.Contains(labels(w.Worker), label) }) {
 			fit = append(fit, w)
 		}
-		there = append(there, fmt.Sprintf("%s (%s)", w.Name, strings.Join(labels(w.Worker)[1:], ", ")))
+		there = append(there, fmt.Sprintf("%s (%s)", labels(w.Worker)[0], strings.Join(labels(w.Worker)[1:], ", ")))
 	}
 	if len(fit) == 0 {
 		return nil, unable{fmt.Errorf("no worker is labeled %s; there are %s", strings.Join(r.Settings.On, " and "), strings.Join(there, ", "))}
 	}
-	if fit = slices.DeleteFunc(fit, func(w *worker) bool { return t.unfit[w.Name] != nil }); len(fit) == 0 {
+	if fit = slices.DeleteFunc(fit, func(w *worker) bool { return t.unfit[w.Machine()] != nil }); len(fit) == 0 {
 		return nil, unable{errors.Join(slices.Collect(maps.Values(t.unfit))...)}
 	}
 	largest := slices.MaxFunc(fit, func(a, b *worker) int { return cmp.Compare(a.Memory, b.Memory) })
 	if r.Settings.Memory > largest.Memory {
-		return nil, unable{fmt.Errorf("it needs %s of memory, and %s gives %s to tugg", megabytes(r.Settings.Memory), largest.Name, megabytes(largest.Memory))}
+		return nil, unable{fmt.Errorf("it needs %s of memory, and %s gives %s to tugg", megabytes(r.Settings.Memory), largest.Machine(), megabytes(largest.Memory))}
 	}
 	var strongest float64
 	for _, w := range fit {
@@ -291,7 +299,7 @@ func (t *task) options() ([]option, error) {
 // labels are what a task can ask for: the worker's name, its architecture, and what its owner
 // has given to it.
 func labels(w ledger.Worker) []string {
-	return append([]string{w.Name, w.Architecture}, w.Labels...)
+	return append([]string{w.Machine(), w.Architecture}, w.Labels...)
 }
 
 // measured returns earlier runs of a step: those on this worker, or if there are none, those on
@@ -378,6 +386,9 @@ func (t *task) preparing(w *worker) (time.Duration, error) {
 	want := t.request.Environment
 	missing := len(want.Install)
 	image, err := t.c.ledger.Image(want.Image, w.Architecture)
+	if w.OnMac() {
+		image, err = w.offered(want.Image)
+	}
 	if err != nil && !errors.Is(err, ledger.ErrUnknown) {
 		return 0, err
 	}

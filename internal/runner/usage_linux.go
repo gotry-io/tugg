@@ -2,9 +2,7 @@ package runner
 
 import (
 	"fmt"
-	"math"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -46,9 +44,8 @@ func counter(name string) (int64, error) {
 	return strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
 }
 
-// killedForMemory counts the processes that the memory limit has ended. It is not sure on
-// kernels before 4.13, which do not count them.
-func killedForMemory() (n int64, sure bool, err error) {
+// killedForMemory is not sure on kernels before 4.13, which do not count these processes.
+func (container) killedForMemory() (n int64, sure bool, err error) {
 	name := "memory.events"
 	if first() {
 		name = "memory/memory.oom_control"
@@ -64,7 +61,7 @@ func killedForMemory() (n int64, sure bool, err error) {
 	return n, sure, nil
 }
 
-func processorTime() (time.Duration, error) {
+func (container) processorTime() (time.Duration, error) {
 	if first() {
 		n, err := counter("cpuacct/cpuacct.usage")
 		return time.Duration(n), err
@@ -80,35 +77,8 @@ func processorTime() (time.Duration, error) {
 	return time.Duration(n) * time.Microsecond, nil
 }
 
-// A meter measures what a step uses.
-type meter struct {
-	first, last time.Duration // processor time
-	at          time.Time
-	busy        []float64 // processors, between two looks
-	held        int64
-}
-
-func newMeter() (*meter, error) {
-	used, err := processorTime()
-	return &meter{first: used, last: used, at: time.Now()}, err
-}
-
-func (m *meter) look() {
-	now := time.Now()
-	used, err := processorTime()
-	if err != nil {
-		return
-	}
-	if d := now.Sub(m.at); d >= interval/2 {
-		m.busy = append(m.busy, float64(used-m.last)/float64(d))
-		m.last, m.at = used, now
-	}
-	m.held = max(m.held, held())
-}
-
-// held is the memory in use without what the kernel gives up when it needs the space: files it
-// keeps there, but for those that exist only in memory.
-func held() int64 {
+// held leaves out the files that the kernel keeps in memory, but for those that exist only there.
+func (container) held() int64 {
 	if first() {
 		stat, err := counters("memory/memory.stat")
 		if err != nil {
@@ -127,23 +97,11 @@ func held() int64 {
 	return current - stat["file"] + stat["shmem"] - stat["slab_reclaimable"]
 }
 
-func (m *meter) result(took time.Duration) Usage {
-	m.look()
-	u := Usage{Duration: took, Processor: m.last - m.first, Held: m.held}
-	if used, err := processorTime(); err == nil {
-		u.Processor = used - m.first
-	}
-	if len(m.busy) > 0 {
-		slices.Sort(m.busy)
-		u.Processors = m.busy[(len(m.busy)-1)*9/10]
-	} else if took > 0 {
-		u.Processors = float64(u.Processor) / float64(took)
-	}
-	u.Processors = math.Round(u.Processors*100) / 100
+func (container) peak() (n int64) {
 	if first() {
-		u.Peak, _ = counter("memory/memory.max_usage_in_bytes")
+		n, _ = counter("memory/memory.max_usage_in_bytes")
 	} else {
-		u.Peak, _ = counter("memory.peak") // kernels before 5.19 do not have it
+		n, _ = counter("memory.peak") // kernels before 5.19 do not have it
 	}
-	return u
+	return n
 }

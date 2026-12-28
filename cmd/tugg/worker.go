@@ -21,6 +21,7 @@ import (
 
 	"github.com/gotry-io/tugg/internal/api"
 	"github.com/gotry-io/tugg/internal/client"
+	"github.com/gotry-io/tugg/internal/engine"
 	"github.com/gotry-io/tugg/internal/project"
 	"github.com/gotry-io/tugg/internal/ssh"
 )
@@ -124,7 +125,7 @@ func (p picture) write(out io.Writer) {
 // writeWorkers says of each worker how much of what tugg may use is set aside for steps, and how
 // much of the whole machine is free, whoever uses the rest.
 func writeWorkers(out io.Writer, all []api.Worker) {
-	w := table(out, "WORKER\tPROCESSORS\tMEMORY\tMACHINE FREE\tLABELS\tSTATE")
+	w := table(out, "WORKER\tRUNS\tPROCESSORS\tMEMORY\tMACHINE FREE\tLABELS\tSTATE")
 	steps := 0
 	for _, one := range all {
 		steps += len(one.Steps)
@@ -143,10 +144,15 @@ func writeWorkers(out io.Writer, all []api.Worker) {
 		if !one.AwaySince.IsZero() {
 			state = fmt.Sprintf("has not answered since %s: %s", one.AwaySince.Local().Format("Jan 2 15:04"), one.Problem)
 		}
-		fmt.Fprintf(w, "%s\t%d of %d\t%.1f of %.1f GB\t%s\t%s\t%s\n", one.Name, processors, one.Processors,
+		fmt.Fprintf(w, "%s\t%s\t%d of %d\t%.1f of %.1f GB\t%s\t%s\t%s\n", one.Name, runs(one), processors, one.Processors,
 			gigabytes(memory), gigabytes(one.Memory), free, strings.Join(append([]string{one.Architecture}, one.Labels...), " "), state)
 	}
 	w.Flush()
+	for _, one := range all {
+		if text := aboutMac(one); text != "" {
+			fmt.Fprintf(out, "%s: %s\n", one.Name, text)
+		}
+	}
 	if steps == 0 {
 		return
 	}
@@ -164,6 +170,30 @@ func writeWorkers(out io.Writer, all []api.Worker) {
 	}
 	w.Flush()
 	fmt.Fprintln(out, "Processors and memory: used now / set aside.")
+}
+
+// runs says what kinds of steps a worker takes.
+func runs(w api.Worker) string {
+	switch {
+	case w.NoContainers:
+		return "macOS"
+	case len(w.Accounts) > 0:
+		return "containers, macOS"
+	}
+	return "containers"
+}
+
+// aboutMac says what a step finds that runs on the Mac itself.
+func aboutMac(w api.Worker) string {
+	if len(w.Accounts) == 0 {
+		return ""
+	}
+	system, xcodes := engine.Versions(w.Images)
+	with := "without Xcode"
+	if len(xcodes) > 0 {
+		with = "with Xcode " + strings.Join(xcodes, " and ")
+	}
+	return fmt.Sprintf("macOS %s %s, steps at once on macOS: %d", system, with, len(w.Accounts))
 }
 
 // since says how long something took, or takes, if it has not ended.
@@ -187,7 +217,7 @@ func gigabytes(n int64) float64 { return float64(n) / (1 << 30) }
 
 func (c *command) worker(ctx context.Context, args []string) error {
 	const how = `tugg worker list, or
-  tugg worker add <address> [--name <name>] [--label <label>] [--memory 8GB] [--cpus 6], or
+  tugg worker add <address> [--name <name>] [--label <label>] [--memory 8GB] [--cpus 6] [--macos 1], or
   tugg worker remove <name> [--lost]`
 	if len(args) == 0 {
 		return mistake(how)
@@ -198,14 +228,23 @@ func (c *command) worker(ctx context.Context, args []string) error {
 	case "list":
 		return c.show(ctx, rest, false)
 	case "add":
-		w, err := newWorker(rest)
+		w, accounts, err := newWorker(rest)
 		if err != nil {
 			return err
 		}
 		if w.Address == "" {
 			return mistake("which machine?\n  " + how)
 		}
-		added, err := from.AddWorker(ctx, w)
+		add := func() (api.Worker, error) {
+			if accounts > 0 {
+				var err error
+				if w.Accounts, err = c.accounts(ctx, w.Address, accounts); err != nil {
+					return w, err
+				}
+			}
+			return from.AddWorker(ctx, w)
+		}
+		added, err := add()
 		if errors.As(err, new(api.Asks)) && isatty.IsTerminal(os.Stdin.Fd()) {
 			c.say("%v", err)
 			if yes, problem := c.introduce(ctx, w.Address); problem != nil {
@@ -213,7 +252,7 @@ func (c *command) worker(ctx context.Context, args []string) error {
 			} else if !yes {
 				return exit(unfinished)
 			}
-			if added, err = from.AddWorker(ctx, w); errors.As(err, new(api.Asks)) {
+			if added, err = add(); errors.As(err, new(api.Asks)) {
 				return fmt.Errorf("%w\nYour key is there now, and ssh still asks. If the key has a passphrase, give it to the agent of ssh with: ssh-add", err)
 			}
 		}
@@ -230,6 +269,10 @@ func (c *command) worker(ctx context.Context, args []string) error {
 		if len(rest) != 1 || strings.HasPrefix(rest[0], "-") {
 			return mistake("which worker?\n  " + how)
 		}
+		workers, err := from.Workers(ctx, false)
+		if err != nil {
+			return help(err)
+		}
 		if err := from.RemoveWorker(ctx, rest[0], at >= 0); err != nil {
 			return help(err)
 		}
@@ -238,6 +281,11 @@ func (c *command) worker(ctx context.Context, args []string) error {
 			return nil
 		}
 		c.say("Everything of tugg on %s is removed.", rest[0])
+		for _, w := range workers {
+			if w.Name == rest[0] {
+				c.stay(w)
+			}
+		}
 		return nil
 	}
 	return mistake(how)
@@ -281,15 +329,15 @@ func (c *command) introduce(ctx context.Context, address string) (bool, error) {
 	return true, nil
 }
 
-// newWorker reads what tugg worker add is given.
-func newWorker(args []string) (api.Worker, error) {
-	var w api.Worker
+// newWorker reads what tugg worker add is given: the worker, and how many accounts for macOS it is
+// to have.
+func newWorker(args []string) (w api.Worker, accounts int, err error) {
 	for len(args) > 0 {
 		one := args[0]
 		args = args[1:]
 		if !strings.HasPrefix(one, "-") {
 			if w.Address != "" {
-				return w, mistake("one machine at a time, not " + w.Address + " and " + one)
+				return w, 0, mistake("one machine at a time, not " + w.Address + " and " + one)
 			}
 			w.Address = one
 			continue
@@ -297,7 +345,7 @@ func newWorker(args []string) (api.Worker, error) {
 		name, value, ok := strings.Cut(one, "=")
 		if !ok {
 			if len(args) == 0 {
-				return w, mistake(name + " needs a value")
+				return w, 0, mistake(name + " needs a value")
 			}
 			value, args = args[0], args[1:]
 		}
@@ -309,21 +357,25 @@ func newWorker(args []string) (api.Worker, error) {
 		case "--memory":
 			var size project.Size
 			if err := size.UnmarshalText([]byte(value)); err != nil {
-				return w, err
+				return w, 0, err
 			}
 			w.Memory = int64(size)
 		case "--cpus":
 			n, err := strconv.Atoi(value)
 			if err != nil || n < 1 {
-				return w, mistake(value + " is not a number of processors")
+				return w, 0, mistake(value + " is not a number of processors")
 			}
 			w.Processors = n
+		case "--macos":
+			if accounts, err = strconv.Atoi(value); err != nil || accounts < 1 || accounts > mostAccounts {
+				return w, 0, mistake(fmt.Sprintf("--macos is the number of steps that run on macOS at once, from 1 to %d, not %s", mostAccounts, value))
+			}
 		default:
-			return w, mistake("the options are --name, --label, --memory and --cpus, not " + name)
+			return w, 0, mistake("the options are --name, --label, --memory, --cpus and --macos, not " + name)
 		}
 	}
 	if w.Name == "" {
 		w.Name = ssh.Host(w.Address)
 	}
-	return w, nil
+	return w, accounts, nil
 }

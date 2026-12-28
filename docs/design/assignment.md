@@ -6,6 +6,8 @@ The aim is that the person waiting has the result as early as possible. A cluste
 
 ## Labels
 
+What a command needs to run at all, containers or macOS with a certain Xcode, is no label: tugg [finds out](macos.md#what-a-worker-offers) which workers have it, and considers no others.
+
 A worker has a name, an architecture (`arm64`, `amd64`) and the labels its owner gives to it, which are plain words. A command can ask for any of them, in `tugg.toml` or with `--on`, and runs only on a worker that has all of them.
 
 - If no worker has them, the task ends at once and names the workers and their labels. Waiting would be in vain.
@@ -27,7 +29,7 @@ A worker has a name, an architecture (`arm64`, `amd64`) and the labels its owner
 
 **tugg looks when it has something to run.** A task that comes has all workers looked at, at the same time, and waits up to 3 seconds for that; what was seen in the 5 seconds before counts too. For a machine that takes longer to answer, what was seen in the last 30 seconds counts, or it is left out until it answers. As long as a task waits for room, tugg looks every 5 seconds, because nobody tells it when other programs end. Otherwise it looks only for `tugg status`.
 
-A look costs a line of text over the connection that is there anyway, and half a second: how idle processors are is the difference between two readings. On Linux it tells how much memory is available too. On a Mac it does not, because containers there have a virtual machine with memory of its own. Measured in December 2026 over SSH: 0.55 seconds for a laptop, 0.7 for a network storage device.
+A look costs a line of text over the connection that is there anyway, and half a second: how idle processors are is the difference between two readings. On Linux it tells how much memory is available too. On a Mac it does so only for steps on macOS, because containers there have a virtual machine with memory of its own. Measured in December 2026 over SSH: 0.55 seconds for a laptop, 0.7 for a network storage device.
 
 ## Choosing a machine
 
@@ -81,6 +83,8 @@ One worker runs several steps at once when they fit. There is no fixed number of
 | Memory for all steps | The owner, per worker | The next step waits. It is never exceeded |
 | Processors for all steps | The owner, per worker | The next step waits |
 | Number of steps | 16 | The next step waits. It guards against a flood of tiny ones |
+
+On a Mac there is a fourth for steps on macOS: [each account](macos.md#what-a-worker-offers) runs one at a time. A step that waits for an account keeps nobody from the memory meanwhile.
 
 `tugg worker add` takes three quarters of the memory and all processors but one, counted from what the container engine has, unless `--memory` and `--cpus` say something else. Where the owner's programs leave less than that, it takes nine tenths of the memory that is available.
 

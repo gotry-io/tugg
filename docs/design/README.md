@@ -10,14 +10,14 @@ Stage 1 in detail. Where a summary elsewhere differs, these documents are right.
 | [attempts.md](attempts.md) | How a step is run, how it can end, and what happens after an interruption |
 | [runner.md](runner.md) | The program inside the container: files, the time limit, the ending |
 | [assignment.md](assignment.md) | Which command runs where and when: labels, resources, speed, load |
-| [engines.md](engines.md) | What tugg asks of a container engine |
+| [engines.md](engines.md) | What tugg asks of whatever runs a step: Docker, or the sandbox of a Mac |
 | [release.md](release.md) | What a release consists of, how it is made and installed |
-| [macos.md](macos.md) | Agreed, not built yet: commands that need macOS, in the sandbox of a Mac |
+| [macos.md](macos.md) | Commands that need macOS, in the sandbox of a Mac |
 | [virtual-machines.md](virtual-machines.md) | Proposed: steps that need a Docker of their own, or a macOS that they may change |
 
 ## Left out of stage 1
 
 - Secrets for steps
 - Splitting a command into steps
-- Commands that need macOS
+- Commands that need a macOS of their own, or an Intel processor for it
 - Building images inside a step

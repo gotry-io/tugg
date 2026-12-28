@@ -11,6 +11,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -134,8 +135,9 @@ func placeFile(p Places, root *os.Root, f File, uid, gid int, now time.Time) (ok
 	return true, root.Chtimes(f.Path, now, now)
 }
 
-// collect keeps the files that fit the patterns, and names the patterns that nothing fits.
-func collect(p Places, patterns []string) (files []File, missing []string, err error) {
+// collect keeps the files that fit the patterns, and names the patterns that nothing fits. A link can
+// lead to a directory outside the project, if all in it is the step's.
+func collect(p Places, patterns []string, reaches func(path string) bool) (files []File, missing []string, err error) {
 	if len(patterns) == 0 {
 		return nil, nil, nil
 	}
@@ -145,12 +147,25 @@ func collect(p Places, patterns []string) (files []File, missing []string, err e
 	seen := map[string]bool{}
 	for _, one := range patterns {
 		found := false
-		err := filepath.WalkDir(filepath.Join(p.Work, pattern.Base(one)), func(name string, d fs.DirEntry, err error) error {
+		from := filepath.Join(p.Work, pattern.Base(one))
+		behind, err := filepath.EvalSymlinks(filepath.Dir(from)) // the last part can be a link, which is not followed
+		if errors.Is(err, fs.ErrNotExist) {
+			missing = append(missing, one)
+			continue
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		behind = filepath.Join(behind, filepath.Base(from))
+		err = filepath.WalkDir(from, func(name string, d fs.DirEntry, err error) error {
 			if errors.Is(err, fs.ErrNotExist) {
 				return nil
 			}
 			if err != nil {
 				return err
+			}
+			if at := behind + strings.TrimPrefix(name, from); !reaches(at) {
+				return fmt.Errorf("%s fits files in %s, which are not the step's", one, at)
 			}
 			rel, err := filepath.Rel(p.Work, name)
 			if err != nil {

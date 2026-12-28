@@ -1,6 +1,6 @@
 # 0009: macOS commands run in the system's sandbox
 
-Status: accepted, not built yet
+Status: accepted
 
 ## Context
 

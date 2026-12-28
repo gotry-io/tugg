@@ -165,5 +165,5 @@ func TestInit(t *testing.T) {
 	if b, err := os.ReadFile(filepath.Join(project, "tugg.toml")); err != nil || !strings.Contains(string(b), "image = \"golang:1.27\"") {
 		t.Errorf("it wrote %q, %v", b, err)
 	}
-	run(project, unfinished, "names an image already")
+	run(project, unfinished, "names an environment already")
 }

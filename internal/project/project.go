@@ -24,6 +24,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/gotry-io/tugg/internal/engine"
 	"github.com/gotry-io/tugg/internal/pattern"
 	"github.com/gotry-io/tugg/internal/runner"
 )
@@ -41,11 +42,20 @@ type Project struct {
 
 // An Environment is what a command finds besides the project's files.
 type Environment struct {
-	Image   string    `toml:"image"`
-	Caches  []string  `toml:"caches,omitempty"` // below the project's directory or, with a full path, elsewhere
+	System  string    `toml:"system,omitempty"` // engine.Linux, also if it is empty, or engine.MacOS
+	Image   string    `toml:"image,omitempty"`
+	Xcode   string    `toml:"xcode,omitempty"`           // its version, on macOS
+	Outside []string  `toml:"outside-sandbox,omitempty"` // programs that run without the sandbox, on macOS
+	Caches  []string  `toml:"caches,omitempty"`          // below the project's directory, or elsewhere
 	Shared  []string  `toml:"shared-caches,omitempty"`
 	Install []Install `toml:"install,omitempty"`
 }
+
+// Known says whether the project names its environment, so that it need not be recognized.
+func (e Environment) Known() bool { return e.Image != "" || e.OnMac() }
+
+// OnMac says whether commands run on macOS.
+func (e Environment) OnMac() bool { return e.System == engine.MacOS }
 
 // Install is a command that adds to the environment.
 type Install struct {
@@ -101,7 +111,7 @@ func (d *Duration) UnmarshalText(b []byte) error {
 }
 
 // Find looks for the project file in a directory and those above it. Without one, the project is
-// the Git repository. One without an image has to be recognized.
+// the Git repository. Its environment has to be recognized if it does not name one.
 func Find(dir string) (*Project, error) {
 	dir, err := filepath.Abs(dir)
 	if err != nil {
@@ -143,7 +153,10 @@ func parse(b []byte) (*Project, error) {
 		return nil, fmt.Errorf("the key %s is not known", key)
 	}
 	e := file.Environment
-	if e.Image == "" && len(e.Install)+len(e.Caches)+len(e.Shared) > 0 {
+	if e.System != "" && e.System != engine.Linux && e.System != engine.MacOS {
+		return nil, fmt.Errorf("the system %q is not known; it is %q or %q", e.System, engine.Linux, engine.MacOS)
+	}
+	if !e.Known() && len(e.Install)+len(e.Caches)+len(e.Shared) > 0 {
 		return nil, errors.New("what [environment] installs and keeps belongs to an image, so it needs one, such as image = \"python:3.13\"; tugg init shows the one that tugg would take")
 	}
 	if err := e.settle(); err != nil {
@@ -168,8 +181,15 @@ func parse(b []byte) (*Project, error) {
 
 // settle checks an environment, and gives the caches below the project their full paths.
 func (e *Environment) settle() error {
+	outside := inContainer
+	if e.OnMac() {
+		outside = inHome
+	}
+	if err := e.settleMac(); err != nil {
+		return err
+	}
 	for i, dir := range e.Caches {
-		if !path.IsAbs(dir) {
+		if !path.IsAbs(dir) && !strings.HasPrefix(dir, "~") {
 			e.Caches[i] = path.Join(runner.Inside.Work, dir)
 			if path.Clean(dir) != dir || !filepath.IsLocal(dir) || dir == "." {
 				return fmt.Errorf("the cache %q has to be a directory below the project's", dir)
@@ -197,7 +217,37 @@ func (e *Environment) settle() error {
 	return nil
 }
 
-func outside(dir string) error {
+var xcodeVersion = regexp.MustCompile(`^[0-9]+(\.[0-9]+){0,2}$`)
+
+// settleMac checks the keys that differ between the systems.
+func (e *Environment) settleMac() error {
+	switch {
+	case !e.OnMac() && e.Xcode != "":
+		return errors.New("xcode needs system = \"macos\"")
+	case !e.OnMac() && len(e.Outside) > 0:
+		return errors.New("outside-sandbox needs system = \"macos\"; a container has no sandbox inside")
+	case e.OnMac() && e.Image != "":
+		return errors.New("with system = \"macos\", commands run on the Mac itself, without an image. xcode = \"27.2\" names the version of Xcode that they need")
+	case e.Xcode != "" && !xcodeVersion.MatchString(e.Xcode):
+		return fmt.Errorf("%q is not a version of Xcode, such as 27.2", e.Xcode)
+	}
+	for _, program := range e.Outside {
+		if !path.IsAbs(program) || path.Clean(program) != program || strings.ContainsAny(program, "\"\\\n") {
+			return fmt.Errorf("%q in outside-sandbox has to be the full path of a program", program)
+		}
+	}
+	return nil
+}
+
+func inHome(dir string) error {
+	below, ok := strings.CutPrefix(dir, "~/")
+	if first, _, _ := strings.Cut(below, "/"); !ok || path.Clean(below) != below || !filepath.IsLocal(below) || below == "." || first == ".tugg" || first == ".ssh" {
+		return fmt.Errorf("on macOS, the cache %q has to be in the home directory, such as ~/Library/Caches/org.swift.swiftpm, or below the project's", dir)
+	}
+	return nil
+}
+
+func inContainer(dir string) error {
 	if !path.IsAbs(dir) || path.Clean(dir) != dir || dir == "/" || strings.HasPrefix(dir+"/", runner.Inside.Work+"/") || strings.HasPrefix(dir, "/.tugg") {
 		return fmt.Errorf("the cache %q has to be the full path of a directory in the container, or one below the project's", dir)
 	}

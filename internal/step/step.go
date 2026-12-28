@@ -34,7 +34,11 @@ func Installed(before ID, command string, files []runner.File) ID {
 
 // Of is the identity of a step.
 func Of(environment ID, s runner.Step) ID {
-	return sum("step", environment, s.Command, s.Env, s.Dir, s.Git, s.Outputs, inputs(s.Files))
+	parts := []any{"step", environment, s.Command, s.Env, s.Dir, s.Git, s.Outputs, inputs(s.Files)}
+	if len(s.Outside) > 0 { // a step that has none, as in a container, keeps the identity it has without
+		parts = append(parts, s.Outside)
+	}
+	return sum(parts...)
 }
 
 func inputs(files []runner.File) []runner.File {

@@ -1,0 +1,42 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"runtime"
+	"strings"
+	"syscall"
+)
+
+var places = []string{"/work/left", "/etc/left", "/new/directory/left"}
+
+// look says what a step can see and do.
+func look() error {
+	for _, name := range []string{"/var/run/docker.sock", "/run/docker.sock"} {
+		if _, err := os.Lstat(name); err == nil {
+			fmt.Println("socket", name)
+		}
+	}
+	for _, name := range []string{"/.tugg/store/x"} {
+		if w, err := os.OpenFile(name, os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
+			w.Close()
+			fmt.Println("writable", name)
+		}
+	}
+	if fd, err := syscall.Socket(syscall.AF_PACKET, syscall.SOCK_RAW, 0); err == nil {
+		syscall.Close(fd)
+		fmt.Println("can watch the network")
+	}
+	mounts, err := os.ReadFile("/proc/self/mountinfo")
+	if err != nil {
+		return err
+	}
+	for line := range strings.Lines(string(mounts)) {
+		if f := strings.Fields(line); len(f) > 4 {
+			fmt.Println("mount", f[4])
+		}
+	}
+	fmt.Println("processors", runtime.NumCPU())
+	fmt.Println("account", os.Getuid(), os.Getgid(), os.Getenv("HOME"))
+	return files()
+}

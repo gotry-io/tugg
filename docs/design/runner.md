@@ -4,6 +4,8 @@ The runner is a small program of tugg that runs inside containers on a worker. I
 
 It is a static Linux executable, so it works in every image, also in one without a shell. The project chooses the image; the runner is added to it.
 
+There is one for macOS too, which works [on the Mac itself](macos.md). It is made of the same parts and does the same, but for what the kernel does for a container: there the runner also makes the sandbox, watches the memory and ends what a step leaves behind. What this document says of containers holds for it as well, unless it says something else.
+
 ## How it gets to a worker
 
 The coordinator's executable contains the runner for each processor architecture. When a worker does not have the runner of this version, the coordinator hands it to the engine as an image that holds this one file. No registry is involved, and the versions of the coordinator and the runner always match. The runner copies itself into the project's store, from where every step can start it.
@@ -24,6 +26,8 @@ Nothing of it runs when there is no task.
 ## Files
 
 A project has a store on the worker: a volume with every file under its checksum. Receiving adds what is missing. A step sees the store read-only and gets copies in `/work`, made with the time of placing ([why](steps.md#files)). Each copy is checked against its checksum. If one is wrong, for example after a power cut, the command is not started, and the record names what has to be sent again.
+
+Then the files are put [in a new Git index](project-file.md), if the project wants that. Settings in the environment can make Git start other programs, so it runs like the step's command, with no more rights and no more time.
 
 Each attempt has a small volume of its own for its description, its record and its outputs. A step does not see those of another one.
 
@@ -63,6 +67,8 @@ While the command runs, the runner looks at the container's network card and not
 
 An interrupted step leaves no record, so there is a note besides it. It is on disk before the command starts, and the first packet is added at once. No note means that the command was not started. If the first packet cannot be noted, the runner ends the step. A power cut in the same moment can lose the note.
 
+A Mac offers nothing that could be watched. There a step without `network = true` has no network, and any other one counts as having used it.
+
 Watching needs a right that the runner has and the command does not get. If the runner cannot watch, it says so, and the step counts as having used the network.
 
 The tests of the engine boundary repeat the main cases. A prototype was tried in 13 situations, among them: 500 MB inside the container over IPv4, IPv6 and its own address; the tests of a project that start web servers; one name lookup after 500 MB inside; an address that never answers; one ping; the right to watch taken away. All were told apart correctly. [Why this matters](../adr/0006-the-network-is-watched.md).
@@ -72,7 +78,7 @@ The tests of the engine boundary repeat the main cases. A prototype was tried in
 - **Time.** The runner ends the command and everything it started when the limit is reached, also while nobody is connected.
 - **Disk.** Twice a second it looks at the free space where the volumes are, and ends the command when too little is left. On a Mac this is the disk of the virtual machine in which the engine runs.
 - **Log.** It passes on the first half of the limit as it comes. Of the rest it keeps the last part, and shows that when the command has ended, with a line that says how much is missing. The reason for a failure is usually at the end.
-- **Memory** is limited by the engine. When the limit has ended one of the command's processes, the step cannot succeed, and the runner ends the rest within half a second. The runner asks the kernel to end the command's processes before itself, so there is a record that says so. Some old kernels do not say it; then the record is marked as unsure, and [the engine is asked](engines.md#docker).
+- **Memory** is limited by the engine. On a Mac the runner does it, by looking twice a second. When the limit has ended one of the command's processes, the step cannot succeed, and the runner ends the rest within half a second. The runner asks the kernel to end the command's processes before itself, so there is a record that says so. Some old kernels do not say it; then the record is marked as unsure, and [the engine is asked](engines.md#docker).
 
 ## Comparable products
 

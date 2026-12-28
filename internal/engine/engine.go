@@ -8,6 +8,8 @@ import (
 	"errors"
 	"io"
 	"regexp"
+	"slices"
+	"strings"
 )
 
 // An Engine runs attempts on one worker. Every implementation passes the tests in enginetest.
@@ -82,12 +84,49 @@ type Machine struct {
 	Architecture string // as Go names it
 	Processors   int
 	Memory       int64
+	Images       []string // that are a part of the machine; only a Mac has some
 }
 
 // An Image is one from a registry that a worker has.
 type Image struct {
 	Name string // with its checksum
 	User string // that its commands run as, as the image writes it
+}
+
+// Linux and MacOS are the systems that steps ask for.
+const (
+	Linux = "linux"
+	MacOS = "macos"
+)
+
+// Offers says whether a machine has what a name asks for. Machines name their images with the
+// numbers of all builds, such as "macos:27.3.1-26C91,xcode:27.2-27B52". A step asks for "macos", or
+// for "xcode:27.2", or for one that a machine has named.
+func Offers(images []string, name string) bool {
+	return slices.ContainsFunc(images, func(image string) bool {
+		if image == name || name == MacOS {
+			return true
+		}
+		version, asked := strings.CutPrefix(name, "xcode:")
+		return asked && version != "" && strings.Contains(image, ",xcode:"+version+"-")
+	})
+}
+
+// Versions are those of macOS and of each Xcode that a machine names among its images.
+func Versions(images []string) (system string, xcodes []string) {
+	number := func(part, name string) string {
+		text, _ := strings.CutPrefix(part, name+":")
+		version, _, _ := strings.Cut(text, "-")
+		return version
+	}
+	for _, image := range images {
+		macos, tools, _ := strings.Cut(image, ",")
+		system = number(macos, MacOS)
+		if strings.HasPrefix(tools, "xcode:") {
+			xcodes = append(xcodes, number(tools, "xcode"))
+		}
+	}
+	return system, xcodes
 }
 
 // A Login is what a registry asks for: a name and a password, or a token.

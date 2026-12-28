@@ -18,6 +18,7 @@ import (
 	"github.com/gotry-io/tugg/internal/coordinator"
 	"github.com/gotry-io/tugg/internal/engine"
 	"github.com/gotry-io/tugg/internal/engine/docker"
+	"github.com/gotry-io/tugg/internal/engine/sandbox"
 	"github.com/gotry-io/tugg/internal/ledger"
 	"github.com/gotry-io/tugg/internal/load"
 	"github.com/gotry-io/tugg/internal/login"
@@ -123,6 +124,9 @@ func findEngine(ctx context.Context, w *ledger.Worker, try func(ledger.Worker) e
 		out, err = ssh.Script(ctx, w.Address, docker.Find)
 	}
 	if err != nil {
+		if strings.HasSuffix(err.Error(), docker.NoneRuns) {
+			err = fmt.Errorf("%w: %w", coordinator.ErrNoContainers, err)
+		}
 		err = fmt.Errorf("%s: %w", w.Name, err)
 		if w.Address != api.Local && ssh.Asks(err) {
 			err = api.Asks{Reason: err}
@@ -194,11 +198,32 @@ func connect(ctx context.Context, installation, dir string, w ledger.Worker) (co
 		e, err := docker.New(installation, dial, login.Find)
 		return near{e}, err
 	}
+	if w.OnMac() {
+		return connectMac(ctx, installation, dir, w)
+	}
 	link, err := ssh.Connect(ctx, w.Address, ssh.Route{Socket: w.Socket, Command: w.Command}, load.Script, dir)
 	if err != nil {
 		return nil, err
 	}
 	e, err := docker.New(installation, link.Dial, login.Find)
+	if err != nil {
+		link.Close()
+		return nil, err
+	}
+	return far{e, link}, nil
+}
+
+// connectMac connects to an account that runs steps on the Mac itself.
+func connectMac(ctx context.Context, installation, dir string, w ledger.Worker) (coordinator.Machine, error) {
+	program, err := payload.Runner("darwin", "arm64")
+	if err != nil {
+		return nil, err
+	}
+	link, err := ssh.Connect(ctx, w.Address, ssh.Route{}, load.MacScript, dir)
+	if err != nil {
+		return nil, err
+	}
+	e, err := sandbox.New(installation, link.Command, program, func() error { return nil })
 	if err != nil {
 		link.Close()
 		return nil, err

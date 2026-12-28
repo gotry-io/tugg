@@ -51,6 +51,7 @@ type worker struct {
 	pace    float64              // how fast one processor is
 	paced   bool                 // whether it is known that this version of the runner has measured that
 	without map[string]time.Time // images that it could not get, until when that counts
+	images  []string             // of a Mac, when it was connected
 	slots   map[string]time.Time // when files can be placed in one again, if that is not long ago
 }
 
@@ -71,7 +72,30 @@ func (w *worker) lacks(image string, it bool) {
 func (w *worker) isWithout(image string) bool {
 	w.state.Lock()
 	defer w.state.Unlock()
-	return time.Now().Before(w.without[image])
+	return time.Now().Before(w.without[image]) || w.OnMac() && !engine.Offers(w.images, image)
+}
+
+// offered is the image of a Mac that fits a name, as far as is known.
+func (w *worker) offered(name string) (ledger.Image, error) {
+	w.state.Lock()
+	defer w.state.Unlock()
+	for _, one := range w.images {
+		if engine.Offers([]string{one}, name) {
+			return ledger.Image{Pinned: one}, nil
+		}
+	}
+	return ledger.Image{}, ledger.ErrUnknown
+}
+
+// runner is the program that does tugg's part there.
+func (w *worker) runner() ([]byte, error) { return w.c.runnerFor(w.Worker) }
+
+func (c *Coordinator) runnerFor(w ledger.Worker) ([]byte, error) {
+	system := "linux"
+	if w.OnMac() {
+		system = "darwin"
+	}
+	return c.Runner(system, w.Architecture)
 }
 
 func slotName(project string, slot int) string { return project + " " + strconv.Itoa(slot) }
@@ -117,7 +141,10 @@ type link struct{ Machine }
 var errGone = errors.New("the machine was removed from the workers")
 
 func newWorker(c *Coordinator, w ledger.Worker) *worker {
-	one := &worker{Worker: w, c: c, room: newRoom(w.Memory, w.Processors), pace: w.Speed}
+	one := &worker{Worker: w, c: c, room: newRoom(w.Memory, w.Processors), pace: w.Speed, images: w.Images}
+	if w.OnMac() {
+		one.room.accounts = 1
+	}
 	one.gone, one.leave = context.WithCancelCause(context.Background()) // not of the coordinator, whose end is another matter
 	return one
 }
@@ -260,6 +287,15 @@ func (w *worker) connected(ctx context.Context) (e *link, release func(), err er
 		if err := w.c.sweep(ctx, w.Name, e, true); err != nil {
 			return nil, nil, errors.Join(err, e.Close())
 		}
+		if w.OnMac() { // whose owner can have updated something
+			m, err := e.Describe(ctx)
+			if err != nil {
+				return nil, nil, errors.Join(err, e.Close())
+			}
+			w.state.Lock()
+			w.images = m.Images
+			w.state.Unlock()
+		}
 		w.link = &link{e}
 	}
 	if w.quiet != nil {
@@ -339,7 +375,7 @@ func (w *worker) do(ctx context.Context, say func(string, ...any), operation fun
 			pause, silent = shortestWait, time.Time{}
 			if told {
 				told = false
-				say("%s answers again.", w.Name)
+				say("%s answers again.", w.Machine())
 			}
 			began := time.Now()
 			err = operation(ctx, link)
@@ -375,7 +411,7 @@ func (w *worker) do(ctx context.Context, say func(string, ...any), operation fun
 			w.setAway(err)
 			if !told && time.Since(silent) > patience && ctx.Err() == nil {
 				told = true
-				say("%s does not answer: %v. The task waits.", w.Name, err)
+				say("%s does not answer: %v. The task waits.", w.Machine(), err)
 			}
 		}
 		select {

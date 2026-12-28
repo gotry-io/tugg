@@ -342,6 +342,7 @@ func (c *command) leaveWorkers(ctx context.Context, args []string, mine []string
 		removing.Go(func() {
 			if problems[i] = from.RemoveWorker(ctx, w.Name, false); problems[i] == nil {
 				c.say("Everything of tugg on %s is removed.", w.Name)
+				c.stay(w)
 			}
 		})
 	}

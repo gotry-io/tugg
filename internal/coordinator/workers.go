@@ -1,6 +1,7 @@
 package coordinator
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -47,7 +48,21 @@ func checkWorker(w api.Worker) error {
 	if w.Address == "" || w.Memory < 0 || w.Processors < 0 {
 		return errors.New("a worker has an address, and no negative limit")
 	}
+	for _, one := range w.Accounts {
+		if !word.MatchString(accountName(one)) {
+			return fmt.Errorf("%q is not the address of an account", one)
+		}
+	}
 	return nil
+}
+
+// accountName is the first part of an address like tugg@mac.example.com, or nothing.
+func accountName(address string) string {
+	name, _, ok := strings.Cut(strings.TrimPrefix(address, "ssh://"), "@")
+	if !ok {
+		return ""
+	}
+	return name
 }
 
 // AddWorker looks at a machine and records it as a worker. For one that is a worker already, it
@@ -60,48 +75,122 @@ func (c *Coordinator) AddWorker(ctx context.Context, w api.Worker) (api.Worker, 
 	defer c.changing.Unlock()
 	old := c.worker(w.Name)
 	if old != nil {
-		if old.Address != w.Address {
-			return w, fmt.Errorf("%s is the name of the worker at %s; give this one another with --name", w.Name, old.Address)
+		if c.at(old) != w.Address {
+			return w, fmt.Errorf("%s is the name of the worker at %s; give this one another with --name", w.Name, c.at(old))
 		}
 		if err := c.closed(old); err != nil {
 			return w, err
 		}
 	}
-	added, err := c.addWorker(ctx, w, old)
+	added, err := c.addWorker(ctx, w)
 	if err != nil {
 		if old != nil {
 			old.room.open()
 		}
 		return w, err
 	}
+	before := c.together(old)
 	c.mu.Lock()
-	c.workers[w.Name] = added
+	for _, one := range added {
+		c.workers[one.Name] = one
+	}
 	c.mu.Unlock()
-	if old != nil {
-		old.quit()
+	for _, one := range before {
+		one.quit()
 	}
 	c.change(true)
-	return added.describe(), nil
+	return c.describe(added[0]), nil
 }
 
-func (c *Coordinator) addWorker(ctx context.Context, w api.Worker, old *worker) (*worker, error) {
-	record := ledger.Worker{Name: w.Name, Address: w.Address, Labels: w.Labels}
-	if err := c.Discover(ctx, &record); err != nil {
-		return nil, err
+// together are the workers on one machine: the one with this name first, and the accounts beside it.
+func (c *Coordinator) together(w *worker) []*worker {
+	if w == nil {
+		return nil
 	}
+	return append([]*worker{w}, slices.DeleteFunc(c.list(), func(one *worker) bool { return one.Beside != w.Name })...)
+}
+
+// shareRooms gives the accounts of a Mac the room of the worker beside which they are.
+func (c *Coordinator) shareRooms() {
+	for _, w := range c.workers {
+		if beside := c.workers[w.Beside]; beside != nil {
+			w.share(beside)
+		}
+	}
+}
+
+// share makes an account take what it needs from the room of the worker that has the same machine.
+func (w *worker) share(with *worker) {
+	w.room = with.room
+	w.room.accounts++
+}
+
+// at is the address that the owner has given for a machine.
+func (c *Coordinator) at(w *worker) string { return cmp.Or(w.Host, w.Address) }
+
+// addWorker connects to everything on the machine that runs steps, and records it. The first of
+// what it returns stands for the machine.
+func (c *Coordinator) addWorker(ctx context.Context, w api.Worker) (added []*worker, err error) {
+	var records []ledger.Worker
+	first := ledger.Worker{Name: w.Name, Address: w.Address, Labels: w.Labels}
+	switch err := c.Discover(ctx, &first); {
+	case err == nil:
+		records = append(records, first)
+	case !errors.Is(err, ErrNoContainers):
+		return nil, err
+	case len(w.Accounts) == 0:
+		return nil, fmt.Errorf("%w. A Mac with Apple silicon can run steps on itself without one: --macos 1", err)
+	}
+	for _, address := range w.Accounts {
+		one := ledger.Worker{Name: w.Name, Address: address, Host: w.Address, Labels: w.Labels, System: engine.MacOS}
+		if len(records) > 0 {
+			one.Name, one.Beside = w.Name+"/"+accountName(address), w.Name
+		}
+		records = append(records, one)
+	}
+	// An account that is not given any more is left clean.
+	for _, one := range c.together(c.worker(w.Name)) {
+		if !slices.ContainsFunc(records, func(r ledger.Worker) bool { return r.Name == one.Name && r.OnMac() == one.OnMac() }) {
+			if err := c.removeWorker(ctx, one, false); err != nil {
+				return nil, err
+			}
+			c.mu.Lock()
+			delete(c.workers, one.Name)
+			c.mu.Unlock()
+			one.quit()
+		}
+	}
+	for _, record := range records {
+		one, err := c.addOne(ctx, record, w)
+		if err != nil {
+			return nil, err
+		}
+		if len(added) > 0 {
+			one.share(added[0])
+		} else { // the others get what this one has
+			w.Processors, w.Memory = one.Processors, one.Memory
+		}
+		added = append(added, one)
+	}
+	for _, one := range added {
+		if err := c.ledger.SetWorker(one.Worker); err != nil {
+			return nil, err
+		}
+	}
+	return added, nil
+}
+
+func (c *Coordinator) addOne(ctx context.Context, record ledger.Worker, asked api.Worker) (*worker, error) {
 	link, err := c.Connect(ctx, record)
 	if err != nil {
 		return nil, err
 	}
 	defer link.Close()
-	now, err := c.measure(ctx, link, &record, w)
+	now, err := c.measure(ctx, link, &record, asked)
 	if err != nil {
-		if old == nil {
+		if c.worker(record.Name) == nil {
 			err = errors.Join(err, clearAll(context.WithoutCancel(ctx), link))
 		}
-		return nil, err
-	}
-	if err := c.ledger.SetWorker(record); err != nil {
 		return nil, err
 	}
 	added := newWorker(c, record)
@@ -132,6 +221,7 @@ func (c *Coordinator) measure(ctx context.Context, link Machine, record *ledger.
 		return now, err
 	}
 	record.Engine, record.Architecture, record.HasProcessors, record.HasMemory = m.ID, m.Architecture, m.Processors, m.Memory
+	record.Images = m.Images
 	record.Processors, record.Memory = offer(m, now)
 	if asked.Processors > 0 {
 		record.Processors = asked.Processors
@@ -140,7 +230,7 @@ func (c *Coordinator) measure(ctx context.Context, link Machine, record *ledger.
 		record.Memory = asked.Memory
 	}
 	if record.Processors > m.Processors || record.Memory > m.Memory {
-		return now, fmt.Errorf("containers on %s can have %d processors and %s of memory, not more", record.Name, m.Processors, megabytes(m.Memory))
+		return now, fmt.Errorf("steps on %s can have %d processors and %s of memory, not more", record.Name, m.Processors, megabytes(m.Memory))
 	}
 	if record.Memory < leastMemory {
 		return now, fmt.Errorf("only %s of memory are free on %s; --memory says how much tugg may use", megabytes(now.Available), record.Name)
@@ -151,7 +241,7 @@ func (c *Coordinator) measure(ctx context.Context, link Machine, record *ledger.
 // measureSpeed fills in how fast the machine is, unless this version of the runner has measured
 // that already.
 func (c *Coordinator) measureSpeed(ctx context.Context, link engine.Engine, record *ledger.Worker) error {
-	program, err := c.Runner(record.Architecture)
+	program, err := c.runnerFor(*record)
 	if err != nil {
 		return err
 	}
@@ -170,11 +260,11 @@ func (c *Coordinator) measureSpeed(ctx context.Context, link engine.Engine, reco
 	defer context.AfterFunc(ctx, func() { conn.Close() })() // a container that hangs does not end by itself
 	text, err := io.ReadAll(conn)
 	if err != nil {
-		return fmt.Errorf("a container on %s does not work: %w", record.Name, err)
+		return fmt.Errorf("the runner on %s does not work: %w", record.Name, err)
 	}
 	speed, err := strconv.ParseFloat(strings.TrimSpace(string(text)), 64)
 	if err != nil {
-		return fmt.Errorf("a container on %s wrote %q instead of its speed", record.Name, text)
+		return fmt.Errorf("the runner on %s wrote %q instead of its speed", record.Name, text)
 	}
 	record.Speed, record.MeasuredBy = speed, by
 	return nil
@@ -182,11 +272,15 @@ func (c *Coordinator) measureSpeed(ctx context.Context, link engine.Engine, reco
 
 // closed keeps new steps away from a worker that has none.
 func (c *Coordinator) closed(w *worker) error {
-	open, err := c.ledger.Active(w.Name)
-	if err != nil {
-		return err
+	busy := false
+	for _, one := range c.together(w) {
+		open, err := c.ledger.Active(one.Name)
+		if err != nil {
+			return err
+		}
+		busy = busy || len(open) > 0
 	}
-	if len(open) > 0 || !w.room.close() {
+	if busy || !w.room.close() {
 		return fmt.Errorf("%s runs a step; wait for its end or cancel it", w.Name)
 	}
 	return nil
@@ -209,7 +303,7 @@ func (c *Coordinator) RemoveWorker(ctx context.Context, name string, lost bool) 
 	c.changing.Lock()
 	defer c.changing.Unlock()
 	w := c.worker(name)
-	if w == nil {
+	if w == nil || w.Beside != "" {
 		return fmt.Errorf("%s is not a worker", name)
 	}
 	if !lost {
@@ -217,14 +311,17 @@ func (c *Coordinator) RemoveWorker(ctx context.Context, name string, lost bool) 
 			return err
 		}
 	}
-	if err := c.removeWorker(ctx, w, lost); err != nil {
-		w.room.open()
-		return err
+	all := c.together(w)
+	for _, one := range slices.Backward(all) { // the one that stands for the machine is the last
+		if err := c.removeWorker(ctx, one, lost); err != nil {
+			w.room.open()
+			return err
+		}
+		c.mu.Lock()
+		delete(c.workers, one.Name)
+		c.mu.Unlock()
+		one.quit()
 	}
-	c.mu.Lock()
-	delete(c.workers, name)
-	c.mu.Unlock()
-	w.quit()
 	c.change(true)
 	return nil
 }
@@ -266,16 +363,27 @@ func clearAll(ctx context.Context, link engine.Engine) error {
 	return nil
 }
 
-// describe says what is known of a worker without asking it.
-func (w *worker) describe() api.Worker {
+// describe says what is known of a machine without asking it.
+func (c *Coordinator) describe(w *worker) api.Worker {
 	a := api.Worker{
-		Name: w.Name, Address: w.Address, Labels: w.Labels, Architecture: w.Architecture, Speed: w.speed(),
+		Name: w.Name, Address: c.at(w), Labels: w.Labels, Architecture: w.Architecture, Speed: w.speed(),
 		Processors: w.Processors, Memory: w.Memory, HasProcessors: w.HasProcessors, HasMemory: w.HasMemory, Steps: []api.Step{},
+		NoContainers: w.OnMac(),
 	}
 	a.Load, _, _ = w.seen(time.Time{})
-	w.state.Lock()
-	a.AwaySince, a.Problem = w.away, w.problem
-	w.state.Unlock()
+	for _, one := range c.together(w) {
+		one.state.Lock()
+		if one.OnMac() {
+			a.Accounts, a.Images = append(a.Accounts, one.Address), one.images
+		}
+		if a.AwaySince.IsZero() && !one.away.IsZero() {
+			a.AwaySince, a.Problem = one.away, one.problem
+			if one != w {
+				a.Problem = "under the account " + one.Address + ": " + one.problem
+			}
+		}
+		one.state.Unlock()
+	}
 	_, running := w.room.use()
 	for _, one := range running {
 		processors := len(one.share.processors)
@@ -292,11 +400,11 @@ func (w *worker) describe() api.Worker {
 
 // Workers lists the workers. With now, each is asked what is used at this moment.
 func (c *Coordinator) Workers(ctx context.Context, now bool) []api.Worker {
-	workers := c.list()
+	workers := slices.DeleteFunc(c.list(), func(w *worker) bool { return w.Beside != "" })
 	all := make([]api.Worker, len(workers))
 	if !now {
 		for i, w := range workers {
-			all[i] = w.describe()
+			all[i] = c.describe(w)
 		}
 		return all
 	}
@@ -304,44 +412,52 @@ func (c *Coordinator) Workers(ctx context.Context, now bool) []api.Worker {
 	defer cancel()
 	var asking sync.WaitGroup
 	for i, w := range workers {
-		asking.Go(func() { all[i] = w.ask(ctx) })
+		asking.Go(func() { all[i] = c.ask(ctx, w) })
 	}
 	asking.Wait()
 	return all
 }
 
-// ask adds to the description of a worker what it answers in time.
-func (w *worker) ask(ctx context.Context) api.Worker {
-	w.look()
-	for w.isLooking() && ctx.Err() == nil {
+// ask adds to the description of a machine what it answers in time.
+func (c *Coordinator) ask(ctx context.Context, w *worker) api.Worker {
+	together := c.together(w)
+	for _, one := range together {
+		one.look()
+	}
+	for slices.ContainsFunc(together, (*worker).isLooking) && ctx.Err() == nil {
 		time.Sleep(20 * time.Millisecond)
 	}
-	a := w.describe()
-	if !a.AwaySince.IsZero() || len(a.Steps) == 0 || ctx.Err() != nil {
-		return a
-	}
-	link, release, err := w.connected(ctx)
-	if err != nil {
-		return a
-	}
-	defer release()
+	a := c.describe(w)
 	_, running := w.room.use()
 	var measuring sync.WaitGroup
 	for i := range a.Steps {
 		at := slices.IndexFunc(running, func(one claim) bool {
 			return one.task.record.ID == a.Steps[i].Task && one.since.Equal(a.Steps[i].Since)
 		})
-		if at < 0 || running[at].attempt == 0 {
+		if at < 0 || running[at].attempt == 0 || running[at].wants == nil {
 			continue
 		}
 		measuring.Go(func() {
-			if use, err := link.Measure(ctx, attemptName(running[at].attempt)); err == nil { // it can have ended, or not begun
+			if use, err := running[at].wants.measure(ctx, running[at].attempt); err == nil { // it can have ended, or not begun
 				a.Steps[i].Now = &api.Use{Processors: use.Processors, Memory: use.Memory}
 			}
 		})
 	}
 	measuring.Wait()
 	return a
+}
+
+// measure says what an attempt uses at this moment, if the worker answers.
+func (w *worker) measure(ctx context.Context, attempt int64) (engine.Use, error) {
+	if _, known, problem := w.seen(time.Time{}); !known {
+		return engine.Use{}, cmp.Or(problem, errors.New("it has not answered"))
+	}
+	link, release, err := w.connected(ctx)
+	if err != nil {
+		return engine.Use{}, err
+	}
+	defer release()
+	return link.Measure(ctx, attemptName(attempt))
 }
 
 func (w *worker) isLooking() bool {

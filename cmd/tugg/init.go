@@ -27,8 +27,8 @@ func (c *command) init(args []string) error {
 		return err
 	}
 	name := filepath.Join(p.Root, project.FileName)
-	if p.Environment.Image != "" {
-		return fmt.Errorf("%s names an image already, and that counts", name)
+	if p.Environment.Known() {
+		return fmt.Errorf("%s names an environment already, and that counts", name)
 	}
 	files, err := p.Files()
 	if err != nil {

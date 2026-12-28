@@ -29,8 +29,10 @@ The file above is enough for `tugg make check`: the command runs as one step tha
 
 | Key | Directories | Belongs to |
 |---|---|---|
-| `caches` | Below the project's directory, like `.mypy_cache`, or a full path in the container | The project. All worktrees of its repository have the same ones |
-| `shared-caches` | A full path in the container | Every project that names the same path |
+| `caches` | Below the project's directory, like `.mypy_cache`, or a full path in the container (on macOS, one in the home directory, like `~/Library/Caches/x`) | The project. All worktrees of its repository have the same ones |
+| `shared-caches` | A full path in the container, or one in the home directory | Every project that names the same path |
+
+**Commands that need macOS** run on a Mac instead of in a container. `system = "macos"` says so, and has [two keys of its own](macos.md#what-a-project-says).
 
 **Planned:** a command can be described as steps, so that they run side by side and on several machines, and one whose files are unchanged keeps its result. The command you type stays the same:
 
@@ -54,7 +56,7 @@ memory = "4GB"
 | `memory` | The most it may use; more is a failure | What earlier runs used, and 2 GB for the first; [a step that needs more](assignment.md#limits-of-one-step) runs again with all there is |
 | `cpus` | The most processors it gets | What is free, as far as it can use them |
 | `timeout` | The longest it may run | 1 hour |
-| `network` | Whether it may use the network | Yes, and tugg watches whether it does |
+| `network` | Whether it may use the network | Yes, and tugg watches whether it does. On macOS: no |
 | `repeatable` | Whether an interrupted step may be run again by itself although it used the network | No |
 | `on` | The labels a worker needs, instead of those at the top | Those at the top |
 | `git` | Whether the files are put in a new Git index first, for commands such as `git diff` or `git ls-files` | Yes, if the image has Git |
@@ -95,10 +97,10 @@ tugg ends with the command's exit code. It ends with 125 when tugg itself could 
 
 ### Adding a worker
 
-`tugg worker add laptop.example.com` is the whole setup, on the machine of the coordinator. It connects, finds the engine, runs a small calculation in a container and shows what tugg may use there. The machine has to have two things, and the command says which one is missing:
+`tugg worker add laptop.example.com` is the whole setup, on the machine of the coordinator. It connects, finds the engine, runs a small calculation and shows what tugg may use there. The machine has to have two things, and the command says which one is missing:
 
 - an SSH server that accepts your key (on a Mac: Remote Login in the system settings), whose key your `ssh` knows already;
-- a running container engine that your account may use, or may use through `sudo` without a password.
+- a running container engine that your account may use, or may use through `sudo` without a password. A Mac with Apple silicon can do without one, if it only runs [steps on macOS](macos.md#what-a-worker-offers).
 
 | Address | Example |
 |---|---|
@@ -114,6 +116,7 @@ What the settings of `ssh` say about a name, such as a port or a key, holds for 
 | `--name nas` | What the worker is called | The host in the address |
 | `--label fast` | A [label](assignment.md#labels); several are separated by commas | None |
 | `--memory 8GB`, `--cpus 6` | What tugg may use | [Most of it](assignment.md#side-by-side-on-one-machine) |
+| `--macos 1` | So many steps can run on macOS at once, on a Mac. Each has [an account of its own](macos.md#what-a-worker-offers), which tugg makes there with your consent | None |
 
 The coordinator connects again by itself after each interruption, so it cannot answer questions. When ssh asks for a password, or whether an unknown machine is the right one, `tugg worker add` offers to run `ssh-copy-id` in your terminal, which puts your public key there. You answer ssh itself, and tugg does not see the password. If you have no key, `ssh-keygen` makes one first. Without a terminal, tugg only says what is wrong. The same machine cannot be added twice under two names.
 

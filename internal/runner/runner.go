@@ -14,11 +14,11 @@ import (
 	"github.com/gotry-io/tugg/internal/pattern"
 )
 
-// Places are the directories the runner works in. Tests use others.
+// Places are the directories the runner works in.
 type Places struct {
-	Work    string // where the step's files are, and where its command starts
-	Store   string // the project's files by checksum; a step can only read it
-	Attempt string // the step, how it ended and what it left
+	Work    string `json:"work"`    // where the step's files are, and where its command starts
+	Store   string `json:"store"`   // the project's files by checksum; a step can only read it
+	Attempt string `json:"attempt"` // the step, how it ended and what it left
 }
 
 // Inside are the places in a container.
@@ -46,6 +46,7 @@ type Step struct {
 	Files   []File   `json:"files,omitempty"`
 	Outputs []string `json:"outputs,omitempty"` // patterns
 	Git     bool     `json:"git,omitempty"`     // put the files in a new Git index, if there is Git
+	Outside []string `json:"outside,omitempty"` // programs that run without the sandbox of a Mac, by their paths
 
 	TimeLimit time.Duration `json:"time_limit"`
 	LogLimit  int64         `json:"log_limit"` // bytes
@@ -75,6 +76,11 @@ func (s *Step) Validate() error {
 	}
 	if s.Dir != "" && !filepath.IsLocal(s.Dir) {
 		return fmt.Errorf("not a directory in the project: %q", s.Dir)
+	}
+	for _, o := range s.Outside {
+		if !path.IsAbs(o) || path.Clean(o) != o || strings.ContainsAny(o, "\"\\\n\x00") {
+			return fmt.Errorf("not the full path of a program: %q", o)
+		}
 	}
 	for _, o := range s.Outputs {
 		if !pattern.Valid(o) {

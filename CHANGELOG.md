@@ -4,8 +4,10 @@ User-visible changes by version. Versions follow [Semantic Versioning](https://s
 
 ## [Unreleased]
 
-- A command that runs out of memory is ended at once. It used to go on for as long as its other processes had work, although it could not succeed any more.
+- Commands that need macOS, such as those that use Xcode. `system = "macos"` in `tugg.toml` asks for it, and `xcode = "27.2"` for a version of Xcode. They run on a Mac with Apple silicon, in the sandbox of macOS and under an account that cannot read your files. `tugg worker add <address> --macos 1` makes that account, after showing how. Such a Mac needs no Docker.
+- `tugg status` and `tugg worker list` say what each machine runs: containers, macOS with which versions of Xcode, or both. A task goes only to machines that have what it needs.
 - The files of Git submodules are sent too. Before, a command did not find them.
+- A command that runs out of memory is ended at once. It used to go on for as long as its other processes had work, although it could not succeed any more.
 - When tugg does not repeat a command because it had used the network, it names what the command had looked up.
 
 ## [0.2.1] - 2026-12-28

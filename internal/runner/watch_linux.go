@@ -14,11 +14,8 @@ import (
 // maxNames bounds the list of names a step has looked up.
 const maxNames = 100
 
-// watch notes what leaves the container from now on. It calls first with the first packet,
-// at once. The function it returns says what was seen.
-//
-// It looks at the network cards. What a step sends to itself does not pass them.
-func watch(first func(Network)) func() Network {
+// watch looks at the network cards. What a step sends to itself does not pass them.
+func (container) watch(_ Step, first func(Network)) func() Network {
 	w := &watcher{first: first}
 	w.mu.Lock()
 	defer w.mu.Unlock()

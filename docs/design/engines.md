@@ -1,6 +1,6 @@
 # Engines
 
-An engine runs attempts on a worker. tugg knows engines through the operations below and nothing else. Docker is the one there is.
+An engine runs attempts on a worker. tugg knows engines through the operations below and nothing else. There are two: Docker, and the sandbox of macOS.
 
 ## Which one a step gets
 
@@ -9,20 +9,20 @@ The project says what it needs, and never names an engine. The coordinator looks
 | A step needs | `tugg.toml` | It runs in | State |
 |---|---|---|---|
 | Linux, as nearly all do | Nothing | A container, with Docker | Built |
-| Xcode or Apple's SDK | `system = "macos"` | [The sandbox of a Mac](macos.md) | Agreed |
+| Xcode or Apple's SDK | `system = "macos"` | [The sandbox of a Mac](macos.md) | Built |
 | A Docker of its own, or a macOS that it may change | `containers = true`, or `system = "macos"` with an `image` | [A virtual machine](virtual-machines.md) | Proposed, for when a project needs it |
 
-A worker is a machine, not an engine. A Mac can offer a container and the sandbox, and both take from the one amount of memory that its owner gives.
+A worker is a machine, not an engine. A Mac can offer containers and the sandbox, and both take from the one amount of memory that its owner gives. `tugg worker add` finds out [what a machine offers](macos.md#what-a-worker-offers), and `tugg status` shows it.
 
 ## Operations
 
 | Operation | What it does |
 |---|---|
-| `Describe` | Processor architecture, processors and memory available to containers, and an ID by which the same engine is recognized |
-| `Resolve` | Finds the checksum an image's tag stands for, makes sure the worker has that image, and says as which user its commands run. A login for the registry comes with the request and is not kept |
+| `Describe` | Processor architecture, processors and memory available to steps, an ID by which the same engine is recognized, and the images that are a part of the machine: on a Mac, its macOS and each Xcode |
+| `Resolve` | Finds the exact image that a name stands for, such as the checksum of a tag, makes sure the worker has it, and says as which user its commands run. A login for the registry comes with the request and is not kept |
 | `Import` | Makes an environment that holds one executable, the runner |
 | `Talk` | Starts a short container and connects to its input and output, for sending and receiving files |
-| `Begin` | Starts an attempt: environment, command, limits, network, volumes. It goes on without a connection. The command starts as root, and the runner changes to the image's user |
+| `Begin` | Starts an attempt: environment, command, limits, network, volumes. It goes on without a connection. In a container the command starts as root, and the runner changes to the image's user |
 | `Follow` | The log from a given position, then that the attempt has ended |
 | `OutOfMemory` | Whether the memory limit ended a process of an attempt, for kernels that do not tell the runner |
 | `Measure` | The processors and the memory that an attempt uses at this moment |
@@ -37,7 +37,7 @@ An environment is made by running a command and keeping what it leaves. There is
 
 ## What every engine has to hold
 
-These are tests in `internal/engine/enginetest`. An engine that does not pass them all is not used. They run with the real runner. `make check` tests all but the shutdown and the power cut. `make inside` tests those, and all the others once more, with an engine inside a container: a new installation, which can store images in another way than the one on your machine. That is as close as it gets without pulling a plug: what the kernel had not yet written to the disk is not lost.
+These are tests in `internal/engine/enginetest`. An engine that does not pass them all is not used. They run with the real runner. `make check` tests Docker, but for the shutdown and the power cut. `make inside` tests those, and all the others once more, with an engine inside a container: a new installation, which can store images in another way than the one on your machine. That is as close as it gets without pulling a plug: what the kernel had not yet written to the disk is not lost. The sandbox is tested where `TUGG_TEST_MAC` names [an account of tugg's](macos.md#what-a-worker-offers) on a Mac, such as `tugg@mac.example.com`.
 
 1. An attempt that did not run to its end leaves no record of an ending, whether tugg ended it, the engine was shut down or the power failed.
 2. A record that exists survives all of these.
@@ -45,10 +45,11 @@ These are tests in `internal/engine/enginetest`. An engine that does not pass th
 4. An attempt goes on without a connection. Afterwards its log is complete, without gaps or repeats.
 5. The runner starts in every image, also in one without a shell, and can read how often the memory limit ended a process.
 6. Files arrive with their contents and executable bits, and are newer than everything in the environment.
-7. The runner can see every packet that leaves the container, and none that stays inside. With the network turned off, none leaves.
+7. The runner can see every packet that leaves the container, and none that stays inside. Where it cannot, as on a Mac, a step that has the network counts as having used it. With the network turned off, nothing leaves.
 8. The attempt sees no files of the machine, and not the engine's socket. The project's store is read-only for it.
 9. What `Keep` makes contains all files the attempt left, and starting from it twice gives two separate copies.
 10. `List` finds everything tugg has placed, and after `Remove` it is gone. It says so of an environment from which nothing can begin any more, such as an image whose name somebody took away. An environment can be removed before those that were made from it, and they still work.
+11. A step finds nothing that another one has left, neither files nor processes, but for its caches. These are the same for each step of the project that comes later, also after one that was ended by force.
 
 ## What does not cross the boundary
 
@@ -63,7 +64,11 @@ Names of containers and images, the engine's own codes and its error texts stay 
 - cgroup version 1, which older systems have, works too. Kernels before 4.13 do not count what the memory limit ended. There the runner says that it is not sure when a command seems to have succeeded, and Docker is asked, which notices it. If the container is gone by then, the step counts as interrupted. Docker supports version 1 until May 2029.
 - Steps get a quarter of the usual claim on processors, so that the owner's containers come first.
 
-It passes all tests with Docker 29.10.2, and with Docker 24.0.2 on Linux 4.4 with cgroup version 1, December 2026. `TUGG_TEST_THROUGH` lets the tests run with the Docker of another machine.
+Docker passes all tests in version 29.10.2, and in version 24.0.2 on Linux 4.4 with cgroup version 1, December 2026. `TUGG_TEST_THROUGH` lets the tests run with the Docker of another machine.
+
+## The sandbox of macOS
+
+There is no engine on the Mac to talk to. The [runner](runner.md) for macOS does its part: the coordinator starts it over SSH for each operation, sends a line of JSON and gets one back. Everything else is in [macos.md](macos.md).
 
 ## Other engines
 

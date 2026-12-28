@@ -201,12 +201,23 @@ func TestCollect(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	files, missing, err := collect(p, []string{"dist/**", "dist/a", "report", "nothing/*.x", "none"})
+	if err := errors.Join(os.Mkdir(filepath.Join(p.Store, "ab"), 0o755), os.WriteFile(filepath.Join(p.Store, "ab", "x"), nil, 0o600), os.Symlink(p.Store, filepath.Join(p.Work, "link"))); err != nil {
+		t.Fatal(err)
+	}
+	everywhere := func(string) bool { return true }
+	within := func(path string) bool { return !strings.HasSuffix(path, "/store/ab") }
+	if files, _, err := collect(p, []string{"link/ab/*"}, everywhere); err != nil || len(files) != 1 {
+		t.Errorf("behind a link that leads out, it kept %+v, %v", files, err)
+	}
+	if files, _, err := collect(p, []string{"link/ab/*"}, within); err == nil {
+		t.Errorf("behind a link to what is not the step's, it kept %+v", files)
+	}
+	files, missing, err := collect(p, []string{"dist/**", "dist/a", "report", "nothing/*.x", "none"}, within)
 	if err != nil || !slices.Equal(missing, []string{"nothing/*.x", "none"}) {
 		t.Fatalf("missing are %v, %v", missing, err)
 	}
-	if all, _, err := collect(p, []string{"**"}); err != nil || len(all) != 4 {
-		t.Errorf("all files are %+v, %v; want 4, without those of Git", all, err)
+	if all, _, err := collect(p, []string{"**"}, everywhere); err != nil || len(all) != 5 {
+		t.Errorf("all files are %+v, %v; want 5, without those of Git", all, err)
 	}
 	if err := writeJSON(p.ending(), Ending{Outputs: files}); err != nil {
 		t.Fatal(err)

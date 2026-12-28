@@ -342,7 +342,7 @@ func away(t *testing.T, dir string) *Coordinator {
 	c, err := Open(Options{
 		Dir:     dir,
 		Connect: func(context.Context, ledger.Worker) (Machine, error) { return nil, errors.New("nobody is there") },
-		Runner:  func(string) ([]byte, error) { return []byte("a program"), nil },
+		Runner:  func(string, string) ([]byte, error) { return []byte("a program"), nil },
 	})
 	if err != nil {
 		t.Fatal(err)

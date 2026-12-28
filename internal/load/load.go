@@ -10,7 +10,7 @@ import (
 )
 
 // A Load is what is free on a machine. On a Mac, containers run in a virtual machine with
-// memory of its own, so Available is not known there.
+// memory of its own, so for them Available is not known there.
 type Load struct {
 	Processors int     `json:"processors,omitempty"` // that the machine has; zero if nothing is known
 	Idle       float64 `json:"idle,omitempty"`       // of them
@@ -21,6 +21,10 @@ type Load struct {
 const Script = `if [ -r /proc/stat ]; then a=$(head -n 1 /proc/stat); sleep 0.5; ` +
 	`echo linux $(grep -c ^processor /proc/cpuinfo) $(grep MemAvailable /proc/meminfo) $a $(head -n 1 /proc/stat); ` +
 	`else echo mac $(sysctl -n hw.ncpu) $(top -l 2 -s 0 -n 0 | grep "CPU usage" | tail -n 1); fi`
+
+// MacScript is for steps that run on a Mac itself. The kernel says how much of the memory it could
+// give to programs, in percent.
+const MacScript = `echo mac-itself $(sysctl -n hw.ncpu kern.memorystatus_level hw.memsize) $(top -l 2 -s 0 -n 0 | grep "CPU usage" | tail -n 1)`
 
 // Here reads the load of this machine.
 func Here(ctx context.Context) (Load, error) {
@@ -55,6 +59,17 @@ func Parse(line string) Load {
 			return Load{}
 		}
 		l.Idle = idle * float64(n)
+	case "mac-itself":
+		if len(f) < 5 {
+			return Load{}
+		}
+		percent, err1 := strconv.ParseInt(f[2], 10, 64)
+		memory, err2 := strconv.ParseInt(f[3], 10, 64)
+		if err1 != nil || err2 != nil || percent < 0 || percent > 100 {
+			return Load{}
+		}
+		l.Available = memory / 100 * percent
+		fallthrough
 	case "mac":
 		// CPU usage: 3.44% user, 5.12% sys, 91.42% idle
 		if f[len(f)-1] != "idle" {

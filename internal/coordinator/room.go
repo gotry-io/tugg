@@ -23,6 +23,7 @@ type room struct {
 	queue      []*claim
 	running    []*claim
 	shut       bool // nobody can choose this worker
+	accounts   int  // of a Mac, for steps on its own system
 }
 
 // What is set aside for a step that never ran: enough for most, and so little that several of them
@@ -233,6 +234,56 @@ func (r *room) when(n need, ahead []*claim) time.Duration {
 		}
 	}
 	return max(last+before, time.Second) // not all of them at once, so those before it end first
+}
+
+// freeAccounts is how many accounts of a Mac no step has, or has chosen.
+func (r *room) freeAccounts() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	taken := map[*worker]bool{}
+	for _, c := range slices.Concat(r.coming, r.queue, r.running) {
+		if c.wants != nil && c.wants.OnMac() {
+			taken[c.wants] = true
+		}
+	}
+	return max(0, r.accounts-len(taken))
+}
+
+// first returns those of the claims that came earlier which get their part of this room first. A
+// step for the Mac itself needs an account as well. While there is none for it, it keeps nobody
+// from the memory. free is how many accounts are left after them.
+func (r *room) first(before []*claim) (ahead []*claim, free int) {
+	free = r.freeAccounts()
+	for _, b := range before {
+		if b.wants == nil || b.wants.room != r {
+			continue
+		}
+		if b.wants.OnMac() {
+			if free == 0 {
+				continue
+			}
+			free--
+		}
+		ahead = append(ahead, b)
+	}
+	return ahead, free
+}
+
+// turn says how long it takes until a Mac's account is free, which runs one step at a time.
+func (r *room) turn(w *worker, ahead []*claim) (wait time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, c := range slices.Concat(ahead, r.coming, r.queue) {
+		if c.wants == w {
+			wait += max(c.takes, time.Second)
+		}
+	}
+	for _, c := range r.running {
+		if c.wants == w {
+			wait += c.left()
+		}
+	}
+	return wait
 }
 
 // use says how much memory is free, and what runs, the oldest first.
