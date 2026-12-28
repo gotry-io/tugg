@@ -36,9 +36,11 @@ type machine struct {
 	ended   map[string]chan struct{}
 	items   []engine.Item // what is there from before
 	removed []engine.Item
-	offline bool // it reaches no registry
-	asked   int  // for an image
-	taken   int  // how often somebody removes the image before an attempt begins
+	offline bool          // it reaches no registry
+	asked   int           // for an image
+	taken   int           // how often somebody removes the image before an attempt begins
+	missed  bool          // an attempt has not found it
+	again   chan struct{} // if there is one, the image comes again when it is closed
 	speed   float64
 	paced   int              // how often that was measured
 	hangs   bool             // instead of measuring it
@@ -110,6 +112,11 @@ func (m *machine) Describe(context.Context) (engine.Machine, error) {
 func (m *machine) Resolve(_ context.Context, name string) (engine.Image, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if again := m.again; again != nil && m.missed {
+		m.mu.Unlock()
+		<-again
+		m.mu.Lock()
+	}
 	if m.asked++; m.offline {
 		return engine.Image{}, errors.New("403 Forbidden")
 	}
@@ -230,6 +237,7 @@ func (m *machine) Begin(_ context.Context, a engine.Attempt) error {
 	defer m.mu.Unlock()
 	if m.taken > 0 {
 		m.taken--
+		m.missed = true
 		return engine.ErrUnknown
 	}
 	if m.ended[a.ID] == nil {
@@ -308,6 +316,11 @@ func submit(t *testing.T, c *Coordinator, key string, s api.Settings) int64 {
 		t.Fatal(err)
 	}
 	return task.ID
+}
+
+func waitsFor(c *Coordinator, id int64) string {
+	task, _ := c.ledger.Task(id)
+	return task.Waits
 }
 
 func added(t *testing.T, c *Coordinator, w api.Worker) api.Worker {

@@ -427,7 +427,13 @@ func (r *room) has(c *claim) int64 {
 }
 
 // release gives back what a claim has, or takes it out of the queue. A second time has no effect.
-func (r *room) release(c *claim) {
+func (r *room) release(c *claim) { r.giveBack(c, false) }
+
+// pause gives back what a step has whose attempt is over, and keeps its place, because the next attempt can
+// follow. An account that seemed free in between would get another step.
+func (r *room) pause(c *claim) { r.giveBack(c, true) }
+
+func (r *room) giveBack(c *claim, comes bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if slices.Contains(r.running, c) {
@@ -436,6 +442,9 @@ func (r *room) release(c *claim) {
 		}
 	}
 	r.coming, r.queue, r.running = without(r.coming, c), without(r.queue, c), without(r.running, c)
+	if c.share, c.limit, c.held, c.begun, c.unsure = (share{}), 0, 0, false, false; comes {
+		r.coming = append(r.coming, c)
+	}
 	r.serve()
 	r.keepDivided()
 }

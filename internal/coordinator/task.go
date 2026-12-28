@@ -446,7 +446,7 @@ func (p plan) noMemory(had int64) error {
 	return fmt.Errorf("%s ran out of memory with %s, because other steps had the rest%s", what, megabytes(had), how)
 }
 
-// finish runs a step until there is a result.
+// finish runs a step until there is a result. The step keeps its place on the worker until its claim is released.
 func (t *task) finish(p plan) (*runner.Ending, error) {
 	p.step.Files = slices.Clone(p.step.Files)
 	var made *runner.Ending
@@ -500,7 +500,7 @@ func (t *task) finish(p plan) (*runner.Ending, error) {
 			}
 		}
 		made, err = t.attempt(p, a, v.again)
-		room.release(p.claim)
+		room.pause(p.claim)
 		t.c.change(false)
 		if err != nil {
 			return nil, err

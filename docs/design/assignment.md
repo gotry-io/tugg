@@ -84,7 +84,7 @@ One worker runs several steps at once when they fit. There is no fixed number of
 | Processors for all steps | The owner, per worker | The next step waits |
 | Number of steps | 16 | The next step waits. It guards against a flood of tiny ones |
 
-On a Mac there is a fourth for steps on macOS: [each account](macos.md#what-a-worker-offers) runs one at a time. A step that waits for an account keeps nobody from the memory meanwhile.
+On a Mac there is a fourth for steps on macOS: [each account](macos.md#what-a-worker-offers) runs one at a time. A step that waits for an account keeps nobody from the memory meanwhile. One that runs again after an interruption keeps its account, also while its environment is made once more.
 
 `tugg worker add` takes three quarters of the memory and all processors but one, counted from what the container engine has, unless `--memory` and `--cpus` say something else. Where the owner's programs leave less than that, it takes nine tenths of the memory that is available. For a Mac that also runs steps on macOS, it takes three quarters of what the Mac has, or what `--memory` says, and all steps share that. Its containers together get at most three quarters of what their engine has.
 

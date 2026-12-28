@@ -4,6 +4,8 @@ User-visible changes by version. Versions follow [Semantic Versioning](https://s
 
 ## [Unreleased]
 
+- When a command on macOS was interrupted and ran again, another one could take its account in between, so that both ran under it. The account now stays with the command.
+
 ## [0.3.1] - 2026-12-28
 
 - Programs that choose their size by the memory they find at their start, such as Node.js and Java, find that of the machine, unless `memory` in `tugg.toml` says what the command has. Before, they found what tugg lent to the command at that moment, so a type check could end with "JavaScript heap out of memory" although there was enough.

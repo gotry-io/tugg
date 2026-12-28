@@ -3,6 +3,7 @@ package coordinator
 import (
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -241,4 +242,51 @@ func TestAMacWithoutDocker(t *testing.T) {
 	if end, _ := outcome(t, c, submitFor(t, c, "3", engine.MacOS, "macos")); end.State != api.Unable || !strings.Contains(end.Reason, "--macos") {
 		t.Errorf("without an account, it ended as %+v", end)
 	}
+}
+
+// An account has one step at a time. A step that has to begin again keeps its place, also while its
+// environment is made once more. Otherwise another one would run beside it.
+func TestAStepThatBeginsAgainKeepsItsPlace(t *testing.T) {
+	t.Parallel()
+	// loses has a machine lose the environment of the first step, and get it again only when again is called.
+	loses := func(m *machine) (again func()) {
+		closed := make(chan struct{})
+		m.set(func() { m.taken, m.again = 1, closed })
+		return sync.OnceFunc(func() { close(closed) })
+	}
+	lost := func(m *machine) func() bool {
+		return func() (is bool) { m.set(func() { is = m.missed }); return is }
+	}
+	succeeds := func(t *testing.T, c *Coordinator, m *machine, id int64) {
+		t.Helper()
+		eventually(t, "it runs", func() bool { return m.runs() == 1 })
+		m.end()
+		if end, said := outcome(t, c, id); end.State != api.Succeeded {
+			t.Errorf("it ended as %+v: %s", end, said)
+		}
+	}
+
+	t.Run("under an account", func(t *testing.T) {
+		t.Parallel()
+		h := house{}
+		h.add(t, "mac", 8, 16)
+		account := h.addAccount(t, "tugg@mac")
+		again := loses(account)
+		c := h.open(t, t.TempDir())
+		defer c.Close()
+		defer again()
+		added(t, c, api.Worker{Name: "mac", Address: "mac", Accounts: []string{"tugg@mac"}})
+		one := submitFor(t, c, "1", engine.MacOS, "macos")
+		eventually(t, "the environment has disappeared", lost(account))
+		two := submitFor(t, c, "2", engine.MacOS, "macos")
+		eventually(t, "the second waits", func() bool {
+			if waitsFor(c, two) == "Preparing on mac." {
+				t.Fatal("it has the account of the first")
+			}
+			return waitsFor(c, two) == "Waiting for other steps on mac."
+		})
+		again()
+		succeeds(t, c, account, one)
+		succeeds(t, c, account, two)
+	})
 }
