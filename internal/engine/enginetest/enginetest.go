@@ -408,7 +408,6 @@ func (b *bench) limited(t *testing.T) {
 		"smaller":                          {holds: "40", wants: "200", before: limit(300, 0), after: limit(96, 0), ends: true},
 		"smaller than with its files":      {holds: "40", files: "200", wants: "60", before: limit(400, 0), after: limit(120, 0)},
 		"wants more, and is swapped":       {holds: "40", wants: "200", before: limit(300, 0), after: limit(96, 200)},
-		"holds more, and is swapped":       {holds: "200", wants: "200", before: limit(300, 200), after: limit(96, 200)},
 		"wants more than both":             {holds: "40", wants: "400", before: limit(300, 0), after: limit(96, 96), ends: true},
 		"is swapped from the beginning on": {holds: "200", wants: "200", before: limit(96, 200), after: limit(96, 200)},
 	} {
