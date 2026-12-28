@@ -51,7 +51,7 @@ memory = "4GB"
 | `inputs` | The files the step sees | All files of the project |
 | `outputs` | Files to bring back into the project after a success | None |
 | `needs` | Steps that come first; their outputs are visible | None |
-| `memory` | The most it may use; more is a failure | Set aside from what earlier runs used; the first run on a worker has it to itself |
+| `memory` | The most it may use; more is a failure | What earlier runs used, and 2 GB for the first; [a step that needs more](assignment.md#limits-of-one-step) runs again with all there is |
 | `cpus` | The most processors it gets | What is free, as far as it can use them |
 | `timeout` | The longest it may run | 1 hour |
 | `network` | Whether it may use the network | Yes, and tugg watches whether it does |

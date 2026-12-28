@@ -418,7 +418,7 @@ func judgeAttempts(all []ledger.Attempt, p plan) (verdict, error) {
 		return verdict{again: e.Damaged, why: "Files on the worker were damaged. They are sent again."}, nil
 	case e.Memory > 0 && p.settings.Memory == 0 && last.Memory < p.worker.Memory: // the limit was a guess of tugg's, and says nothing about the command
 		if e.Network.Used() && !p.repeatable {
-			return verdict{}, unable{fmt.Errorf("it needed more than the %s of memory that tugg had set aside for it, as much as earlier runs had used, and was ended %s. It may have changed something there; run it again if that does no harm, and it gets %s",
+			return verdict{}, unable{fmt.Errorf("it needed more than the %s of memory that tugg had set aside for it, and was ended %s. It may have changed something there; run it again if that does no harm, and it gets %s. The setting memory in tugg.toml gives a command more from the beginning",
 				megabytes(last.Memory), usedNetwork(e.Network), megabytes(p.worker.Memory))}
 		}
 		return verdict{everything: true, why: fmt.Sprintf("It needed more than %s of memory, and runs again with %s.", megabytes(last.Memory), megabytes(p.worker.Memory))}, nil

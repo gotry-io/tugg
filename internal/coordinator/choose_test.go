@@ -686,7 +686,7 @@ func TestOptions(t *testing.T) {
 		}
 	}
 	// Nothing is known but how strong they are, and everything has to be installed.
-	if o := get(); takes(o["fast"]) != usualRun || takes(o["slow"]) != 16*usualRun || o["fast"].prepare != 2*usualInstall || o["fast"].warm || o["fast"].need != (need{}) {
+	if o := get(); takes(o["fast"]) != usualRun || takes(o["slow"]) != 16*usualRun || o["fast"].prepare != 2*usualInstall || o["fast"].warm || o["fast"].need != (need{usualMemory, 1}) {
 		t.Errorf("without a measurement: %+v", o)
 	}
 	// What one has measured says something about the other: a quarter of the speed, and half of
@@ -706,8 +706,9 @@ func TestOptions(t *testing.T) {
 	if f, s := o["fast"], o["slow"]; !f.warm || s.warm || takes(f) != 10*time.Second || takes(s) != 80*time.Second || f.prepare != usualInstall || s.prepare != 32*time.Second+usualInstall {
 		t.Errorf("with a measurement: %+v", o)
 	}
-	// It is known how much memory it takes where it has run, with the caches it has there.
-	if f, s := o["fast"].need, o["slow"].need; f.memory == 0 || s.memory != 0 || f.processors != 4 || s.processors != 4 {
+	// It is known how much memory it takes where it has run, with the caches it has there. Filling
+	// them elsewhere can take more.
+	if f, s := o["fast"].need, o["slow"].need; f.memory >= usualMemory || s.memory != usualMemory || f.processors != 4 || s.processors != 4 {
 		t.Errorf("with a measurement, they need %+v and %+v", f, s)
 	}
 	// A step that needs more than one worker has goes to the one that has it.
@@ -715,6 +716,28 @@ func TestOptions(t *testing.T) {
 	if o := get(); len(o) != 1 || o["fast"].w == nil {
 		t.Errorf("with much memory: %+v", o)
 	}
+	// So does one that has run out of all that another one gives.
+	one.request.Command = "large"
+	if o := get(); len(o) != 2 {
+		t.Errorf("a command that never ran has %+v", o)
+	}
+	a, err := c.ledger.NewAttempt(ledger.Attempt{Task: record.ID, Project: r.Project, Name: "run: large", Worker: "slow", Memory: 4 << 30}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.ledger.EndAttempt(a.ID, ledger.Done, &runner.Ending{Memory: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if o := get(); len(o) != 1 || o["fast"].need.memory != 0 {
+		t.Errorf("after it ran out of memory: %+v", o)
+	}
+	// One that never ran does not go where it gets less than usual.
+	one.request.Command = "new"
+	c.workers["slow"].Memory = 1 << 30
+	if o := get(); len(o) != 1 || o["fast"].w == nil {
+		t.Errorf("with a worker that has little memory: %+v", o)
+	}
+	c.workers["slow"].Memory = 4 << 30
 	one.request.Settings.On = []string{"home", "amd64"}
 	if o := get(); len(o) != 1 || o["slow"].w == nil {
 		t.Errorf("with labels: %+v", o)
@@ -816,7 +839,7 @@ func TestAWorkerThatIsTakenMeanwhile(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(t, "it installs", func() bool { return one.runs() == 1 })
-	second := submit(t, c, "b", api.Settings{})
+	second := submit(t, c, "b", api.Settings{Memory: c.Workers(t.Context(), false)[0].Memory}) // so it has to wait for the first
 	time.Sleep(lookEvery)
 	one.set(func() { one.load.Available, one.load.Idle = 100<<20, 0 })
 	one.end()

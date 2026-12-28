@@ -31,7 +31,7 @@ A look costs a line of text over the connection that is there anyway, and half a
 
 ## Choosing a machine
 
-**Leave out** the workers without the labels, those that give less memory than the command needs while another one gives enough, those that do not answer, and those that could not get the image of the environment in the last 10 minutes while another one may.
+**Leave out** the workers without the labels, those that give less memory than the command needs, or no more than it has run out of, while another one gives more, those that do not answer, and those that could not get the image of the environment in the last 10 minutes while another one may.
 
 **Estimate** for each of the others when the command would be done:
 
@@ -84,7 +84,9 @@ One worker runs several steps at once when they fit. There is no fixed number of
 
 `tugg worker add` takes three quarters of the memory and all processors but one, counted from what the container engine has, unless `--memory` and `--cpus` say something else. Where the owner's programs leave less than that, it takes nine tenths of the memory that is available.
 
-What these parts weigh, measured with the checks of a Go project of 3,658 files on a laptop with 8 processors:
+**The 2 GB for a step that never ran** are a compromise. All the worker's memory would be enough for more steps, and nothing else could run meanwhile; people and AI agents give many commands that differ a little, and each of them runs for the first time. Of 13 steps of two real projects, 11 held at most 600 MB, and two about 4 GB: all checks of a large project, and building a program in Rust. Such a command runs twice the first time, or gets its `memory` in `tugg.toml`. Others set aside less: HTCondor 128 MB and one processor, Nomad 300 MB, BuildBuddy 400 MB until it has measured the use. (Source and documentation, read in December 2026.)
+
+What the parts of a check weigh, measured with the checks of a Go project of 3,658 files on a laptop with 8 processors:
 
 | Compiler cache | Processors | Duration | Processor time | Busy on average |
 |---|---|---|---|---|
@@ -98,8 +100,8 @@ What these parts weigh, measured with the checks of a Go project of 3,658 files 
 - Half the processors made it 1.5 times as long, not twice.
 - Two steps that each keep most processors busy were done after 58 seconds side by side. One after the other takes 48.
 
-- **Memory** set aside for a step is the highest use measured, plus a fifth. The first run on each worker gets all of it, since the caches are empty there: filling them can take several times as much as using them. If a step exceeds a measured amount, it runs again with more. If it exceeds the limit its project declares, it has failed.
-- **Processors** set aside for a step are those it kept busy in earlier runs. One that waits for a clock or a server hardly counts.
+- **Memory** set aside for a step is the highest use measured, plus a fifth. One that never ran gets 2 GB. One that ran only on other workers gets 2 GB at least, since its caches are empty here, and filling them can take more than using them. If a step exceeds what tugg has set aside, it runs again with all the worker offers. If it exceeds the limit its project declares, it has failed.
+- **Processors** set aside for a step are those it kept busy in earlier runs. One that waits for a clock or a server hardly counts. One that never ran has one set aside.
 - **Idle processors are used.** A step also gets those that nobody has when it starts, unless `cpus` limits it. A later step gets them as well, and then both use them.
 - **Inside a step** there is often more: a test runner starts as many processes as it sees processors. A step therefore sees only the processors it was given. With Docker this takes a set of processors; a limit on processor time leaves tools seeing all of them.
 - **A small step does not pass** a large one that waits for the same worker, so a large one is not kept waiting for good.
@@ -110,7 +112,7 @@ Every step has limits, set or not, so that a mistake in one cannot take the mach
 
 | Limit | Without a setting | When it is reached |
 |---|---|---|
-| Memory | The amount set aside for it; the first run on a worker: all it offers | Ended, and run again with all the worker offers. If it had used the network, it is not repeated: tugg says so and ends with 125, because the amount was its own guess. With `memory` set, or when it had all there is, it has failed |
+| Memory | The amount set aside for it | Ended, and run again with all the worker offers. If it had used the network, it is not repeated: tugg says so and ends with 125, because the amount was its own guess. With `memory` set, or when it had all there is, it has failed |
 | Processors | Those it was given | It gets slower |
 | Time | 1 hour | Failed |
 | Processes | 4,096 | Starting another one fails inside the step |

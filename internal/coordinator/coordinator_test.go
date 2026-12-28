@@ -126,12 +126,13 @@ func TestExpect(t *testing.T) {
 		cpus   int
 		want   need
 	}{
-		"unknown":               {nil, 0, 0, need{}},
+		"unknown":               {nil, 0, 0, need{2 << 30, 1}},
 		"unknown, declared":     {nil, 6 << 30, 3, need{6 << 30, 3}},
 		"measured":              {[]ledger.Attempt{run(1000, 5000, 3.2, 0, 0), run(500, 900, 1, 0, 0)}, 0, 0, need{(1200 + 256) << 20, 4}},
 		"small":                 {[]ledger.Attempt{run(2, 5, 0.1, 0, 0)}, 0, 0, need{256 << 20, 1}},
 		"used the network":      {[]ledger.Attempt{run(1000, 5000, 1, 0, 9)}, 0, 0, need{6000 << 20, 1}},
-		"ran out of memory":     {[]ledger.Attempt{run(1000, 1000, 1, 1, 0)}, 0, 0, need{}},
+		"ran out of memory":     {[]ledger.Attempt{run(1000, 1000, 1.5, 1, 0), run(500, 500, 1, 0, 0)}, 0, 0, need{0, 2}},
+		"measured after that":   {[]ledger.Attempt{run(3000, 5000, 3.2, 0, 0), run(2000, 2048, 1, 1, 0)}, 0, 0, need{(3600 + 256) << 20, 4}},
 		"fewer than declared":   {[]ledger.Attempt{run(1000, 2000, 1.5, 0, 0)}, 6 << 30, 8, need{6 << 30, 2}},
 		"not more than allowed": {[]ledger.Attempt{run(1000, 2000, 7, 0, 0)}, 0, 2, need{(1200 + 256) << 20, 2}},
 	} {
@@ -159,7 +160,7 @@ func TestRoom(t *testing.T) {
 		!slices.Equal(b.share.processors, []int{2}) || !slices.Equal(b.share.spare, []int{3}) {
 		t.Errorf("got %+v and %+v", a.share, b.share)
 	}
-	// A step that nobody has measured waits until it is alone. A small one behind it does not
+	// A step that needs an unknown amount waits until it is alone. A small one behind it does not
 	// pass it.
 	order := make(chan string, 2)
 	all := &claim{}

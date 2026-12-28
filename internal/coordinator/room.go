@@ -1,6 +1,7 @@
 package coordinator
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"math"
@@ -24,8 +25,15 @@ type room struct {
 	shut       bool // nobody can choose this worker
 }
 
-// A need is what a step asks for. Zero memory stands for all of it: nobody knows yet what the
-// step uses.
+// What is set aside for a step that never ran: enough for most, and so little that several of them
+// run side by side. It also gets the processors that nobody else has.
+const (
+	usualMemory     = 2 << 30
+	usualProcessors = 1
+)
+
+// A need is what a step asks for. Zero memory stands for all of it: the step has run out of what it
+// had, and nobody knows how much it uses.
 type need struct {
 	memory     int64
 	processors int // zero stands for all
@@ -237,7 +245,7 @@ func (r *room) use() (free int64, running []claim) {
 	return r.memory, running
 }
 
-// expect says what a step needs, from what its last runs used.
+// expect says what a step needs, from what its last runs used, the newest first.
 func expect(runs []ledger.Attempt, declaredMemory int64, declaredCPUs int) need {
 	n := need{memory: declaredMemory, processors: declaredCPUs}
 	var held, peak int64
@@ -247,14 +255,11 @@ func expect(runs []ledger.Attempt, declaredMemory int64, declaredCPUs int) need 
 		u := a.Ending.Usage
 		held, peak, busy = max(held, u.Held), max(peak, u.Peak), max(busy, u.Processors)
 		network = network || a.Ending.Network.Used()
-		if a.Ending.Memory > 0 {
-			return n // it needed more than it had, and nobody knows how much
-		}
 	}
 	if len(runs) == 0 {
-		return n
+		return need{memory: cmp.Or(n.memory, usualMemory), processors: cmp.Or(n.processors, usualProcessors)}
 	}
-	if n.memory == 0 && peak > 0 {
+	if n.memory == 0 && peak > 0 && runs[0].Ending.Memory == 0 {
 		// The highest use counts files that the kernel keeps in memory and could give up. The
 		// other number does not, but may have missed a short moment. A step that used the
 		// network is not run again when it runs out, so it gets the larger amount.
@@ -270,11 +275,11 @@ func expect(runs []ledger.Attempt, declaredMemory int64, declaredCPUs int) need 
 	return n
 }
 
-// on is the need on a worker. If the step has not run there, its caches are empty and nobody knows
-// how much memory it takes to fill them, unless its project says how much it may use.
+// on is the need on a worker. If the step has not run there, its caches are empty, and filling them
+// can take more memory than using them.
 func (n need) on(ranHere bool, declaredMemory int64) need {
-	if !ranHere && declaredMemory == 0 {
-		n.memory = 0
+	if !ranHere && declaredMemory == 0 && n.memory > 0 {
+		n.memory = max(n.memory, usualMemory)
 	}
 	return n
 }

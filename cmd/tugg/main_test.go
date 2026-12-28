@@ -503,7 +503,7 @@ func TestLabelsAndStatus(t *testing.T) {
 	p.expect(unfinished, []string{"cannot be the name or a label"}, "worker", "add", "local", "--label", "a b")
 	p.expect(unfinished, []string{"is the name of the worker at local"}, "worker", "add", "worker.example.com", "--name", "local")
 
-	// Both processors are taken, so the second one waits, and says for what.
+	// All the memory is taken, so the second one waits, and says for what.
 	first, second := p.command("sh", "-c", "echo began; while [ ! -e /cache/go-on ]; do :; done"), p.command("echo", "second")
 	if err := first.Start(); err != nil {
 		t.Fatal(err)
@@ -513,8 +513,8 @@ func TestLabelsAndStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.waitFor("6", "Waiting for other steps on local.")
-	out := p.expect(0, []string{"2 of 2", "1.0 of 1.0 GB", "Task 6: Waiting for other steps on local.", "running the command"}, "status")
-	if !regexp.MustCompile(`local +5 +.*[012]\.[0-9] / 2 +0\.0 / 1\.0 GB`).MatchString(out) {
+	out := p.expect(0, []string{"1 of 2", "1.0 of 1.0 GB", "Task 6: Waiting for other steps on local.", "running the command"}, "status")
+	if !regexp.MustCompile(`local +5 +.*[012]\.[0-9] / 1 +0\.0 / 1\.0 GB`).MatchString(out) {
 		t.Errorf("the status does not say what task 5 uses:\n%s", out)
 	}
 	var data struct {

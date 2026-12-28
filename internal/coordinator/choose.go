@@ -212,7 +212,7 @@ func waitingFor(w *worker) string { return fmt.Sprintf("Waiting for other steps 
 func taken(now load.Load, n need, w ledger.Worker, waited time.Duration) bool {
 	memory := n.memory
 	if memory == 0 || memory > w.Memory {
-		memory = w.Memory / 2 // nobody knows what it needs, so half of what it may use has to be there
+		memory = w.Memory / 2 // nobody knows how much it uses, so half of what it may use has to be there
 	}
 	return now.Processors > 0 && now.Idle < n.wants(w)/4 && waited < busyPatience ||
 		now.Available > 0 && now.Available < memory
@@ -261,18 +261,18 @@ func (t *task) options() ([]option, error) {
 		if err != nil {
 			return nil, err
 		}
-		o := option{w: w, need: expect(runs, r.Settings.Memory, r.Settings.CPUs), warm: warm}
+		o := option{w: w, need: expect(runs, r.Settings.Memory, r.Settings.CPUs).on(warm, r.Settings.Memory), warm: warm}
 		// One that is too small is left out, if there is one that is not.
-		if o.need.memory > w.Memory && w != largest && largest.Memory > w.Memory {
+		small := o.need.memory > w.Memory || o.need.memory == 0 && runs[0].Memory >= w.Memory
+		if small && largest.Memory > w.Memory {
 			continue
 		}
-		o.need = o.need.on(warm, r.Settings.Memory)
 		var known bool
 		if o.effort, known, err = t.effort(w, "run: "+r.Command, r.Settings.CPUs); err != nil {
 			return nil, err
 		}
 		if !known {
-			o.effort = effort{work: usualRun.Seconds() * strongest, processors: o.need.wants(w.Worker)}
+			o.effort = effort{work: usualRun.Seconds() * strongest, processors: need{processors: r.Settings.CPUs}.wants(w.Worker)}
 			o.guessed = true
 		}
 		if o.prepare, err = t.preparing(w); err != nil {
