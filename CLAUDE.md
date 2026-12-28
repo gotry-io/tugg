@@ -41,13 +41,14 @@ Understand a problem before changing anything: whether it is one, why it happens
 ## Commands
 
 ```bash
-make check        # format, vet, staticcheck and all tests, with the Docker of this machine
+tugg make check   # the usual check: format, vet, staticcheck and all tests that need no Docker, on one of your machines
+make check        # the same on this machine, with its Docker
 make random       # five minutes of harm at random moments; make check has some seconds of it
 make inside       # all tests of an engine, a shutdown and a power cut, with a Docker in a container that has all rights
 make release VERSION=0.1.0 BASE=https://tugg.example.com   # the archives and the install script, in dist/
 ```
 
-Where Docker Hub cannot be reached, `TUGG_TEST_IMAGE`, `TUGG_TEST_DOCKER_IMAGE` and `TUGG_TEST_REGISTRY_IMAGE` name the images elsewhere. `TUGG_TEST_THROUGH` lets the tests of the Docker engine use the Docker of another machine: `"ssh nas.example.com sudo -n docker system dial-stdio"`. A test that was skipped says so; a check with skipped tests is reported as such.
+Where Docker Hub cannot be reached, `TUGG_TEST_IMAGE`, `TUGG_TEST_DOCKER_IMAGE` and `TUGG_TEST_REGISTRY_IMAGE` name the images elsewhere. `TUGG_TEST_THROUGH` lets the tests of the Docker engine use the Docker of another machine: `"ssh nas.example.com sudo -n docker system dial-stdio"`. The check ends with a list of the tests that were skipped and why; report it. Before a commit, all of them have to have run somewhere.
 
 ## Working with the owner
 

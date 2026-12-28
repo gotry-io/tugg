@@ -34,7 +34,6 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - run: make runners
       - run: make check
       # go.mod and go.sum name what the code uses, and nothing else
       - run: go mod tidy -diff
@@ -65,7 +64,6 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - run: make runners
       - run: make random
 
   # What a release builds, from nothing but the source as a release does. A tag cannot be taken back.

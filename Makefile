@@ -37,7 +37,7 @@ release: runners
 	@sed -e 's|@SHA256_[A-Z0-9_]*@||' -e 's|@VERSION@|$(VERSION)|' -e 's|@BASE@|$(BASE)|' $(OUT)/install.sh.part > $(OUT)/install.sh && rm $(OUT)/install.sh.part
 	@cd $(OUT) && shasum -a 256 install.sh >> SHA256SUMS
 
-check: fmt vet lint test
+check: runners fmt vet lint test
 
 fmt:
 	@test -z "$$(gofmt -l cmd internal)" || { gofmt -l cmd internal; echo "run gofmt -w on these files"; exit 1; }
@@ -50,9 +50,19 @@ vet:
 lint:
 	GOOS=linux "$$(go tool -n $(STATICCHECK))" ./...
 
-# The tests of the Docker engine use the Docker of this machine, and say so if there is none.
-test:
-	go test -race ./...
+# Without a Docker or a Mac, the tests that need one are skipped. A result has to say so, or it would
+# claim more than was tested. go test itself shows it only among all the rest.
+test: runners
+	@{ go test -race -v ./... 2>&1; echo "exit $$?"; } | awk ' \
+		/^exit [0-9]+$$/ { code = $$2; done = 1; next } \
+		{ text = text $$0 "\n" } \
+		/^=== (RUN|CONT|NAME) / { now = $$3 } \
+		/^ +[a-z_]+\.go:[0-9]+: / { reason = $$0; sub(/^[^:]*:[0-9]+: /, "", reason); why[now] = reason } \
+		/^ *--- SKIP: / { skipped = skipped "  " $$3 ": " why[$$3] "\n" } \
+		/^FAIL\t/ { printf "%s", text; text = "" } \
+		/^ok  \t/ { print; text = "" } \
+		/no test files\]$$/ { text = "" } \
+		END { if (code) printf "%s", text; if (skipped) printf "Skipped, so not tested here:\n%s", skipped; exit done ? code : 1 }'
 
 # Runs a Docker inside Docker: all the tests of an engine on a new installation, then a shutdown
 # and a power cut. Needs a container with all rights.
@@ -60,5 +70,5 @@ inside:
 	TUGG_TEST_DOCKER_IMAGE=$${TUGG_TEST_DOCKER_IMAGE:-docker:29-dind} go test -count=1 -run "TestInside|TestInterrupted" -v ./internal/engine/docker
 
 # Does harm to tugg at random moments for five minutes, where make check does it for seconds.
-random:
+random: runners
 	TUGG_TEST_RANDOM=$${TUGG_TEST_RANDOM:-5m} go test -count=1 -timeout 30m -run TestAtRandom -v ./cmd/tugg
