@@ -27,7 +27,7 @@ The script checks the download, puts one program into `~/.local/bin`, and runs `
 
 ## Use
 
-**1. Name a machine.** It needs Docker and an SSH server that lets you in without a password. Nothing is installed there.
+**1. Name a machine.** It needs Docker and an SSH server. If that asks for a password, tugg offers to have your key put there. Nothing else is placed on the machine itself.
 
 ```bash
 tugg worker add laptop             # a name from the settings of ssh, or a host name

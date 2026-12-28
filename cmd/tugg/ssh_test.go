@@ -1,12 +1,14 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -213,5 +215,87 @@ func TestThroughACommand(t *testing.T) {
 	cut(t, pids)
 	if err := c.Wait(); err != nil || out.String() != "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\n" {
 		t.Errorf("after a cut it ended with %v:\n%s", err, out.String())
+	}
+}
+
+// When ssh wants a password, a person at a terminal can have ssh-copy-id end that, and tugg goes on
+// with adding the worker. Without one, tugg says what ssh says.
+func TestAWorkerThatAsks(t *testing.T) {
+	t.Parallel()
+	to, err := program()
+	if to == "" || err != nil && strings.TrimSpace(err.Error()) != "" {
+		t.Fatalf("building tugg: %v", err)
+	}
+	dir, err := os.MkdirTemp("", "tugg") // a socket's path has to be short
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	home, bin := t.TempDir(), t.TempDir()
+	for name, script := range map[string]string{
+		"ssh":         "if [ -e $HOME/introduced ]; then echo 'Host is down' >&2; else echo 'me@worker.example.com: Permission denied (publickey,password).' >&2; fi; exit 255",
+		"ssh-add":     "exit 1", // it has no key
+		"ssh-keygen":  "echo \"made a key with $*\" >> $HOME/log",
+		"ssh-copy-id": "echo copied it with $* >> $HOME/log; touch $HOME/introduced",
+	} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := &place{t: t, program: to, dir: dir, project: t.TempDir(), env: append(os.Environ(), "TUGG_DIR="+dir, "HOME="+home, "PATH="+bin+":"+os.Getenv("PATH"))}
+	p.start()
+	t.Cleanup(func() { p.stop(os.Interrupt) })
+	add := []string{"worker", "add", "me@worker.example.com:2222"}
+	if out := p.expect(unfinished, []string{"Permission denied (publickey,password)"}, add...); strings.Contains(out, "Go on?") {
+		t.Errorf("without a terminal it asks:\n%s", out)
+	}
+	key := filepath.Join(home, ".ssh", "id_ed25519")
+	atTerminal := func(answer string) string {
+		t.Helper()
+		c := p.command("-q", "/dev/null", p.program)
+		c.Args = append(c.Args, add...)
+		if runtime.GOOS == "linux" {
+			c = p.command("-qec", p.program+" "+strings.Join(add, " "), "/dev/null")
+		}
+		if c.Path, err = exec.LookPath("script"); err != nil {
+			t.Skip("there is no script, which gives a program a terminal")
+		}
+		in, err := c.StdinPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out strings.Builder
+		c.Stdout, c.Stderr = &out, &out
+		if err := c.Start(); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Second) // script passes on what comes when the program is there
+		fmt.Fprintln(in, answer)
+		_ = c.Wait() // on some systems it does not pass on the exit code
+		in.Close()
+		return out.String()
+	}
+	log := filepath.Join(home, "log")
+	if err := errors.Join(os.Mkdir(filepath.Dir(key), 0o700), os.WriteFile(key, nil, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	if out := atTerminal("y"); !strings.Contains(out, "without the public part") {
+		t.Errorf("a key without its public part is not noticed:\n%s", out)
+	}
+	if err := os.Remove(key); err != nil {
+		t.Fatal(err)
+	}
+	if out := atTerminal("n"); !strings.Contains(out, "Go on?") {
+		t.Errorf("at a terminal it does not ask:\n%s", out)
+	}
+	if _, err := os.Stat(log); err == nil {
+		t.Error("it went on after a no")
+	}
+	if out := atTerminal("y"); !strings.Contains(out, "Host is down") {
+		t.Errorf("it does not try again:\n%s", out)
+	}
+	want := "made a key with -q -t ed25519 -N  -f " + key + "\ncopied it with -p 2222 me@worker.example.com\n"
+	if b, err := os.ReadFile(log); err != nil || string(b) != want {
+		t.Errorf("it did %q, %v; want %q", b, err, want)
 	}
 }

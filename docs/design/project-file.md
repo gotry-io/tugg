@@ -112,7 +112,7 @@ What the settings of `ssh` say about a name, such as a port or a key, holds for 
 | `--label fast` | A [label](assignment.md#labels); several are separated by commas | None |
 | `--memory 8GB`, `--cpus 6` | What tugg may use | [Most of it](assignment.md#side-by-side-on-one-machine) |
 
-A password is never asked for, because the coordinator connects again by itself after each interruption. The same machine cannot be added twice under two names.
+The coordinator connects again by itself after each interruption, so it cannot answer questions. When ssh asks for a password, or whether an unknown machine is the right one, `tugg worker add` offers to run `ssh-copy-id` in your terminal, which puts your public key there. You answer ssh itself, and tugg does not see the password. If you have no key, `ssh-keygen` makes one first. Without a terminal, tugg only says what is wrong. The same machine cannot be added twice under two names.
 
 `tugg worker remove` needs the machine to answer, since it deletes there what tugg has placed. For one that will never answer again there is `--lost`: nothing is deleted there, and its steps count as interrupted. If it comes back all the same, adding it deletes what was left.
 

@@ -5,13 +5,19 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
+
+	"github.com/mattn/go-isatty"
 
 	"github.com/gotry-io/tugg/internal/api"
 	"github.com/gotry-io/tugg/internal/client"
@@ -200,6 +206,17 @@ func (c *command) worker(ctx context.Context, args []string) error {
 			return mistake("which machine?\n  " + how)
 		}
 		added, err := from.AddWorker(ctx, w)
+		if errors.As(err, new(api.Asks)) && isatty.IsTerminal(os.Stdin.Fd()) {
+			c.say("%v", err)
+			if yes, problem := c.introduce(ctx, w.Address); problem != nil {
+				return problem
+			} else if !yes {
+				return exit(unfinished)
+			}
+			if added, err = from.AddWorker(ctx, w); errors.As(err, new(api.Asks)) {
+				return fmt.Errorf("%w\nYour key is there now, and ssh still asks. If the key has a passphrase, give it to the agent of ssh with: ssh-add", err)
+			}
+		}
 		if err != nil {
 			return help(err)
 		}
@@ -224,6 +241,44 @@ func (c *command) worker(ctx context.Context, args []string) error {
 		return nil
 	}
 	return mistake(how)
+}
+
+// introduce has ssh-copy-id put the user's key on a machine that asks for a password. The
+// coordinator connects by itself, also at night, and cannot answer.
+func (c *command) introduce(ctx context.Context, address string) (bool, error) {
+	copying, err := ssh.Introduce(ctx, address)
+	if err != nil {
+		return false, err
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return false, err
+	}
+	steps := []*exec.Cmd{copying}
+	fmt.Fprintf(c.out, "tugg connects by itself and cannot answer ssh. You can answer it once now, and have your public key\nplaced on the machine, so that it asks no more. tugg does not see your password. This runs:\n")
+	keys, err := filepath.Glob(filepath.Join(home, ".ssh", "id*.pub"))
+	if err != nil {
+		return false, err
+	}
+	if len(keys) == 0 && exec.CommandContext(ctx, "ssh-add", "-L").Run() != nil {
+		key := filepath.Join(home, ".ssh", "id_ed25519")
+		if exists(key) { // ssh-keygen would offer to overwrite it
+			return false, fmt.Errorf("you have the key %s without the public part, which belongs on the machine. Make that with: ssh-keygen -y -f %s > %s.pub", key, key, key)
+		}
+		steps = append([]*exec.Cmd{exec.CommandContext(ctx, "ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key)}, steps...)
+		fmt.Fprintf(c.out, "  ssh-keygen, which makes the key %s, because you have none. It gets no passphrase\n", key)
+	}
+	fmt.Fprintf(c.out, "  %s\n", strings.Join(copying.Args, " "))
+	if yes, err := c.agreed(nil); err != nil || !yes {
+		return false, err
+	}
+	for _, one := range steps {
+		one.Stdin, one.Stdout, one.Stderr = os.Stdin, c.out, c.err
+		if err := one.Run(); err != nil {
+			return false, fmt.Errorf("%s: %w", one.Args[0], err)
+		}
+	}
+	return true, nil
 }
 
 // newWorker reads what tugg worker add is given.

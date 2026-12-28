@@ -69,7 +69,11 @@ func (c *Client) do(ctx context.Context, method, path string, body io.Reader) (*
 	if err := json.NewDecoder(io.LimitReader(answer.Body, 1<<20)).Decode(&failure); err != nil || failure.Error == "" {
 		return nil, fmt.Errorf("the coordinator answered %s", answer.Status)
 	}
-	return nil, errors.New(failure.Error)
+	err = errors.New(failure.Error)
+	if failure.Asks {
+		err = api.Asks{Reason: err}
+	}
+	return nil, err
 }
 
 func (c *Client) ask(ctx context.Context, method, path string, question, answer any) error {

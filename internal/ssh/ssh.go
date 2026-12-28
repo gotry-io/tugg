@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -87,6 +88,42 @@ func Script(ctx context.Context, to, script string) (string, error) {
 func failed(err error) bool {
 	var end *exec.ExitError
 	return errors.As(err, &end) && end.ExitCode() == 255
+}
+
+// Asks says whether an error is over when a person has answered what ssh asks: for a password, or
+// whether an unknown machine is the right one. That a known machine has another key now is a
+// warning, and nothing to be answered in passing.
+func Asks(err error) bool {
+	text := err.Error()
+	if strings.Contains(text, "Host key verification failed") {
+		return !strings.Contains(text, "IDENTIFICATION HAS CHANGED")
+	}
+	_, ways, denied := strings.Cut(text, "Permission denied (")
+	ways, _, _ = strings.Cut(ways, ")")
+	return denied && (strings.Contains(ways, "password") || strings.Contains(ways, "keyboard-interactive"))
+}
+
+// Introduce is the command that puts the user's public key on another machine, after which ssh
+// asks nothing there. It asks the person at the terminal, and nobody else sees the answers.
+func Introduce(ctx context.Context, to string) (*exec.Cmd, error) {
+	to, err := destination(to)
+	if err != nil {
+		return nil, err
+	}
+	var args []string
+	if strings.HasPrefix(to, "ssh://") { // which ssh-copy-id does not know
+		at, err := url.Parse(to)
+		if err != nil {
+			return nil, err
+		}
+		if to = at.Hostname(); at.User != nil {
+			to = at.User.Username() + "@" + to
+		}
+		if at.Port() != "" {
+			args = []string{"-p", at.Port()}
+		}
+	}
+	return exec.CommandContext(ctx, "ssh-copy-id", append(args, to)...), nil
 }
 
 // explain says why an ssh ended.

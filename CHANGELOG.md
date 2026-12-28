@@ -4,6 +4,8 @@ User-visible changes by version. Versions follow [Semantic Versioning](https://s
 
 ## [Unreleased]
 
+- When a machine asks for a password, or is not known yet, `tugg worker add` offers to put your public key there with `ssh-copy-id`.
+
 ## [0.1.2] - 2026-12-28
 
 - `tugg upgrade` brings the latest version and starts the coordinator with it. The speed of each worker is measured again by itself.

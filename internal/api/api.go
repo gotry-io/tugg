@@ -158,4 +158,10 @@ const Local = "local"
 // A Failure is the answer to a request that did not succeed.
 type Failure struct {
 	Error string `json:"error"`
+	Asks  bool   `json:"asks,omitempty"` // whether it is an Asks
 }
+
+// An Asks is an error of ssh that is over when a person has answered what ssh asks.
+type Asks struct{ Reason error }
+
+func (a Asks) Error() string { return a.Reason.Error() }

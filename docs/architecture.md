@@ -77,6 +77,7 @@ A test checks this table. Only `internal/engine/docker` imports Docker's package
 | Records | SQLite, through `modernc.org/sqlite` |
 | API | HTTP and JSON on a Unix socket |
 | Project file | TOML, through `github.com/BurntSushi/toml` |
+| Whether a person is at the terminal | `github.com/mattn/go-isatty` (MIT), which SQLite's module brings along anyway. The standard library cannot tell a terminal from `/dev/null` |
 
 A dependency beyond this table needs a reason, a permissive license compatible with Apache-2.0 (MIT, BSD, ISC, Apache-2.0 or MPL-2.0), and a line here.
 
@@ -95,5 +96,6 @@ This is the only list.
 ## Security
 
 - The coordinator listens on a Unix socket that only its user can open, and on no network.
-- Whoever may use Docker on a Linux machine controls that machine. tugg uses an account you name, and gives a step neither the engine's socket nor files of the machine.
+- Whoever may use Docker on a Linux machine controls that machine, as its administrator does. tugg uses an account you name, and gives a step neither the engine's socket nor files of the machine.
+- tugg has no accounts or keys of its own. It reaches workers with your `ssh`, and keeps no password or key.
 - A container keeps tasks apart; it is not meant for hostile code. tugg runs the code of its user.

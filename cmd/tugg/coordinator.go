@@ -110,7 +110,11 @@ func findEngine(ctx context.Context, w *ledger.Worker) error {
 		out, err = ssh.Script(ctx, w.Address, docker.Find)
 	}
 	if err != nil {
-		return fmt.Errorf("%s: %w", w.Name, err)
+		err = fmt.Errorf("%s: %w", w.Name, err)
+		if w.Address != api.Local && ssh.Asks(err) {
+			err = api.Asks{Reason: err}
+		}
+		return err
 	}
 	switch way := strings.Fields(out); {
 	case len(way) > 1 && way[0] == "socket":

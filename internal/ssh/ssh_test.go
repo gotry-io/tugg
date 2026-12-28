@@ -1,6 +1,7 @@
 package ssh
 
 import (
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -94,5 +95,38 @@ func TestWhyThereIsNoConnection(t *testing.T) {
 				t.Errorf("a script: %v", err)
 			}
 		})
+	}
+}
+
+func TestAsks(t *testing.T) {
+	for text, want := range map[string]bool{
+		"nas: me@192.0.2.7: Permission denied (publickey,password).":                      true,
+		"me@192.0.2.7: Permission denied (publickey,keyboard-interactive).":               true,
+		"me@192.0.2.7: Permission denied (publickey).":                                    false, // a password would not help
+		"No ED25519 host key is known for 192.0.2.7.\nHost key verification failed.":      true,
+		"WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!\nHost key verification failed.": false,
+		"ssh: connect to host 192.0.2.7 port 22: Host is down":                            false,
+		"cat: /run/password: Permission denied":                                           false,
+	} {
+		if Asks(errors.New(text)) != want {
+			t.Errorf("%q: got %v", text, !want)
+		}
+	}
+}
+
+func TestIntroduce(t *testing.T) {
+	for to, want := range map[string]string{
+		"laptop":                      "ssh-copy-id laptop",
+		"me@192.0.2.7:2222":           "ssh-copy-id -p 2222 me@192.0.2.7",
+		"nas.example.com:22":          "ssh-copy-id -p 22 nas.example.com",
+		"ssh://me@[2001:db8::7]:2222": "ssh-copy-id -p 2222 me@2001:db8::7",
+		"ssh://nas.example.com":       "ssh-copy-id nas.example.com",
+	} {
+		if c, err := Introduce(t.Context(), to); err != nil || strings.Join(c.Args, " ") != want {
+			t.Errorf("%q: got %v, %v; want %q", to, c, err, want)
+		}
+	}
+	if c, err := Introduce(t.Context(), "-x"); err == nil {
+		t.Errorf("an option is taken for a machine: %v", c)
 	}
 }

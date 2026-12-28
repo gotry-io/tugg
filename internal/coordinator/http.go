@@ -32,7 +32,7 @@ func (c *Coordinator) Handler() http.Handler {
 					status = http.StatusNotFound
 				}
 				w.WriteHeader(status)
-				v = api.Failure{Error: err.Error()}
+				v = api.Failure{Error: err.Error(), Asks: errors.As(err, new(api.Asks))}
 			}
 			_ = json.NewEncoder(w).Encode(v) // who asked has gone, if this fails
 		})
