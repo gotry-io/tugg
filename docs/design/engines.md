@@ -2,6 +2,18 @@
 
 An engine runs attempts on a worker. tugg knows engines through the operations below and nothing else. Docker is the one there is.
 
+## Which one a step gets
+
+The project says what it needs, and never names an engine. The coordinator looks for a worker that can give it and has room.
+
+| A step needs | `tugg.toml` | It runs in | State |
+|---|---|---|---|
+| Linux, as nearly all do | Nothing | A container, with Docker | Built |
+| Xcode or Apple's SDK | `system = "macos"` | [The sandbox of a Mac](macos.md) | Agreed |
+| A Docker of its own, or a macOS that it may change | `containers = true`, or `system = "macos"` with an `image` | [A virtual machine](virtual-machines.md) | Proposed, for when a project needs it |
+
+A worker is a machine, not an engine. A Mac can offer a container and the sandbox, and both take from the one amount of memory that its owner gives.
+
 ## Operations
 
 | Operation | What it does |

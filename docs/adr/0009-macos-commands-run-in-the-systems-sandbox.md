@@ -22,7 +22,7 @@ What the sandbox cannot give is done in a virtual machine: [ADR 0008](0008-virtu
 - Nothing is downloaded, and commands run at full speed with the Xcode that is there.
 - The tasks are the user's own code. The sandbox has to stop mistakes, not attackers.
 - Bazel (9.4) runs its actions on macOS this way, and Nix can.
-- It was tried with the tests of a real app: 1,014 of 1,018 passed. The other four start the system's SSH server, which uses the sandbox itself, and a sandbox cannot be opened inside another.
+- It was tried with all tests of a real app, under an account of its own: 1,531 of 1,560 passed. The other 29 start the system's SSH server, which uses the sandbox itself, and a sandbox cannot be opened inside another. With that server outside, 28 of them passed as well. The last one expects that nobody answers at a certain address, and the network there answers for every address.
 - The account makes the sandbox's rules simple. Apple's compilers write to temporary directories that belong to the account, whatever `TMPDIR` says.
 
 ## Alternatives
@@ -36,6 +36,8 @@ What the sandbox cannot give is done in a virtual machine: [ADR 0008](0008-virtu
 - Hard rule 4 has an exception for macOS.
 - The result depends on the versions of macOS and Xcode. They are part of a step's identity.
 - The memory limit is enforced by looking, so a step can exceed it for a moment.
+- A project can name programs that run outside the sandbox. They are still held by the account, and the step counts as having used the network.
 - The kernel is shared with the owner. This is not for code that nobody trusts.
 - Apple calls `sandbox-exec` deprecated, without a date or a successor for this use. If it disappears, virtual machines remain.
-- The owner makes the account once, as an administrator. tugg itself never needs these rights.
+- Making the accounts needs the password of an administrator once. A helper with these rights on the Mac could make and delete them for each step. It would need the password once as well, and would be there all the time.
+- An account runs one step at a time.

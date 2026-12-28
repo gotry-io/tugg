@@ -85,5 +85,5 @@ Each of these can change the design. They are tried by hand on one Mac before an
 ## Order
 
 1. The trial
-2. Steps that start containers, because nearly everything for them exists
+2. Steps that start containers, because nearly everything for them exists, when a project needs them
 3. Steps that change macOS, when a project needs them
