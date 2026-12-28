@@ -132,7 +132,8 @@ type Worker struct {
 	Engine        string   `json:"engine"`            // which one it is
 	Labels        []string `json:"labels,omitempty"`  // that its owner has given to it
 	Architecture  string   `json:"architecture"`
-	Speed         float64  `json:"speed"` // of one processor, compared with others
+	Speed         float64  `json:"speed"`                 // of one processor, compared with others
+	MeasuredBy    string   `json:"measured_by,omitempty"` // the runner that has measured the speed
 	Processors    int      `json:"processors"`
 	Memory        int64    `json:"memory"`
 	HasProcessors int      `json:"has_processors"`
@@ -142,6 +143,12 @@ type Worker struct {
 // SetWorker records a worker, or changes it.
 func (l *Ledger) SetWorker(w Worker) error {
 	_, err := l.db.Exec("INSERT INTO workers (name, record) VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET record = excluded.record", w.Name, encode(w))
+	return err
+}
+
+// SetSpeed records the speed of a worker, unless its name stands for another machine by now.
+func (l *Ledger) SetSpeed(w Worker) error {
+	_, err := l.db.Exec("UPDATE workers SET record = json_set(record, '$.speed', ?, '$.measured_by', ?) WHERE name = ? AND record ->> '$.engine' = ?", w.Speed, w.MeasuredBy, w.Name, w.Engine)
 	return err
 }
 

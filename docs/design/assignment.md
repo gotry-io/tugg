@@ -22,7 +22,7 @@ A worker has a name, an architecture (`arm64`, `amd64`) and the labels its owner
 | Processors and memory its owner gives to tugg | `tugg worker add` |
 | What tugg's own steps have there | The coordinator |
 | What everything else uses there now | A look at the machine |
-| How fast one processor is | A calculation by the runner when the worker is added |
+| How fast one processor is | A calculation by the runner when the worker is added, and once after each upgrade of tugg |
 | Which environments it has, and which commands ran there | The coordinator's records |
 
 **tugg looks when it has something to run.** A task that comes has all workers looked at, at the same time, and waits up to 3 seconds for that; what was seen in the 5 seconds before counts too. For a machine that takes longer to answer, what was seen in the last 30 seconds counts, or it is left out until it answers. As long as a task waits for room, tugg looks every 5 seconds, because nobody tells it when other programs end. Otherwise it looks only for `tugg status`.

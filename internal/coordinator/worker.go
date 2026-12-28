@@ -48,6 +48,8 @@ type worker struct {
 	unseen  error         // why the last look saw nothing
 	pause   time.Duration // before the next look
 	load    load.Load
+	pace    float64              // how fast one processor is
+	paced   bool                 // whether it is known that this version of the runner has measured that
 	without map[string]time.Time // images that it could not get, until when that counts
 	slots   map[string]time.Time // when files can be placed in one again, if that is not long ago
 }
@@ -115,7 +117,7 @@ type link struct{ Machine }
 var errGone = errors.New("the machine was removed from the workers")
 
 func newWorker(c *Coordinator, w ledger.Worker) *worker {
-	one := &worker{Worker: w, c: c, room: newRoom(w.Memory, w.Processors)}
+	one := &worker{Worker: w, c: c, room: newRoom(w.Memory, w.Processors), pace: w.Speed}
 	one.gone, one.leave = context.WithCancelCause(context.Background()) // not of the coordinator, whose end is another matter
 	return one
 }
@@ -127,7 +129,30 @@ func (w *worker) within(ctx context.Context) (context.Context, func()) {
 	return ctx, func() { stop(); cancel(nil) }
 }
 
-func (w *worker) speed() float64 { return max(w.Speed, 1) }
+func (w *worker) speed() float64 {
+	w.state.Lock()
+	defer w.state.Unlock()
+	return max(w.pace, 1)
+}
+
+// remeasure measures the speed again after an upgrade of tugg, since what two versions measure
+// cannot be compared. If that fails, the old one counts until the coordinator starts again.
+func (w *worker) remeasure(ctx context.Context, link *link) {
+	w.state.Lock()
+	done := w.paced
+	w.paced = true
+	w.state.Unlock()
+	if done {
+		return
+	}
+	record := w.Worker
+	if w.c.measureSpeed(ctx, link, &record) != nil || w.c.ledger.SetSpeed(record) != nil {
+		return
+	}
+	w.state.Lock()
+	defer w.state.Unlock()
+	w.pace = record.Speed
+}
 
 // strength is what so many of the processors do together, zero standing for all.
 func (w *worker) strength(processors int) float64 {
@@ -158,7 +183,9 @@ func (w *worker) look() {
 			if link, release, err = w.connected(ctx); err != nil {
 				break
 			}
-			now, err = link.Load(ctx)
+			if now, err = link.Load(ctx); err == nil {
+				w.remeasure(ctx, link)
+			}
 			release()
 			if err == nil {
 				break

@@ -39,6 +39,9 @@ type machine struct {
 	offline bool // it reaches no registry
 	asked   int  // for an image
 	taken   int  // how often somebody removes the image before an attempt begins
+	speed   float64
+	paced   int  // how often that was measured
+	hangs   bool // instead of measuring it
 }
 
 func (h house) add(t *testing.T, name string, processors int, gigabytes int64) *machine {
@@ -46,13 +49,15 @@ func (h house) add(t *testing.T, name string, processors int, gigabytes int64) *
 		places:  runner.Places{Store: t.TempDir(), Attempt: t.TempDir()},
 		is:      engine.Machine{ID: "engine of " + name, Architecture: "arm64", Processors: processors, Memory: gigabytes << 30},
 		load:    load.Load{Processors: processors, Idle: float64(processors), Available: gigabytes << 30},
-		reports: map[string]*runner.Report{}, ended: map[string]chan struct{}{},
+		reports: map[string]*runner.Report{}, ended: map[string]chan struct{}{}, speed: 50.5,
 	}
 	h[name] = m
 	return m
 }
 
-func (h house) open(t *testing.T, dir string) *Coordinator {
+func (h house) open(t *testing.T, dir string) *Coordinator { return h.openWith(t, dir, "a program") }
+
+func (h house) openWith(t *testing.T, dir, program string) *Coordinator {
 	t.Helper()
 	c, err := Open(Options{
 		Dir: dir,
@@ -69,7 +74,7 @@ func (h house) open(t *testing.T, dir string) *Coordinator {
 			w.Socket = "/a/socket"
 			return nil
 		},
-		Runner: func(string) ([]byte, error) { return []byte("a program"), nil },
+		Runner: func(string) ([]byte, error) { return []byte(program), nil },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -150,7 +155,13 @@ func (m *machine) Talk(_ context.Context, t engine.Talk) (io.ReadWriteCloser, er
 		defer m.mu.Unlock()
 		switch t.Command[1] {
 		case "speed":
-			fmt.Fprintln(there, "50.5")
+			if m.paced++; m.hangs {
+				m.mu.Unlock()
+				_, _ = there.Read(make([]byte, 1)) // until the other side gives up
+				m.mu.Lock()
+				return
+			}
+			fmt.Fprintln(there, m.speed)
 		case "send":
 			report := m.reports[t.Mounts[0].Volume]
 			if report == nil {
@@ -523,6 +534,42 @@ func TestAddWorker(t *testing.T) {
 	}
 }
 
+// What two versions of the runner measure cannot be compared.
+func TestSpeedAfterAnUpgrade(t *testing.T) {
+	t.Parallel()
+	h, dir := house{}, t.TempDir()
+	one := h.add(t, "one", 8, 16)
+	c := h.open(t, dir)
+	added(t, c, api.Worker{Name: "one", Address: "one", Labels: []string{"home"}, Memory: 3 << 30})
+	is := func(program string, speed float64, measured int) {
+		t.Helper()
+		if err := c.Close(); err != nil {
+			t.Fatal(err)
+		}
+		c = h.openWith(t, dir, program)
+		c.Workers(t.Context(), true)
+		w := c.Workers(t.Context(), true)[0]
+		if w.Speed != speed || one.paced != measured || !slices.Equal(w.Labels, []string{"home"}) || w.Memory != 3<<30 {
+			t.Errorf("with %s, it was measured %d times and is %+v", program, one.paced, w)
+		}
+	}
+	one.set(func() { one.speed = 70 })
+	is("a program", 50.5, 1)
+	is("another program", 70, 2)
+	is("another program", 70, 2)
+	// A machine on which that hangs does not keep the coordinator from stopping.
+	one.set(func() { one.hangs = true })
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	c = h.openWith(t, dir, "a third program")
+	submit(t, c, "a", api.Settings{})
+	eventually(t, "it is measured", func() bool { one.mu.Lock(); defer one.mu.Unlock(); return one.paced == 3 })
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestPick(t *testing.T) {
 	h := house{}
 	c := h.open(t, t.TempDir())
@@ -745,7 +792,7 @@ func TestEffort(t *testing.T) {
 		c.Close()
 	}
 	// Others keep processors busy that it would use. It does not get slower without end.
-	e, w := effort{waits: s, work: 800, processors: 4}, &worker{Worker: fast}
+	e, w := effort{waits: s, work: 800, processors: 4}, newWorker(nil, fast)
 	for idle, want := range map[float64]time.Duration{8: 3 * s, 4: 3 * s, 2: 5 * s, 0: 9 * s} {
 		if got := e.on(w, load.Load{Processors: 8, Idle: idle}); got != want {
 			t.Errorf("with %v idle processors it takes %v, want %v", idle, got, want)

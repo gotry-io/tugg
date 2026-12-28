@@ -145,26 +145,39 @@ func (c *Coordinator) measure(ctx context.Context, link Machine, record *ledger.
 	if record.Memory < leastMemory {
 		return now, fmt.Errorf("only %s of memory are free on %s; --memory says how much tugg may use", megabytes(now.Available), record.Name)
 	}
-	program, err := c.Runner(m.Architecture)
+	return now, c.measureSpeed(ctx, link, record)
+}
+
+// measureSpeed fills in how fast the machine is, unless this version of the runner has measured
+// that already.
+func (c *Coordinator) measureSpeed(ctx context.Context, link engine.Engine, record *ledger.Worker) error {
+	program, err := c.Runner(record.Architecture)
 	if err != nil {
-		return now, err
+		return err
 	}
-	if err := link.Import(ctx, helper(program), runner.InImage, program); err != nil {
-		return now, err
+	by := helper(program)
+	if record.MeasuredBy == by {
+		return nil
 	}
-	conn, err := link.Talk(ctx, engine.Talk{Environment: helper(program), Command: []string{runner.InImage, "speed"}})
+	if err := link.Import(ctx, by, runner.InImage, program); err != nil {
+		return err
+	}
+	conn, err := link.Talk(ctx, engine.Talk{Environment: by, Command: []string{runner.InImage, "speed"}})
 	if err != nil {
-		return now, err
+		return err
 	}
 	defer conn.Close()
+	defer context.AfterFunc(ctx, func() { conn.Close() })() // a container that hangs does not end by itself
 	text, err := io.ReadAll(conn)
 	if err != nil {
-		return now, fmt.Errorf("a container on %s does not work: %w", record.Name, err)
+		return fmt.Errorf("a container on %s does not work: %w", record.Name, err)
 	}
-	if record.Speed, err = strconv.ParseFloat(strings.TrimSpace(string(text)), 64); err != nil {
-		return now, fmt.Errorf("a container on %s wrote %q instead of its speed", record.Name, text)
+	speed, err := strconv.ParseFloat(strings.TrimSpace(string(text)), 64)
+	if err != nil {
+		return fmt.Errorf("a container on %s wrote %q instead of its speed", record.Name, text)
 	}
-	return now, nil
+	record.Speed, record.MeasuredBy = speed, by
+	return nil
 }
 
 // closed keeps new steps away from a worker that has none.
@@ -256,7 +269,7 @@ func clearAll(ctx context.Context, link engine.Engine) error {
 // describe says what is known of a worker without asking it.
 func (w *worker) describe() api.Worker {
 	a := api.Worker{
-		Name: w.Name, Address: w.Address, Labels: w.Labels, Architecture: w.Architecture, Speed: w.Speed,
+		Name: w.Name, Address: w.Address, Labels: w.Labels, Architecture: w.Architecture, Speed: w.speed(),
 		Processors: w.Processors, Memory: w.Memory, HasProcessors: w.HasProcessors, HasMemory: w.HasMemory, Steps: []api.Step{},
 	}
 	a.Load, _, _ = w.seen(time.Time{})

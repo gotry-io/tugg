@@ -17,7 +17,7 @@ It is 3.5 MB. A prototype of 2.9 MB took 0.2 seconds to hand over.
 | Receive | Its own, for as long as files are sent | Gets the list of a step's files, answers with the checksums it lacks, stores the contents that follow and checks each |
 | Run | The step's | Places the files, starts the command, enforces the time limit, watches the network, writes the ending |
 | Send | Its own, for as long as files are sent | Sends the step's output files, which it stored when the command had ended |
-| Speed | Its own, for a moment | Compresses a megabyte of text again and again for a fifth of a second, and says how fast the best try was. It runs when a worker is added |
+| Speed | Its own, for a moment | Compresses a megabyte of text again and again for a fifth of a second, and says how fast the best try was. It runs when a worker is added, and when a worker is used the first time after an upgrade |
 
 Nothing of it runs when there is no task.
 

@@ -203,6 +203,21 @@ func TestNothingGoesOnForATaskThatIsOver(t *testing.T) {
 
 // What an attempt on a machine that will not answer again has done is not known, except that one
 // which was not begun has done nothing.
+func TestSetSpeed(t *testing.T) {
+	l, err := Open(filepath.Join(t.TempDir(), "db"))
+	must(t, err)
+	defer l.Close()
+	w := Worker{Name: "a", Engine: "one", Labels: []string{"home"}, Speed: 1}
+	must(t, l.SetWorker(w))
+	w.Speed, w.MeasuredBy = 2.5, "runner-2"
+	must(t, l.SetSpeed(w))
+	must(t, l.SetSpeed(Worker{Name: "a", Engine: "another", Speed: 9}))
+	must(t, l.SetSpeed(Worker{Name: "b", Engine: "one", Speed: 9}))
+	if all, err := l.Workers(); err != nil || len(all) != 1 || all[0].Speed != 2.5 || all[0].MeasuredBy != "runner-2" || !slices.Equal(all[0].Labels, w.Labels) {
+		t.Errorf("the workers are %+v, %v", all, err)
+	}
+}
+
 func TestAWorkerThatIsRemoved(t *testing.T) {
 	l, err := Open(filepath.Join(t.TempDir(), "db"))
 	must(t, err)

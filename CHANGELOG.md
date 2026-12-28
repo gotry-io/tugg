@@ -4,6 +4,10 @@ User-visible changes by version. Versions follow [Semantic Versioning](https://s
 
 ## [Unreleased]
 
+- A task goes to a machine by what its command takes and by how fast and how idle the machines are at that moment. One slow run no longer speaks against a machine.
+- When other programs have taken the memory of a machine while an environment was made there, the task looks for another place instead of starting.
+- The speed of each worker is measured again by itself after an upgrade.
+
 ## [0.1.1] - 2026-12-27
 
 The first version. It runs a command of your project in a container, on one of your machines.

@@ -51,8 +51,12 @@ func (p *pretended) Talk(_ context.Context, t engine.Talk) (io.ReadWriteCloser, 
 		defer there.Close()
 		p.mu.Lock()
 		defer p.mu.Unlock()
-		if t.Command[1] == "send" {
+		switch t.Command[1] {
+		case "send":
 			_ = json.NewEncoder(there).Encode(p.volume)
+			return
+		case "speed":
+			_, _ = io.WriteString(there, "50.5")
 			return
 		}
 		if runner.Receive(p.places, there, there) == nil {
