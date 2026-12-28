@@ -120,7 +120,14 @@ What a command needs is a guess, and a guess for a command that never ran. Setti
 
 The coordinator changes the limit of a running step through its [engine](engines.md#operations). First some limits get smaller, then others larger, and each is recorded so that the record never says less than what the engine has. When the connection breaks in between, or another coordinator goes on, the sum is still not more than the owner gives.
 
-A program that chooses its size by the limit it finds at its start, as Java and Node.js do, can choose more than is left for it later. Its `memory` belongs in `tugg.toml`.
+**A step does not see a limit that is only tugg's guess.** Node.js and Java read the limit once, when they start, and choose by it how much they ever use. What tugg lends at that moment depends on what else runs, so the same check would pass one time and end with "out of memory" of its own the next, which looks like a failure of the command. A step therefore finds what the machine has, as in a container without a limit. If that turns out to be too much, it gets slower or tugg ends with 125, as above. `memory` in `tugg.toml` is no guess, and a step with it sees it.
+
+| The step has | Largest heap of Node.js 26.15 | Largest heap of Java 21 |
+|---|---|---|
+| 1 GB, and sees it | 536 MB | 256 MB |
+| 1.5 GB, and sees the 6 GB of the machine | 2,144 MB | 1,506 MB |
+
+Seeing its 1.5 GB, the type check of a large project ended after 14 seconds, because Node.js kept to a heap of 816 MB. (December 2026.)
 
 Of 13 steps of two real projects, 11 held at most 600 MB, and two about 4 GB: all checks of a large project, and building a program in Rust. With a fixed limit of 2 GB for a first run, two checks were ended after 270 and 805 seconds. (December 2026.)
 

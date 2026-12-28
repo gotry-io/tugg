@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -493,43 +494,65 @@ func TestTheCoordinatorIsKilled(t *testing.T) {
 	p.expect(5, []string{lines, "exit code 5"}, "log", "1")
 }
 
-// A command can use the memory that no other one needs, and only as long as that is so.
+// A command can use the memory that no other one needs, and only as long as that is so. It sees a limit
+// only if that is one of the project's.
 func TestMemoryIsLent(t *testing.T) {
 	t.Parallel()
-	p := newPlace(t, "[command.\"touch /cache/second\"]\nmemory = \"64MB\"\n[command.\"touch /cache/first\"]\nmemory = \"64MB\"\n")
+	commands := ""
+	for _, one := range []string{"sh sees", "touch /cache/first", "touch /cache/second"} {
+		commands += "[command.\"" + one + "\"]\nmemory = \"64MB\"\n"
+	}
+	p := newPlace(t, commands)
 	p.expect(0, nil, "worker", "add", "local", "--memory", "1GB", "--cpus", "3")
-	p.write("show", `m=/sys/fs/cgroup/memory.max; [ -e $m ] || m=/sys/fs/cgroup/memory/memory.limit_in_bytes
-until [ -e /cache/$1 ]; do
-	now=part; [ $(($(cat $m) >> 20)) -lt 900 ] || now=all
-	[ "$now" = "$last" ] || echo $now; last=$now; sleep 0.1
-done`)
+	p.write("sees", "cat /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory/memory.limit_in_bytes 2>/dev/null; true")
+	p.expect(0, []string{"67108864\n"}, "sh", "sees")
+	if out := p.expect(0, nil, "sh", "./sees"); regexp.MustCompile(`(?m)^\d+$`).MatchString(out) {
+		t.Errorf("a command that has not declared its memory sees a limit:\n%s", out)
+	}
+
+	p.write("wait", "echo began; until [ -e /cache/$1 ]; do sleep 0.1; done")
 	p.expect(0, nil, "sh", "-c", "touch /cache/first /cache/second")
 	for _, name := range []string{"first", "second"} { // so that it is known how little they need
-		p.expect(0, nil, "sh", "show", name)
+		p.expect(0, nil, "sh", "wait", name)
 	}
 	p.expect(0, nil, "sh", "-c", "rm /cache/first /cache/second")
-	first, second := p.command("sh", "show", "first"), p.command("sh", "show", "second")
-	var out bytes.Buffer
-	first.Stdout = &out
+	// have waits until so many commands run, and each has a limit that is right, as Docker says.
+	have := func(commands int, right func(mb int) bool) {
+		t.Helper()
+		var said string
+		for range 300 {
+			out, err := exec.Command("sh", "-c", `docker ps --quiet --filter label=tugg=$1 --filter label=tugg.kind=attempt |
+				xargs docker inspect --format '{{.HostConfig.Memory}}'`, "sh", p.installation()).CombinedOutput()
+			said = string(out)
+			limits := strings.Fields(said)
+			if err == nil && len(limits) == commands && !slices.ContainsFunc(limits, func(limit string) bool {
+				bytes, err := strconv.Atoi(limit)
+				return err != nil || !right(bytes>>20)
+			}) {
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		t.Fatalf("not %d commands, or not with the memory that they should have. Docker says:\n%s", commands, said)
+	}
+	all, part := func(mb int) bool { return mb > 900 }, func(mb int) bool { return mb < 600 }
+	first, second := p.command("sh", "wait", "first"), p.command("sh", "wait", "second")
 	if err := first.Start(); err != nil {
 		t.Fatal(err)
 	}
-	p.waitFor("5", "all")
+	have(1, all)
 	if err := second.Start(); err != nil {
 		t.Fatal(err)
 	}
-	p.waitFor("6", "part")
+	have(2, part)
 	p.expect(0, nil, "touch", "/cache/second")
 	if err := second.Wait(); err != nil {
 		t.Error(err)
 	}
-	time.Sleep(5 * time.Second)
+	have(1, all)
 	p.expect(0, nil, "touch", "/cache/first")
 	if err := first.Wait(); err != nil {
 		t.Error(err)
-	}
-	if got := strings.Fields(out.String()); !slices.Equal(got, []string{"all", "part", "all"}) {
-		t.Errorf("of the memory, the first could use %v", got)
 	}
 }
 

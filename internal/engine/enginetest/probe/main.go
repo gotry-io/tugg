@@ -108,6 +108,12 @@ func probe(what string, args []string) error {
 		return add(args[0], args[1])
 	case "network":
 		return network(args)
+	case "limit":
+		for _, name := range []string{"memory.max", "memory/memory.limit_in_bytes"} { // of both versions of cgroups
+			if b, err := os.ReadFile("/sys/fs/cgroup/" + name); err == nil {
+				fmt.Printf("%s: %s\n", name, b)
+			}
+		}
 	case "burn":
 		return burn(args)
 	case "write":

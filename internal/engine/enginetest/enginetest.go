@@ -45,6 +45,7 @@ func Test(t *testing.T, e engine.Engine, outside Outside) {
 			"memory":                        (*bench).memory,
 			"memory, with work left":        (*bench).starved,
 			"another limit of memory":       (*bench).limited,
+			"a limit that is hidden":        (*bench).told,
 			"files":                         (*bench).placed,
 			"files sent again":              (*bench).damaged,
 			"outputs":                       (*bench).outputs,
@@ -435,6 +436,22 @@ func (b *bench) limited(t *testing.T) {
 			}
 			if end != nil && c.wants == "200" && !c.ends && end.Usage.Held < 190<<20 {
 				t.Errorf("it held 200 MB, and the runner measured %d MB", end.Usage.Held>>20)
+			}
+		})
+	}
+}
+
+// told has an attempt look for its limit of memory, where programs do that.
+func (b *bench) told(t *testing.T) {
+	for _, hidden := range []bool{false, true} {
+		t.Run(fmt.Sprintf("hidden=%v", hidden), func(t *testing.T) {
+			b.parallel(t)
+			c := b.try(t, "limit")
+			c.memory.Hidden = hidden
+			end, log := c.run()
+			sees := strings.Contains(log, strconv.FormatInt(c.memory.Limit, 10))
+			if !end.Succeeded() || sees != (!hidden && !b.outside.Mac) { // macOS has none that a program could see
+				t.Errorf("got %+v, and it finds %q", end, log)
 			}
 		})
 	}

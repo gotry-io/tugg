@@ -4,6 +4,8 @@ User-visible changes by version. Versions follow [Semantic Versioning](https://s
 
 ## [Unreleased]
 
+- Programs that choose their size by the memory they find at their start, such as Node.js and Java, find that of the machine, unless `memory` in `tugg.toml` says what the command has. Before, they found what tugg lent to the command at that moment, so a type check could end with "JavaScript heap out of memory" although there was enough.
+
 ## [0.3.0] - 2026-12-28
 
 - Commands that need macOS, such as those that use Xcode. `system = "macos"` in `tugg.toml` asks for it, and `xcode = "27.2"` for a version of Xcode. They run on a Mac with Apple silicon, in the sandbox of macOS and under an account that cannot read your files. `tugg worker add <address> --macos` makes such accounts, after showing how. Such a Mac needs no Docker.

@@ -93,13 +93,13 @@ func (c *claim) keeps() int64 {
 	return min(memory, c.wants.Memory)
 }
 
-// allowed is a limit as an engine needs it. What a step has not declared is a guess, so when it needs
-// more, it gets slower first: half as much again can be swapped out.
+// allowed is a limit as an engine needs it. What a step has not declared is a guess, which changes. So the
+// step is not told, and when it needs more, it gets slower first: half as much again can be swapped out.
 func (c *claim) allowed(limit int64) engine.Memory {
 	if c.declared {
 		return engine.Memory{Limit: limit}
 	}
-	return engine.Memory{Limit: limit, Swap: limit / 2}
+	return engine.Memory{Limit: limit, Swap: limit / 2, Hidden: true}
 }
 
 func newRoom(memory int64, processors int, background func(func(context.Context))) *room {

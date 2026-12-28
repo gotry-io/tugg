@@ -5,6 +5,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/containerd/errdefs"
@@ -49,6 +51,9 @@ type Engine struct {
 	api    *client.Client
 	owner  string
 	logins Logins
+
+	mu     sync.Mutex
+	masked []string // see masks
 }
 
 var _ engine.Engine = (*Engine)(nil)
@@ -304,6 +309,34 @@ func limited(m engine.Memory) container.Resources {
 	return container.Resources{Memory: m.Limit, MemorySwap: m.Limit + m.Swap}
 }
 
+// Where programs look for the limit of memory, with both versions of cgroups.
+var limits = []string{"/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"}
+
+// masks are the files that a container finds empty when its limit of memory is hidden. A list of one's own
+// takes the place of Docker's, which keeps the machine's secrets from a container and depends on the version.
+// So a container that never starts tells what is in that.
+func (e *Engine) masks(ctx context.Context, image string) (all []string, err error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.masked != nil {
+		return e.masked, nil
+	}
+	item := engine.Item{Kind: engine.KindTalk, ID: "talk-" + strings.ToLower(rand.Text())}
+	if _, err := e.create(ctx, item.Kind, item.ID, image, &container.Config{Entrypoint: []string{"/"}}, &container.HostConfig{NetworkMode: "none"}); err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, e.Remove(ctx, item)) }()
+	r, err := e.api.ContainerInspect(ctx, e.container(item.ID), client.ContainerInspectOptions{})
+	if err != nil {
+		return nil, err
+	}
+	if r.Container.HostConfig == nil || len(r.Container.HostConfig.MaskedPaths) == 0 {
+		return nil, errors.New("asking Docker what it hides from a container: it does not say")
+	}
+	e.masked = slices.Concat(r.Container.HostConfig.MaskedPaths, limits)
+	return e.masked, nil
+}
+
 // Begin creates the container and starts it. The engine lets only one have the name.
 func (e *Engine) Begin(ctx context.Context, a engine.Attempt) error {
 	if !engine.ValidID(a.ID) {
@@ -333,8 +366,13 @@ func (e *Engine) Begin(ctx context.Context, a engine.Attempt) error {
 		Resources: limited(a.Memory),
 	}
 	host.CpusetCpus, host.PidsLimit = strings.Join(set, ","), &a.Processes
-	begin := func(image string) error {
-		_, err := e.create(ctx, engine.KindAttempt, a.ID, image, &container.Config{Entrypoint: a.Command[:1], Cmd: a.Command[1:]}, host)
+	begin := func(image string) (err error) {
+		if a.Memory.Hidden {
+			if host.MaskedPaths, err = e.masks(ctx, image); err != nil {
+				return err
+			}
+		}
+		_, err = e.create(ctx, engine.KindAttempt, a.ID, image, &container.Config{Entrypoint: a.Command[:1], Cmd: a.Command[1:]}, host)
 		return err
 	}
 	err = begin(image)

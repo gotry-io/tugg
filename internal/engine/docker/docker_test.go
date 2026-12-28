@@ -88,6 +88,47 @@ func TestAnAttemptThatWasNotStarted(t *testing.T) {
 	}
 }
 
+// A list of what a container does not see takes the place of Docker's own. So that has to be in it.
+func TestAHiddenLimitUncoversNothing(t *testing.T) {
+	e, err := New("test-"+strings.ToLower(rand.Text()[:8]), Socket(socket(t)), nobody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	defer func() {
+		left, err := e.List(context.Background())
+		if err != nil || len(left) != 3 { // the two attempts and their environment
+			t.Errorf("on the worker are %+v, %v", left, err)
+		}
+		for _, one := range left {
+			if err := e.Remove(context.Background(), one); err != nil {
+				t.Error(err)
+			}
+		}
+	}()
+	if err := e.Import(ctx, "empty", "/program", []byte("nothing")); err != nil {
+		t.Fatal(err)
+	}
+	masked := func(id string, hidden bool) []string {
+		a := engine.Attempt{
+			ID: id, From: engine.Source{Environment: "empty"}, Command: []string{"/program"},
+			Memory: engine.Memory{Limit: 64 << 20, Hidden: hidden}, Processors: []int{0}, Processes: 10,
+		}
+		_ = e.Begin(ctx, a) // it is made, and cannot start
+		r, err := e.api.ContainerInspect(ctx, e.container(id), client.ContainerInspectOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.Container.HostConfig.MaskedPaths
+	}
+	usual, hidden := masked("a1", false), masked("a2", true)
+	if len(usual) == 0 || !slices.Equal(hidden, slices.Concat(usual, limits)) {
+		t.Errorf("Docker hides %q, and with the limit it is %q", usual, hidden)
+	}
+}
+
 // Images that are not tugg's can be made from one that was fetched for it.
 func TestAnImageThatOthersUse(t *testing.T) {
 	e, err := New("test-"+strings.ToLower(rand.Text()[:8]), Socket(socket(t)), nobody)

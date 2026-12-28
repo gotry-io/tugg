@@ -438,7 +438,8 @@ func TestMemoryIsLent(t *testing.T) {
 				var n int
 				fmt.Sscanf(id, "a%d", &n)
 				all[n] = float64(limit.Limit) / gb
-				if limit.Swap != limit.Limit/2 && limit.Limit != 2*gb { // which is the one that declares it
+				declares := n == 3
+				if limit.Swap == 0 != declares || limit.Hidden == declares {
 					t.Errorf("number %d has %+v", n, limit)
 				}
 			}

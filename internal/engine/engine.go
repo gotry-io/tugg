@@ -87,6 +87,10 @@ type Use struct {
 type Memory struct {
 	Limit int64 `json:"limit"` // bytes
 	Swap  int64 `json:"swap"`  // bytes on top of it, compressed or on the disk. An engine that cannot count them leaves them out
+
+	// Hidden says that the attempt does not see the limit it begins with, but only what the machine has. Programs
+	// that choose their size once, by the limit they find, would keep to one that changes later.
+	Hidden bool `json:"hidden,omitempty"`
 }
 
 // A Machine is what a worker offers to containers. On a Mac that is less than the computer has.

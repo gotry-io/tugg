@@ -52,7 +52,8 @@ These are tests in `internal/engine/enginetest`. An engine that does not pass th
 9. What `Keep` makes contains all files the attempt left, and starting from it twice gives two separate copies.
 10. `List` finds everything tugg has placed, and after `Remove` it is gone. It says so of an environment from which nothing can begin any more, such as an image whose name somebody took away. An environment can be removed before those that were made from it, and they still work.
 11. The limit of memory can be changed while an attempt runs. A smaller one takes away files that the kernel keeps in memory, and swaps out what the attempt may swap; a larger one can be used at once. An attempt that exceeds the limit and its swap space is ended. Files that are not on the disk yet cannot be taken away, so `Measure` counts them, and nobody sets a limit below what it says.
-12. A step finds nothing that another one has left, neither files nor processes, but for its caches. These are the same for each step of the project that comes later, also after one that was ended by force.
+12. A program finds the limit of memory where the system tells it, unless `Begin` says that it is hidden. Then it finds what the machine has. Everything else that the engine keeps from an attempt stays hidden as well.
+13. A step finds nothing that another one has left, neither files nor processes, but for its caches. These are the same for each step of the project that comes later, also after one that was ended by force.
 
 ## What does not cross the boundary
 
@@ -65,6 +66,7 @@ Names of containers and images, the engine's own codes and its error texts stay 
 - After a broken connection, the log is read again from a minute before its newest entry, and the entries seen are counted off (rule 4). The two outputs of a command are written down side by side, so the times in a log are not quite in order.
 - `Keep` is a commit. It does not contain directories that the base image declares as volumes, such as the data directory of a database image.
 - cgroup version 1, which older systems have, works too. Kernels before 4.13 do not count what the memory limit ended. There a step whose process was ended goes on until it ends by itself or reaches its time limit, and the runner says that it is not sure when a command seems to have succeeded, and Docker is asked, which notices it. If the container is gone by then, the step counts as interrupted. Docker supports version 1 until May 2029.
+- A limit is hidden by masking the files that tell it, as Docker does with those that tell too much about the machine. A list of tugg's own takes the place of Docker's, so tugg asks a container that never starts what is in Docker's, and adds to it.
 - Steps get a quarter of the usual claim on processors, so that the owner's containers come first.
 - Where the machine has no swap space or does not count who uses it, as with cgroup version 1 on most systems, the limit is all a step has.
 
