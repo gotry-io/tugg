@@ -27,6 +27,11 @@ var Inside = Places{Work: "/work", Store: "/.tugg/store", Attempt: "/.tugg/attem
 // InImage is where the image that carries the runner to a worker has it.
 const InImage = "/tugg-runner"
 
+// Machine is where a step that starts containers finds the files of its virtual machine. They have the
+// programs of Docker, and the runner starts another one with them, for this step alone
+// (docs/design/virtual-machines.md).
+const Machine = "/.tugg/machine"
+
 // A File belongs to a step, or was left by one.
 type File struct {
 	Path string `json:"path"` // below Work, with slashes
@@ -47,6 +52,10 @@ type Step struct {
 	Outputs []string `json:"outputs,omitempty"` // patterns
 	Git     bool     `json:"git,omitempty"`     // put the files in a new Git index, if there is Git
 	Outside []string `json:"outside,omitempty"` // programs that run without the sandbox of a Mac, by their paths
+
+	// Containers says that the command starts containers, with a Docker that only this step has. That takes a
+	// container with all rights over its machine.
+	Containers bool `json:"containers,omitempty"`
 
 	TimeLimit time.Duration `json:"time_limit"`
 	LogLimit  int64         `json:"log_limit"` // bytes

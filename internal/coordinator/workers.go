@@ -92,9 +92,10 @@ func (c *Coordinator) AddWorker(ctx context.Context, w api.Worker) (api.Worker, 
 	}
 	before := c.together(old)
 	c.mu.Lock()
-	for _, one := range added {
-		c.workers[one.Name] = one
+	for _, one := range before {
+		delete(c.workers, one.Name)
 	}
+	c.know(added)
 	c.mu.Unlock()
 	for _, one := range before {
 		one.quit()
@@ -103,7 +104,8 @@ func (c *Coordinator) AddWorker(ctx context.Context, w api.Worker) (api.Worker, 
 	return c.describe(added[0]), nil
 }
 
-// together are the workers on one machine: the one with this name first, and the accounts beside it.
+// together are the workers on one machine: the one with this name first, and beside it the accounts and the
+// virtual machines.
 func (c *Coordinator) together(w *worker) []*worker {
 	if w == nil {
 		return nil
@@ -152,7 +154,7 @@ func (c *Coordinator) addWorker(ctx context.Context, w api.Worker) (added []*wor
 	}
 	// An account that is not given any more is left clean.
 	for _, one := range c.together(c.worker(w.Name)) {
-		if !slices.ContainsFunc(records, func(r ledger.Worker) bool { return r.Name == one.Name && r.OnMac() == one.OnMac() }) {
+		if one.Number == 0 && !slices.ContainsFunc(records, func(r ledger.Worker) bool { return r.Name == one.Name && r.OnMac() == one.OnMac() }) {
 			if err := c.removeWorker(ctx, one, false); err != nil {
 				return nil, err
 			}
@@ -162,8 +164,14 @@ func (c *Coordinator) addWorker(ctx context.Context, w api.Worker) (added []*wor
 			one.quit()
 		}
 	}
+	var whole int64 // the memory of the machine, if it can start virtual ones
+	if !records[0].OnMac() {
+		if whole, err = c.hasMemoryForMachines(ctx, records[0]); err != nil {
+			return nil, err
+		}
+	}
 	for _, record := range records {
-		one, err := c.addOne(ctx, record, w)
+		one, err := c.addOne(ctx, record, w, whole)
 		if err != nil {
 			return nil, err
 		}
@@ -179,16 +187,16 @@ func (c *Coordinator) addWorker(ctx context.Context, w api.Worker) (added []*wor
 			return nil, err
 		}
 	}
-	return added, nil
+	return append(added, c.machines(added[0], added[0].Virtual)...), nil
 }
 
-func (c *Coordinator) addOne(ctx context.Context, record ledger.Worker, asked api.Worker) (*worker, error) {
+func (c *Coordinator) addOne(ctx context.Context, record ledger.Worker, asked api.Worker, whole int64) (*worker, error) {
 	link, err := c.Connect(ctx, record)
 	if err != nil {
 		return nil, err
 	}
 	defer link.Close()
-	now, err := c.measure(ctx, link, &record, asked)
+	now, err := c.measure(ctx, link, &record, asked, whole)
 	if err != nil {
 		if c.worker(record.Name) == nil {
 			err = errors.Join(err, clearAll(context.WithoutCancel(ctx), link))
@@ -200,8 +208,9 @@ func (c *Coordinator) addOne(ctx context.Context, record ledger.Worker, asked ap
 	return added, nil
 }
 
-// measure fills in what the machine has, how fast it is, and what tugg may use there.
-func (c *Coordinator) measure(ctx context.Context, link Machine, record *ledger.Worker, asked api.Worker) (load.Load, error) {
+// measure fills in what the machine has, how fast it is, and what tugg may use there. whole is the memory of one
+// that can start virtual machines.
+func (c *Coordinator) measure(ctx context.Context, link Machine, record *ledger.Worker, asked api.Worker, whole int64) (load.Load, error) {
 	m, err := link.Describe(ctx)
 	if err != nil {
 		return load.Load{}, err
@@ -228,13 +237,20 @@ func (c *Coordinator) measure(ctx context.Context, link Machine, record *ledger.
 	if asked.Processors > 0 {
 		record.Processors = asked.Processors
 	}
-	if part := len(asked.Accounts) > 0 && !record.OnMac(); part && asked.Memory > 0 { // it is for the Mac as a whole
-		record.Memory = min(record.Memory, asked.Memory)
+	most := m.Memory
+	if part := len(asked.Accounts) > 0 || whole > 0; part && !record.OnMac() { // what is asked for is for the Mac as a whole
+		if asked.Memory > 0 {
+			record.Memory = min(record.Memory, asked.Memory)
+		}
+		record.Virtual, most = whole/4*3, max(most, whole)
+		if whole > 0 && asked.Memory > 0 {
+			record.Virtual = asked.Memory
+		}
 	} else if asked.Memory > 0 {
 		record.Memory = asked.Memory
 	}
-	if record.Processors > m.Processors || record.Memory > m.Memory {
-		return now, fmt.Errorf("steps on %s can have %d processors and %s of memory, not more", record.Name, m.Processors, megabytes(m.Memory))
+	if record.Processors > m.Processors || max(record.Memory, record.Virtual) > most {
+		return now, fmt.Errorf("steps on %s can have %d processors and %s of memory, not more", record.Name, m.Processors, megabytes(most))
 	}
 	if record.Memory < leastMemory {
 		return now, fmt.Errorf("only %s of memory are free on %s; --memory says how much tugg may use", megabytes(now.Available), record.Name)
@@ -316,6 +332,12 @@ func (c *Coordinator) RemoveWorker(ctx context.Context, name string, lost bool) 
 		}
 	}
 	all := c.together(w)
+	if !lost && slices.ContainsFunc(all, func(one *worker) bool { return one.Number > 0 }) {
+		if err := c.virtually(ctx, w.Worker, func(v Virtual) error { return v.Remove(ctx) }); err != nil {
+			w.room.open()
+			return fmt.Errorf("the virtual machines on %s cannot be removed: %w. If it will never answer again: tugg worker remove %s --lost", w.Name, err, w.Name)
+		}
+	}
 	for _, one := range slices.Backward(all) { // the one that stands for the machine is the last
 		if err := c.removeWorker(ctx, one, lost); err != nil {
 			w.room.open()
@@ -331,6 +353,9 @@ func (c *Coordinator) RemoveWorker(ctx context.Context, name string, lost bool) 
 }
 
 func (c *Coordinator) removeWorker(ctx context.Context, w *worker, lost bool) error {
+	if w.Number > 0 { // it was removed with all others there
+		return c.ledger.RemoveWorker(w.Name)
+	}
 	link, release, err := w.connected(ctx)
 	switch {
 	case err == nil && lost:
@@ -371,11 +396,15 @@ func clearAll(ctx context.Context, link engine.Engine) error {
 func (c *Coordinator) describe(w *worker) api.Worker {
 	a := api.Worker{
 		Name: w.Name, Address: c.at(w), Labels: w.Labels, Architecture: w.Architecture, Speed: w.speed(),
-		Processors: w.Processors, Memory: w.room.memory, HasProcessors: w.HasProcessors, Steps: []api.Step{},
+		Processors: w.Processors, Memory: w.room.all(), HasProcessors: w.HasProcessors, Steps: []api.Step{},
 		NoContainers: w.OnMac(),
 	}
 	a.Load, _, _ = w.seen(time.Time{})
 	for _, one := range c.together(w) {
+		if one.Number > 0 {
+			a.Virtual = true
+			continue
+		}
 		a.HasMemory = max(a.HasMemory, one.HasMemory)
 		one.state.Lock()
 		if one.OnMac() {
@@ -397,7 +426,7 @@ func (c *Coordinator) describe(w *worker) api.Worker {
 		}
 		a.Steps = append(a.Steps, api.Step{
 			Task: one.task.record.ID, Project: one.task.request.Name, Command: one.task.request.Command, Doing: one.doing,
-			Since: one.since, Processors: processors, Memory: one.keeps(),
+			Since: one.since, Processors: processors, Memory: one.keeps() + one.wants.own(),
 		})
 	}
 	return a
@@ -459,7 +488,7 @@ func (c *Coordinator) ask(ctx context.Context, w *worker) api.Worker {
 			}
 			if after, err := on.measure(ctx, attempt); err == nil {
 				processors := max(0, (after.Processor-before.Processor).Seconds()/time.Since(began).Seconds())
-				a.Steps[i].Now = &api.Use{Processors: processors, Memory: after.Memory}
+				a.Steps[i].Now = &api.Use{Processors: processors, Memory: max(after.Memory, after.taken+on.own())}
 			}
 		})
 	}
@@ -467,14 +496,26 @@ func (c *Coordinator) ask(ctx context.Context, w *worker) api.Worker {
 	return a
 }
 
+// A use is what an attempt uses. taken is what its virtual machine has taken for it from the worker, and does not
+// give back before its end.
+type use struct {
+	engine.Use
+	taken int64
+}
+
 // measure says what an attempt uses at this moment.
-func (w *worker) measure(ctx context.Context, attempt int64) (engine.Use, error) {
-	link, release, err := w.connected(ctx)
+func (w *worker) measure(ctx context.Context, attempt int64) (u use, err error) {
+	link, release, err := w.watched(ctx)
 	if err != nil {
-		return engine.Use{}, err
+		return u, err
 	}
 	defer release()
-	return link.Measure(ctx, attemptName(attempt))
+	if u.Use, err = link.Measure(ctx, attemptName(attempt)); err != nil || link.virtual == nil {
+		return u, err
+	}
+	taken, err := link.virtual.Use(ctx, w.Number)
+	u.taken = max(0, taken-w.own())
+	return u, err
 }
 
 // limit gives an attempt that has begun another limit. The record of it is never less than what the
@@ -486,7 +527,7 @@ func (w *worker) limit(ctx context.Context, attempt int64, memory engine.Memory,
 			return err
 		}
 	}
-	link, release, err := w.connected(ctx)
+	link, release, err := w.watched(ctx)
 	if err != nil {
 		return err
 	}

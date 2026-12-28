@@ -235,6 +235,15 @@ type Use struct {
 	Processor time.Duration // with that of processes that they started and that have ended
 }
 
+// Footprint is the memory of a process of this user's.
+func Footprint(pid int) (int64, error) {
+	var u usage
+	if err := ask(pidUsage, pid, usageVersion, unsafe.Pointer(&u), 0); err != nil {
+		return 0, fmt.Errorf("the memory of the process %d: %w", pid, err)
+	}
+	return int64(u.Footprint), nil
+}
+
 // Using adds up what the steps' processes use at this moment.
 func (a *Account) Using(groups ...Group) (Use, error) {
 	step, _, err := a.running(groups)

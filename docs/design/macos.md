@@ -1,12 +1,13 @@
 # Commands on macOS
 
-The sandbox is built. Virtual machines are [proposed](virtual-machines.md). The decisions are [ADR 0009](../adr/0009-macos-commands-run-in-the-systems-sandbox.md) and [ADR 0008](../adr/0008-virtual-machines-for-what-containers-cannot-do.md).
+The sandbox is built, and virtual machines with macOS [are not](virtual-machines.md#machines-with-macos). The decisions are [ADR 0009](../adr/0009-macos-commands-run-in-the-systems-sandbox.md) and [ADR 0008](../adr/0008-virtual-machines-for-what-containers-cannot-do.md).
 
 ## Which way for what
 
 | A command that | Runs in |
 |---|---|
 | makes programs for macOS without Apple's tools, such as Go without cgo | A Linux container, as always |
+| starts containers itself, such as `docker compose` | [A virtual machine with Linux](virtual-machines.md) |
 | needs Xcode or Apple's SDK: building, unit tests, linters | The sandbox on the Mac |
 | changes the system: needs `root`, sets routes, installs a service, tests an installer | A virtual machine with macOS, which tugg does not have yet |
 | starts a program that uses the sandbox itself, such as the system's SSH server | The sandbox, with [that program outside](#programs-outside-the-sandbox) |
@@ -47,11 +48,12 @@ A project has one environment, so a repository with an app and a server gets a `
 tugg worker add mac.example.com --macos
 ```
 
-A Mac with Apple silicon can run containers, steps on itself, or both. Nobody has to say which: tugg looks when it adds the worker, and writes it down.
+A Mac with Apple silicon can run containers, steps on itself, or both, and one with containers runs [commands that start some](virtual-machines.md) too. Nobody has to say which: tugg looks when it adds the worker, and writes it down.
 
 | Known of a worker | From | Looked at again |
 |---|---|---|
 | Whether it runs containers | A Docker that answers | When it is added again |
+| Whether virtual machines can start | The Mac itself | When it is added again |
 | How many steps run on macOS at once | The accounts made with `--macos` | When it is added again |
 | The version of macOS, of the Command Line Tools and of each Xcode | The Mac itself | With each new connection, since its owner updates them |
 
@@ -63,7 +65,7 @@ A Mac with Apple silicon can run containers, steps on itself, or both. Nobody ha
 
 Accounts are made beforehand and not for each step, because that would need the rights of an administrator all the time. Each step still finds a clean one. Nix does the same with its build users.
 
-**The accounts and the Docker of a Mac are one worker** with [one amount of memory](assignment.md#side-by-side-on-one-machine). What its owner gives holds for all of them together, so a step on macOS waits for a container that needs the memory, and the other way round.
+**The accounts, the Docker and the virtual machines of a Mac are one worker** with [one amount of memory](assignment.md#side-by-side-on-one-machine). What its owner gives holds for all of them together, so a step on macOS waits for a container that needs the memory, and the other way round.
 
 Removing the worker deletes what tugg has placed under the accounts. The accounts themselves stay, since macOS can refuse to delete them over SSH. tugg says how the owner deletes them.
 

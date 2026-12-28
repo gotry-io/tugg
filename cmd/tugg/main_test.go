@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -44,6 +45,9 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
+// testImage is one with a shell. It can be named elsewhere, where the usual registry cannot be reached.
+var testImage = cmp.Or(os.Getenv("TUGG_TEST_IMAGE"), "alpine:3.22")
+
 // A place is a coordinator of its own and a project, on this machine as the worker.
 type place struct {
 	t           *testing.T
@@ -76,13 +80,9 @@ func newPlaceOn(t *testing.T, address, commands string, env ...string) *place {
 	p := &place{t: t, program: to, dir: dir, project: t.TempDir(), env: append(append(os.Environ(), "TUGG_DIR="+dir), env...)}
 	p.idle()
 	t.Cleanup(func() { os.RemoveAll(dir) })
-	image := os.Getenv("TUGG_TEST_IMAGE")
-	if image == "" {
-		image = "alpine:3.22"
-	}
 	p.write("tugg.toml", `
 [environment]
-image = "`+image+`"
+image = "`+testImage+`"
 caches = ["/cache", "own"]
 shared-caches = ["/shared"]
 [[environment.install]]
@@ -381,11 +381,7 @@ func TestWhatCannotRun(t *testing.T) {
 	p.expect(unfinished, []string{"imagee"}, "true")
 	p.write("tugg.toml", "[environment]\nimage = \"not a name\"\n")
 	p.expect(unfinished, []string{"not a name", "could not be run"}, "true")
-	image := os.Getenv("TUGG_TEST_IMAGE")
-	if image == "" {
-		image = "alpine:3.22"
-	}
-	p.write("tugg.toml", "[environment]\nimage = \""+image+"\"\n[[environment.install]]\nrun = \"echo first\"\n[[environment.install]]\nrun = \"echo no; exit 4\"\n")
+	p.write("tugg.toml", "[environment]\nimage = \""+testImage+"\"\n[[environment.install]]\nrun = \"echo first\"\n[[environment.install]]\nrun = \"echo no; exit 4\"\n")
 	p.expect(unfinished, []string{"no\n", "the environment cannot be made", "exit code 4"}, "true")
 	p.kept(1)
 }

@@ -162,6 +162,7 @@ func (t *task) work() (*runner.Ending, error) {
 			return nil, err
 		}
 		ending, err := t.workOn(w, mine)
+		w.rest()
 		w.room.release(mine)
 		t.c.change(false)
 		if errors.Is(err, errTaken) {
@@ -173,9 +174,6 @@ func (t *task) work() (*runner.Ending, error) {
 				t.unfit = map[string]error{}
 			}
 			t.unfit[w.Machine()] = why.error
-			if !w.OnMac() { // which says itself what it has
-				w.lacks(t.request.Environment.Image, true)
-			}
 			if t.others {
 				t.say("%s cannot run it: %v. The task looks for another worker.", w.Machine(), why)
 			}
@@ -191,6 +189,11 @@ func (t *task) work() (*runner.Ending, error) {
 func (t *task) workOn(w *worker, mine *claim) (*runner.Ending, error) {
 	r := t.request
 	chosen := time.Now()
+	if w.Number > 0 {
+		if err := t.start(w); err != nil {
+			return nil, err
+		}
+	}
 	for {
 		p := plan{name: "run: " + r.Command, claim: mine, worker: w, step: r.Step, settings: r.Settings, repeatable: r.Settings.Repeatable}
 		p.mounts = []engine.Mount{{Volume: storeVolume + short(r.Project), Path: runner.Inside.Store, ReadOnly: true}}
@@ -230,7 +233,7 @@ func (t *task) recheck(w *worker, mine *claim) error {
 	if going, err := t.c.ledger.Going(t.record.ID); err != nil || going.Worker != "" {
 		return err
 	}
-	if now, known := w.lookNow(t.ctx); known && taken(now, mine.need, w.Worker, busyPatience) {
+	if now, known := w.lookNow(t.ctx); known && taken(now, mine.need, w, busyPatience) {
 		return errTaken
 	}
 	return nil
@@ -249,7 +252,7 @@ func (t *task) environment(p plan) (base, string, error) {
 		return base{}, "", err
 	}
 	if image.Pinned == "" || t.request.Refresh || w.OnMac() { // each Mac has its own, and it changes with an update
-		if image, err = t.image(w, want.Image); err != nil {
+		if image, err = t.ownImage(w, want.Image); err != nil {
 			return base{}, "", err
 		}
 		if err := t.c.ledger.SetImage(want.Image, w.Architecture, image); err != nil {
@@ -286,7 +289,7 @@ func (t *task) environment(p plan) (base, string, error) {
 		have--
 	}
 	if have == 0 {
-		if _, err := t.image(w, image.Pinned); err != nil {
+		if _, err := t.ownImage(w, image.Pinned); err != nil {
 			return base{}, "", err
 		}
 	}
@@ -319,6 +322,16 @@ func (t *task) environment(p plan) (base, string, error) {
 	return stages[last], image.User, nil
 }
 
+// ownImage makes sure that the worker has the image that the task asks for, under this name. Other tasks
+// that ask for it learn whether the worker can get it.
+func (t *task) ownImage(w *worker, name string) (ledger.Image, error) {
+	image, err := t.image(w, name)
+	if lacking := errors.As(err, new(unfitting)); err == nil || lacking && !w.OnMac() { // a Mac says itself what it has
+		w.lacks(t.request.Environment.Image, lacking)
+	}
+	return image, err
+}
+
 // image makes sure that the worker has an image. A registry that does not answer is asked
 // again for about a minute, as BuildKit does for some seconds.
 func (t *task) image(w *worker, name string) (ledger.Image, error) {
@@ -338,7 +351,6 @@ func (t *task) image(w *worker, name string) (ledger.Image, error) {
 		told.Stop()
 		switch {
 		case err == nil:
-			w.lacks(t.request.Environment.Image, false)
 			return ledger.Image{Pinned: image.Name, User: image.User}, nil
 		case errors.Is(err, engine.ErrNoImage) && w.OnMac():
 			return ledger.Image{}, unfitting{fmt.Errorf("%s: %w", w.Machine(), err)}
@@ -500,6 +512,7 @@ func (t *task) finish(p plan) (*runner.Ending, error) {
 			}
 		}
 		made, err = t.attempt(p, a, v.again)
+		p.worker.rest()
 		room.pause(p.claim)
 		t.c.change(false)
 		if err != nil {
@@ -577,7 +590,7 @@ func (t *task) attempt(p plan, a ledger.Attempt, again []string) (*runner.Ending
 func (t *task) clean(w *worker, attempt int64) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.ctx), cleaningTime)
 	defer cancel()
-	link, release, err := w.connected(ctx)
+	link, release, err := w.watched(ctx)
 	if err != nil {
 		return
 	}
@@ -681,7 +694,7 @@ func (t *task) carry(p plan, a ledger.Attempt, again []string) (result, error) {
 		return result{&runner.Ending{Network: report.Ending.Network}, true}, nil
 	}
 	if gone {
-		t.say("The end of the log is missing, because somebody removed the container.")
+		t.say("The end of the log can be missing, because the container is gone.")
 	}
 	if p.keep != "" && report.Ending.Succeeded() {
 		if err := c.do(func(ctx context.Context, e engine.Engine) error { return e.Keep(ctx, attemptName(a.ID), p.keep) }); err != nil {
@@ -771,10 +784,14 @@ func (c *carrier) start() error {
 				return err
 			}
 		}
-		return e.Begin(ctx, engine.Attempt{
+		a := engine.Attempt{
 			ID: attemptName(c.attempt.ID), From: c.plan.source, Command: []string{path, "run"}, Mounts: c.mounts(true),
 			Memory: memory, Processors: c.processors(), Processes: processes, Network: !c.plan.settings.Offline,
-		})
+		}
+		if c.plan.step.Containers {
+			a.Machine = runner.Machine
+		}
+		return e.Begin(ctx, a)
 	})
 }
 
@@ -836,6 +853,9 @@ func (t *task) open(f runner.File) (io.ReadCloser, error) {
 func (c *Coordinator) check(r api.Request) error {
 	if r.Key == "" || r.Project == "" || r.Environment.Image == "" {
 		return errors.New("a request has a key, and names a project and an image")
+	}
+	if r.Step.Containers && r.Environment.System == engine.MacOS {
+		return errors.New("a command on macOS cannot start containers")
 	}
 	if r.Settings.Memory < 0 || r.Settings.CPUs < 0 {
 		return errors.New("a limit cannot be negative")

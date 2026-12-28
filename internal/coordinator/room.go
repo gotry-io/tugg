@@ -74,6 +74,7 @@ type claim struct {
 
 	limit  int64 // the memory that it can use now, which can include some that is lent to it
 	held   int64 // what it used when somebody looked last
+	taken  int64 // what its virtual machine had taken then, which is not given back
 	begun  bool  // from here on, the engine has to be told of another limit
 	unsure bool  // the engine may have a smaller limit than this one
 }
@@ -83,14 +84,21 @@ func (c *claim) left() time.Duration {
 	return max(c.takes-time.Since(c.since), c.takes/10, time.Second)
 }
 
-// keeps is the memory of a step that nobody else gets. The rest of its limit is lent, if there is
-// more. Nobody keeps more than there is.
-func (c *claim) keeps() int64 {
+// needs is the memory of a step that it can go on with. Nobody has more than there is.
+func (c *claim) needs() int64 {
 	memory := c.memory
 	if !c.declared && c.held > 0 {
 		memory = max(memory, c.held+moreMemory)
 	}
 	return min(memory, c.wants.Memory)
+}
+
+// keeps is the memory of a step that nobody else gets. The rest of its limit is lent, if there is more.
+func (c *claim) keeps() int64 {
+	if c.declared {
+		return c.needs()
+	}
+	return max(c.needs(), min(c.taken, c.wants.Memory))
 }
 
 // allowed is a limit as an engine needs it. What a step has not declared is a guess, which changes. So the
@@ -124,9 +132,21 @@ func (r *room) wanted(n need) int {
 	return min(n.processors, len(r.processors))
 }
 
+// own is what the virtual machines of these steps take beside them. Two steps in one follow each other.
+func own(claims []*claim) (all int64) {
+	seen := map[*worker]bool{}
+	for _, c := range claims {
+		if !seen[c.wants] {
+			seen[c.wants] = true
+			all += c.wants.own()
+		}
+	}
+	return all
+}
+
 // fit says whether there is enough memory for what these steps keep.
 func (r *room) fit(claims []*claim) bool {
-	all, on := int64(0), map[*worker]int64{}
+	all, on := own(claims), map[*worker]int64{}
 	for _, c := range claims {
 		all += c.keeps()
 		on[c.wants] += c.keeps()
@@ -148,7 +168,7 @@ func (r *room) shares(claims []*claim) map[*claim]int64 {
 		free   int64
 		claims []*claim
 	}
-	all, on, free, borrowing := map[*claim]int64{}, map[*worker]*borrowers{}, r.memory, 0
+	all, on, free, borrowing := map[*claim]int64{}, map[*worker]*borrowers{}, r.memory-own(claims), 0
 	for _, c := range claims {
 		if on[c.wants] == nil {
 			on[c.wants] = &borrowers{free: c.wants.Memory}
@@ -156,6 +176,9 @@ func (r *room) shares(claims []*claim) map[*claim]int64 {
 		all[c] = c.keeps()
 		free -= all[c]
 		on[c.wants].free -= all[c]
+		if c.wants.Number > 0 { // it is the only one there
+			on[c.wants].free = min(on[c.wants].free, max(0, c.needs()+lentMemory-all[c]))
+		}
 		if !c.declared {
 			on[c.wants].claims = append(on[c.wants].claims, c)
 			borrowing++
@@ -178,10 +201,11 @@ func (r *room) shares(claims []*claim) map[*claim]int64 {
 }
 
 // unlimited is the memory on a worker that is in no step's limit. After a restart, there are steps that
-// run and have not come yet.
+// run and have not come yet. A virtual machine takes memory before its step has a limit.
 func (r *room) unlimited(on *worker) int64 {
-	free, there := r.memory, on.Memory
-	for _, c := range slices.Concat(r.running, r.coming) {
+	all := slices.Concat(r.running, r.coming, r.queue)
+	free, there := r.memory-own(all), on.Memory
+	for _, c := range all {
 		free -= c.limit
 		if c.wants == on {
 			there -= c.limit
@@ -231,10 +255,12 @@ func (r *room) serve() (served bool) {
 }
 
 // keepDivided divides the memory again and again as long as several steps share it or one waits for
-// it. When one is left, it gets all of it. Must be called with mu held.
+// it. When one is left, it gets all of it, except in a virtual machine, where it gets more as it needs
+// more. Must be called with mu held.
 func (r *room) keepDivided() {
 	needed := func() bool {
-		return len(r.queue) > 0 || len(r.running) > 1 || slices.ContainsFunc(r.running, func(c *claim) bool { return c.unsure })
+		return len(r.queue) > 0 || len(r.running) > 1 ||
+			slices.ContainsFunc(r.running, func(c *claim) bool { return c.unsure || c.wants.Number > 0 && !c.declared })
 	}
 	if r.dividing {
 		select {
@@ -319,7 +345,7 @@ func (r *room) look(ctx context.Context) map[*claim]bool {
 			r.mu.Lock()
 			defer r.mu.Unlock()
 			if err == nil {
-				c.held, seen[c] = use.Memory, true
+				c.held, c.taken, seen[c] = use.Memory, use.taken, true
 			}
 		})
 	}
@@ -367,8 +393,7 @@ func (r *room) limit(ctx context.Context, shares map[*claim]int64, right func(c 
 // claim waits for room. waiting is called if there is none within a moment.
 func (r *room) claim(ctx context.Context, c *claim, n need, takes time.Duration, waiting func()) error {
 	r.mu.Lock()
-	c.need, c.takes, c.share, c.granted = n, takes, share{}, make(chan struct{})
-	c.limit, c.held, c.begun, c.unsure = 0, 0, false, false
+	c.need, c.takes, c.granted = n, takes, make(chan struct{})
 	r.coming = without(r.coming, c)
 	r.queue = append(r.queue, c)
 	r.serve()
@@ -430,7 +455,7 @@ func (r *room) has(c *claim) int64 {
 func (r *room) release(c *claim) { r.giveBack(c, false) }
 
 // pause gives back what a step has whose attempt is over, and keeps its place, because the next attempt can
-// follow. An account that seemed free in between would get another step.
+// follow. An account or a virtual machine that seemed free in between would get another step.
 func (r *room) pause(c *claim) { r.giveBack(c, true) }
 
 func (r *room) giveBack(c *claim, comes bool) {
@@ -442,7 +467,7 @@ func (r *room) giveBack(c *claim, comes bool) {
 		}
 	}
 	r.coming, r.queue, r.running = without(r.coming, c), without(r.queue, c), without(r.running, c)
-	if c.share, c.limit, c.held, c.begun, c.unsure = (share{}), 0, 0, false, false; comes {
+	if c.share, c.limit, c.held, c.taken, c.begun, c.unsure = (share{}), 0, 0, 0, false, false; comes {
 		r.coming = append(r.coming, c)
 	}
 	r.serve()
@@ -475,6 +500,20 @@ func (r *room) open() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.shut = false
+}
+
+// all is the memory that the owner gives to tugg.
+func (r *room) all() int64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.memory
+}
+
+// chosen says whether any step has a worker, or is to have it.
+func (r *room) chosen(w *worker) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.ContainsFunc(slices.Concat(r.coming, r.queue, r.running), func(c *claim) bool { return c.wants == w })
 }
 
 // mark notes under which number a claim runs.
@@ -552,7 +591,7 @@ func (r *room) first(before []*claim) (ahead []*claim, free int) {
 	return ahead, free
 }
 
-// turn says how long it takes until a Mac's account is free, which runs one step at a time.
+// turn says how long it takes until a worker is free that runs one step at a time.
 func (r *room) turn(w *worker, ahead []*claim) (wait time.Duration) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -573,7 +612,7 @@ func (r *room) turn(w *worker, ahead []*claim) (wait time.Duration) {
 func (r *room) use() (free int64, running []claim) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	free = r.memory
+	free = r.memory - own(r.running)
 	for _, c := range r.running {
 		free -= c.keeps()
 		running = append(running, *c)

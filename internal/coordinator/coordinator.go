@@ -34,6 +34,9 @@ type Options struct {
 	// and records that. The error is ErrNoContainers if there is none.
 	Discover func(context.Context, *ledger.Worker) error
 
+	// Virtual reaches what starts virtual machines on a worker. Without it, there are none.
+	Virtual func(context.Context, ledger.Worker) (Virtual, error)
+
 	// Runner returns the program for a system and a processor architecture, as Go names them.
 	Runner func(system, architecture string) ([]byte, error)
 }
@@ -114,28 +117,31 @@ func (c *Coordinator) resume() error {
 		c.workers[w.Name] = newWorker(c, w)
 	}
 	c.shareRooms()
+	for _, w := range known {
+		c.know(c.machines(c.workers[w.Name], w.Virtual))
+	}
 	open, err := c.ledger.Open()
 	if err != nil {
 		return err
 	}
 	// What runs already keeps its room before any task that waits looks for some.
-	there := map[int64]*claim{}
+	there, requests := map[int64]*claim{}, map[int64]api.Request{}
 	for _, record := range open {
+		if requests[record.ID], err = c.ledger.Request(record.ID); err != nil {
+			return err
+		}
 		going, err := c.ledger.Going(record.ID)
 		if err != nil {
 			return err
 		}
-		if w := c.workers[going.Worker]; w != nil {
+		// What makes the disk for virtual machines is not on the worker that the task has chosen.
+		if w := c.workers[going.Worker]; w != nil && requests[record.ID].Step.Containers == (w.Number > 0) {
 			there[record.ID] = &claim{wants: w, need: need{memory: going.Memory}, limit: going.Memory}
 			w.room.expect(there[record.ID])
 		}
 	}
 	for _, record := range open {
-		request, err := c.ledger.Request(record.ID)
-		if err != nil {
-			return err
-		}
-		if err := c.start(record, request, there[record.ID]); err != nil {
+		if err := c.start(record, requests[record.ID], there[record.ID]); err != nil {
 			return err
 		}
 	}
@@ -218,6 +224,13 @@ func (c *Coordinator) start(record api.Task, r api.Request, there *claim) error 
 		t.journal.file.Close()
 	})
 	return nil
+}
+
+// know adds workers to those that tasks can choose. Must be called with mu held.
+func (c *Coordinator) know(all []*worker) {
+	for _, one := range all {
+		c.workers[one.Name] = one
+	}
 }
 
 // worker returns a worker, nil if there is none with this name.

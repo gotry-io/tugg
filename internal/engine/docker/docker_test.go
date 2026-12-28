@@ -40,7 +40,8 @@ func socket(t *testing.T) string {
 func nobody(context.Context, string) (engine.Login, error) { return engine.Login{}, nil }
 
 // TUGG_TEST_THROUGH is a command that connects to the Docker of another machine, such as
-// "ssh nas.example.com sudo -n docker system dial-stdio". Then the test is about that one.
+// "ssh nas.example.com sudo -n docker system dial-stdio". Then the test is about that one. TUGG_TEST_WHOLE=1
+// says that it is in a virtual machine for nothing else.
 func TestEngine(t *testing.T) {
 	var at string
 	if through := strings.Fields(os.Getenv("TUGG_TEST_THROUGH")); len(through) > 0 {
@@ -49,7 +50,11 @@ func TestEngine(t *testing.T) {
 		at = socket(t)
 	}
 	// Two of these tests can run at the same time on one machine.
-	e, err := New("test-"+strings.ToLower(rand.Text()[:8]), Socket(at), nobody)
+	make := New
+	if os.Getenv("TUGG_TEST_WHOLE") != "" {
+		make = NewWhole
+	}
+	e, err := make("test-"+strings.ToLower(rand.Text()[:8]), Socket(at), nobody)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -317,6 +322,7 @@ func follows(t *testing.T, e *Engine) {
 			_, err := e.api.ContainerStart(ctx, e.container(attempt), client.ContainerStartOptions{})
 			return err
 		},
+		Whole: e.whole,
 	})
 }
 

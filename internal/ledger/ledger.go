@@ -147,12 +147,17 @@ type Worker struct {
 	Beside string   `json:"beside,omitempty"` // the worker that has the same machine, and shares what its owner gives
 	Host   string   `json:"host,omitempty"`   // the address that the owner has given, where Address names the account
 	Images []string `json:"images,omitempty"` // that are a part of the machine
+
+	// Virtual is the memory that virtual machines can have there, zero if the machine cannot start any.
+	// Number tells them apart. They are made from the record of their machine, and have none of their own.
+	Virtual int64 `json:"virtual,omitempty"`
+	Number  int   `json:"-"`
 }
 
 // OnMac says whether steps run on the Mac itself.
 func (w Worker) OnMac() bool { return w.System == engine.MacOS }
 
-// Machine is the name that people know. All accounts on a Mac have the same.
+// Machine is the name that people know. All accounts and virtual machines on a Mac have the same.
 func (w Worker) Machine() string { return cmp.Or(w.Beside, w.Name) }
 
 // SetWorker records a worker, or changes it.
@@ -161,9 +166,10 @@ func (l *Ledger) SetWorker(w Worker) error {
 	return err
 }
 
-// SetSpeed records the speed of a worker, unless its name stands for another machine by now.
-func (l *Ledger) SetSpeed(w Worker) error {
-	_, err := l.db.Exec("UPDATE workers SET record = json_set(record, '$.speed', ?, '$.measured_by', ?) WHERE name = ? AND record ->> '$.engine' = ?", w.Speed, w.MeasuredBy, w.Name, w.Engine)
+// SetMeasured records what a new version of the runner has found out about a worker, unless its name stands for
+// another machine by now.
+func (l *Ledger) SetMeasured(w Worker) error {
+	_, err := l.db.Exec("UPDATE workers SET record = json_set(record, '$.speed', ?, '$.measured_by', ?, '$.virtual', ?) WHERE name = ? AND record ->> '$.engine' = ?", w.Speed, w.MeasuredBy, w.Virtual, w.Name, w.Engine)
 	return err
 }
 

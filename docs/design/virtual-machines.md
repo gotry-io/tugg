@@ -1,6 +1,6 @@
 # Virtual machines
 
-**Status: proposed. The way below was [tried by hand](#what-was-tried) in December 2026, and nothing of it is built.** The decision is [ADR 0008](../adr/0008-virtual-machines-for-what-containers-cannot-do.md).
+Built for Macs with Apple silicon. [Other workers](#other-workers) come later. The decision is [ADR 0008](../adr/0008-virtual-machines-for-what-containers-cannot-do.md).
 
 Some steps start containers themselves: tests with a database in a container, `docker compose`, the tests of tugg. The Docker that such a step uses must not be the one of the machine's owner. So it gets one of its own, inside a virtual machine on the worker.
 
@@ -13,19 +13,22 @@ A project says what it needs, not which engine gives it.
 containers = true          # its commands start containers
 ```
 
+Nobody can see this in the files of a project, so it has to say it. The rest of the environment is [recognized](recognition.md) as always, unless the project names an `image`.
+
 - **Docker is at the usual place,** `/var/run/docker.sock`, and it is empty each time. The commands `docker` and `docker compose` are there too, unless the image has its own.
 - **It sees the step's files.** `docker run -v $PWD:/data` works, and so does a port on `localhost`, as on one's own computer.
+- **Images are fetched each time,** because it is empty. An image needs its registry then, and the step counts as having used the network.
 - **All other keys mean what they always mean.** Installing, caches, limits, logs and records are the same.
 
 A task goes only to workers that can give this. If none can, it ends at once, and tugg says what is missing.
 
 ## What a worker needs
 
-A Mac with Apple silicon that runs containers already. There is nothing to install and nothing to say: `tugg worker add` finds out, and `tugg status` shows it. No administrator is asked, and nobody has to be logged in at the screen.
+A Mac with Apple silicon and macOS 13 or later that runs containers already. There is nothing to install and nothing to say: `tugg worker add` finds out, and `tugg status` shows `VMs`. A worker that was added by an older version of tugg is asked once. No administrator is asked, and nobody has to be logged in at the screen.
 
 ## Machines on demand
 
-A machine runs Linux with a Docker, and tugg uses that Docker as if it were one more worker. So the environments, the files, the caches, the runner and the records are the ones there are.
+A machine runs Linux with a Docker, and tugg uses that Docker as if it were one more worker. So the environments, the files, the caches, the runner and the records work as everywhere. People see only the Mac: a machine has no name for them, and its steps are shown as steps of the Mac.
 
 A step with `containers = true` runs there in a container that has all rights, but only over that machine. Before the command, the [runner](runner.md) starts a second Docker inside this container:
 
@@ -39,33 +42,47 @@ A step with `containers = true` runs there in a container that has all rights, b
 
 The time until this Docker answers does not count as time of the command. If it does not answer within 30 seconds, the step could not be run.
 
-**One for each step that runs.** A step takes a machine that is there and has nothing to do, one with its environment first. If there is none, tugg makes another one. There is no number to set and no limit but the memory that the owner gives to tugg.
+**One for each step that runs.** A step takes a machine that has nothing to do, one with its environment first. If there is none, tugg makes another one. There is no number to set: the memory that the owner gives to tugg is the limit, and the 16 steps that [any worker runs at once](assignment.md#side-by-side-on-one-machine).
 
-**A machine takes the memory that it uses, not the memory that it could use.** Three machines with 1, 4 and 16 GB took 0.4, 0.5 and 0.7 GB after their start. So a machine may use all that the owner gives, and what it has really taken is counted. macOS gets it back when the machine ends.
+**It runs as long as its step.** Starting takes about a second and ending half of one. A machine gives no memory back before it ends, so one that waited for another step would keep others from theirs. Its disk stays, with the environments and caches. One that no step has used for two weeks is deleted, since all of it can be made again.
 
-**It runs only when it is needed.** Starting takes about a second. It is shut down when nobody has used it for a minute, or at once when a step waits for its memory. Its disk stays, with the environments and caches.
+**A machine takes the memory that it uses, not the memory that it could use.** Three machines with 1, 4 and 16 GB took 0.4, 0.5 and 0.7 GB after their start. So a machine may use all that the owner gives, and what it takes is counted:
+
+| Memory | How much |
+|---|---|
+| For Linux and Docker in the machine | 512 MB, as long as it runs |
+| For the step and its containers | [What every step gets](assignment.md#memory-is-lent), with one difference: up to 2 GB more than it needs are lent, not everything that is free. When it uses more, it gets more |
+| What the machine has taken and the step does not use any more | It stays with the step until the machine ends, since the Mac does not get it back |
+
+The difference is there because Linux fills the memory it may use with files, which the Mac would not see again.
+
+**Machines that nobody needs end.** The coordinator ends them when a step is over, and looks for others when it has started or a Mac answers again. When there is no coordinator, tugg's part on the Mac ends a machine in which nothing has run for a minute. When that part is gone as well, the machine turns itself off after a minute.
+
+A request to end a machine can arrive late, when the coordinator that made it was killed and the next one already has a step there. So each use of a machine has a name of its own, and a request to end it says which one it means. One for an earlier use does nothing.
 
 ## What tugg places on the Mac
 
-One directory for each installation of tugg, in the home directory of the account that tugg uses. `tugg worker remove` deletes it.
+One directory for each installation of tugg, `~/.tugg/<installation>` in the home directory of the account that tugg uses. `tugg worker remove` deletes it. It is made when a step first needs it, and is left out of the backups of Time Machine.
 
 | | From | Size |
 |---|---|---|
-| [vfkit](https://github.com/crc-org/vfkit), which starts a machine with Apple's framework. It is signed by its makers, as macOS demands | Its makers' release, fetched on the Mac when it is first needed. tugg knows the checksum | 66 MB |
-| The part of tugg on the Mac, which starts and ends vfkit, makes the network of the machine and passes connections on | The coordinator brings it along | About 15 MB |
-| A disk with Linux and Docker | Made on the Mac when it is first needed, by a container: the image of Docker, and the kernel from Alpine's packages. About a minute | 0.6 GB, and what environments and caches need |
+| [vfkit](https://github.com/crc-org/vfkit), which starts a machine with Apple's framework. It is signed by its makers, as macOS demands | Its makers' release, fetched on the Mac when it is first needed. tugg knows the checksum | 64 MB |
+| The part of tugg on the Mac, which starts and ends vfkit, makes the network of the machine and passes connections on | The coordinator brings it along | 12 MB |
+| [The runner](runner.md), which is the first program in the machine too: it starts Docker, sets the clock and ends the machine | The coordinator brings it along | 4 MB |
+| A disk with Linux and Docker | Made on the Mac when it is first needed, by a container: the image of Docker, whose checksum tugg knows, and the kernel from Alpine's packages. About a minute | 0.5 GB |
+| A disk for each machine that was ever needed at the same time | Empty at first | What environments, caches and files need |
 
 Nobody has to publish the disk, so nobody has to trust one that tugg made.
 
 ## Connecting
 
-tugg starts its part on the Mac through the SSH connection that is there, once for each connection to Docker, as it does with [`docker system dial-stdio`](engines.md#docker). From there it goes through a socket that only the account can open. Nothing listens on a network.
+tugg starts its part on the Mac through SSH, once for each connection to Docker, as it does with [`docker system dial-stdio`](engines.md#docker). From there it goes through a socket that only the account can open. Nothing listens on a network. Each machine that runs has an SSH connection of its own, because an SSH server allows only about ten uses of one at the same time.
 
 vfkit does not pass on that only one direction of a connection was closed, and sending files depends on that. So tugg's part on the Mac and the runner in the machine send blocks with their lengths, and an empty one says that a direction has ended.
 
 ## The network of the machine
 
-The machine reaches the network through tugg's part on the Mac, which opens each connection as any program there would. It uses [gvisor-tap-vsock](https://github.com/containers/gvisor-tap-vsock) for this, as Podman does. So the VPN, the proxy and the name servers of the Mac hold for the machine as well. The network that macOS offers to virtual machines goes around them: with a VPN on one Mac, no name was found.
+The machine reaches the network through tugg's part on the Mac, which opens each connection as any program there would. It uses [gvisor-tap-vsock](https://github.com/containers/gvisor-tap-vsock) for this, as Podman does. So the VPN, the proxy and the name servers of the Mac hold for the machine as well. The network that macOS offers to virtual machines goes around them: with a VPN on one Mac, no name was found. It is as fast as that of the Mac: 11.5 MB/s inside and 10.1 outside, one after the other.
 
 Services that listen only on the Mac itself cannot be reached from the machine, and nobody else can reach the machine.
 
@@ -75,7 +92,7 @@ A machine can end at any moment: the Mac restarts, or somebody ends the process.
 
 - **A record that was written is there** when the machine starts again. The runner has it on the disk before it says so.
 - **Without a record, the step was interrupted.**
-- **Images can be damaged.** Docker does not wait until the files of an image are on the disk. After a cut, some were empty, and Docker did not notice. So an environment, an image and the runner count only once everything is written to the disk. This holds for the Docker of every worker, since any of them can lose its power.
+- **Images do not survive.** Docker does not wait until the files of an image are on the disk. After a cut, some were empty, and Docker did not notice. So the machine keeps a mark on its disk from the start of Docker until Docker has ended and everything is written. A machine that finds the mark when it starts was cut off. It deletes all but the volumes, and what the next step needs is fetched and made again. The volumes have the records, the caches and the files of the projects, which are checked with each use.
 
 ## Other workers
 
@@ -95,9 +112,9 @@ Nothing is decided. They are for steps that change the system: they need `root`,
 
 They are tried when machines with Linux are in use.
 
-## What was tried
+## What was measured
 
-On a laptop with an M2, 24 GB and macOS 27.3, with vfkit 0.6.4, over SSH, under an account that is not logged in, while the screen was locked and other programs were busy:
+Before it was built, on a laptop with an M2, 24 GB and macOS 27.3, with vfkit 0.6.4, over SSH, under an account that is not logged in, while the screen was locked and other programs were busy:
 
 | Question | Result |
 |---|---|
@@ -111,9 +128,18 @@ On a laptop with an M2, 24 GB and macOS 27.3, with vfkit 0.6.4, over SSH, under 
 | Is anything left in the memory afterwards? | No |
 | Does it work on macOS 15, with a VPN? | Yes: 0.7 to 1.1 seconds, and names are found |
 
+With tugg, on a desktop with an M4, 16 GB and macOS 15.8, December 2026:
+
+| Question | Result |
+|---|---|
+| How long does a command take that does nothing? | 2.3 to 2.7 seconds, from the command line to its end. In a container without a machine it is half a second |
+| How long does the first one take, when nothing is there? | 1.5 minutes. On a laptop that was busy, 4.5 minutes |
+| Does the disk give back space that was freed inside it? | Yes. After 600 MB were freed, it took 1.1 instead of 1.8 GB |
+| Is a machine slower when the coordinator is a service of macOS? | No |
+| Does it reach other machines of the local network then? | Yes |
+
+`TUGG_TEST_VIRTUAL=local go test -run TestVirtualMachines ./cmd/tugg` tests all of it with real machines on this Mac, and does harm to them at random moments.
+
 ## What is not known yet
 
-- How fast the network is. Only small files were fetched.
-- Whether the clock of the machine is right after the Mac has slept.
-- Whether the disk gives back space that was freed inside it.
-- Once, connections ended early when they went through an SSH connection shared by several programs. The cause was not found. The tests of the engine run through the connection that tugg uses, so they will show it.
+- Whether the clock of the machine is right after the Mac has slept. tugg sets it every two seconds, but nobody has looked.

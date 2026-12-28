@@ -103,7 +103,9 @@ type trial struct {
 	sent     int    // how many files the worker lacked
 	path     string // of the runner that was sent
 	caches   []engine.Mount
-	unsure   bool // the kernel did not tell the runner what the memory limit has ended
+	// machineAt is where the attempt has the files of the machine, over which it has all rights then.
+	machineAt string
+	unsure    bool // the kernel did not tell the runner what the memory limit has ended
 }
 
 // try prepares an attempt that runs the probe in an image that has nothing else.
@@ -165,19 +167,24 @@ func (c *trial) start(path string) {
 	ctx, cancel := c.context()
 	defer cancel()
 	c.path = path
-	attempt := engine.Attempt{
-		ID: c.id, From: c.from, Command: []string{path, "run"}, Mounts: c.mounts(!c.writable),
-		Memory: c.memory, Processors: []int{0}, Processes: 256, Network: !c.offline,
-	}
-	if c.machine.Processors > 1 {
-		attempt.Processors = []int{0, 1}
-	}
+	attempt := c.attempt(path)
 	// A coordinator that has lost the answer asks a second time.
 	for range 2 {
 		if err := c.engine.Begin(ctx, attempt); err != nil {
 			c.t.Fatal(err)
 		}
 	}
+}
+
+func (c *trial) attempt(path string) engine.Attempt {
+	a := engine.Attempt{
+		ID: c.id, From: c.from, Command: []string{path, "run"}, Mounts: c.mounts(!c.writable), Machine: c.machineAt,
+		Memory: c.memory, Processors: []int{0}, Processes: 256, Network: !c.offline,
+	}
+	if c.machine.Processors > 1 {
+		a.Processors = []int{0, 1}
+	}
+	return a
 }
 
 // log follows the attempt to its end.

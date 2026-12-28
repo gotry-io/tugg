@@ -98,6 +98,7 @@ func TestParseRefuses(t *testing.T) {
 		"not TOML at all":     {"image: x", ""},
 		"negative processors": {image + "[command.x]\ncpus = -1", "negative"},
 		"no such system":      {"[environment]\nsystem = \"windows\"", "windows"},
+		"containers on macOS": {mac + "containers = true", "cannot start containers"},
 		"home in a container": {image + "caches = [\"~/.npm\"]", "full path"},
 		"Xcode on Linux":      {image + "xcode = \"27.2\"", "system"},
 		"sandbox on Linux":    {image + "outside-sandbox = [\"/x\"]", "system"},

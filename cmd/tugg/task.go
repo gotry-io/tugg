@@ -135,7 +135,8 @@ func (c *command) request(p *project.Project, here string, args []string) (api.R
 		},
 		Step: runner.Step{
 			Command: args, Dir: filepath.ToSlash(dir), Files: files, Outputs: settings.Outputs, Caches: slices.Concat(p.Environment.Shared, p.Environment.Caches),
-			Git: settings.Git == nil || *settings.Git, TimeLimit: api.UsualTime, LogLimit: api.UsualLog, KeepFree: api.UsualKeepFree,
+			Containers: p.Environment.Containers,
+			Git:        settings.Git == nil || *settings.Git, TimeLimit: api.UsualTime, LogLimit: api.UsualLog, KeepFree: api.UsualKeepFree,
 		},
 	}
 	if settings.On != nil {

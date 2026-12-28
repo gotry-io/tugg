@@ -4,6 +4,7 @@ User-visible changes by version. Versions follow [Semantic Versioning](https://s
 
 ## [Unreleased]
 
+- Commands that start containers themselves, such as `docker compose up` or tests with a database in a container. `containers = true` under `[environment]` in `tugg.toml` asks for it. Each such command gets a Docker of its own, which is empty and sees the project's files and ports as on your own computer. It runs in a small virtual machine that tugg starts for it on a Mac with Apple silicon and ends afterwards; nothing has to be installed there. `tugg status` shows `VMs` for a worker that can do this.
 - When a command on macOS was interrupted and ran again, another one could take its account in between, so that both ran under it. The account now stays with the command.
 - `tugg worker add --macos` says in a few lines what it is about to do on the Mac. It shows the script only when asked, and what the programs of macOS write only when something went wrong.
 

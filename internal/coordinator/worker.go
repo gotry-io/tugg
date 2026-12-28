@@ -12,6 +12,7 @@ import (
 	"github.com/gotry-io/tugg/internal/engine"
 	"github.com/gotry-io/tugg/internal/ledger"
 	"github.com/gotry-io/tugg/internal/load"
+	"github.com/gotry-io/tugg/internal/virtual"
 )
 
 const (
@@ -32,9 +33,11 @@ const (
 type worker struct {
 	ledger.Worker
 	c     *Coordinator
+	host  *worker // where a virtual machine is, and otherwise this one
 	room  *room
 	mu    sync.Mutex // held while connecting
 	link  *link
+	turn  string // for which a virtual machine may run
 	users int
 	quiet *time.Timer
 	gone  context.Context // ends when it is not a worker any more
@@ -49,14 +52,18 @@ type worker struct {
 	pause   time.Duration // before the next look
 	load    load.Load
 	pace    float64              // how fast one processor is
-	paced   bool                 // whether it is known that this version of the runner has measured that
+	stray   bool                 // a virtual machine may run there that nobody needs
 	without map[string]time.Time // images that it could not get, until when that counts
 	images  []string             // of a Mac, when it was connected
 	slots   map[string]time.Time // when files can be placed in one again, if that is not long ago
+
+	measuring sync.Mutex // held while this version of the runner finds out what the machine can
+	measured  bool
 }
 
 // lacks notes whether the worker can get an image from its registry.
 func (w *worker) lacks(image string, it bool) {
+	w = w.host
 	w.state.Lock()
 	defer w.state.Unlock()
 	if !it {
@@ -70,6 +77,7 @@ func (w *worker) lacks(image string, it bool) {
 }
 
 func (w *worker) isWithout(image string) bool {
+	w = w.host
 	w.state.Lock()
 	defer w.state.Unlock()
 	return time.Now().Before(w.without[image]) || w.OnMac() && !engine.Offers(w.images, image)
@@ -135,13 +143,28 @@ func (w *worker) settle(ctx context.Context, project string, slot int) error {
 }
 
 // A link is one connection to a machine. Two links are the same if their pointers are.
-type link struct{ Machine }
+type link struct {
+	Machine
+	virtual Virtual // that has started it, if it is a virtual one
+}
+
+func (l *link) Close() error {
+	err := l.Machine.Close()
+	if l.virtual != nil {
+		err = errors.Join(err, l.virtual.Close())
+	}
+	return err
+}
 
 // errGone is returned for a machine that is not a worker any more.
 var errGone = errors.New("the machine was removed from the workers")
 
+// errOff is returned for a virtual machine to which nobody is connected.
+var errOff = errors.New("the virtual machine is not in use")
+
 func newWorker(c *Coordinator, w ledger.Worker) *worker {
-	one := &worker{Worker: w, c: c, pace: w.Speed, images: w.Images}
+	one := &worker{Worker: w, c: c, pace: w.Speed, images: w.Images, stray: true}
+	one.host = one
 	one.room = newRoom(w.Memory, w.Processors, func(do func(context.Context)) { c.all.Go(func() { do(c.ctx) }) })
 	if w.OnMac() {
 		one.room.accounts = 1
@@ -158,28 +181,75 @@ func (w *worker) within(ctx context.Context) (context.Context, func()) {
 }
 
 func (w *worker) speed() float64 {
+	w = w.host
 	w.state.Lock()
 	defer w.state.Unlock()
 	return max(w.pace, 1)
 }
 
 // remeasure measures the speed again after an upgrade of tugg, since what two versions measure
-// cannot be compared. If that fails, the old one counts until the coordinator starts again.
+// cannot be compared. It also finds out whether the machine can start virtual ones, which get what its owner
+// has given to tugg already. If that fails, what was known counts until the coordinator starts again.
 func (w *worker) remeasure(ctx context.Context, link *link) {
-	w.state.Lock()
-	done := w.paced
-	w.paced = true
-	w.state.Unlock()
-	if done {
+	w.measuring.Lock()
+	defer w.measuring.Unlock()
+	if w.measured {
 		return
 	}
+	w.measured = true
 	record := w.Worker
-	if w.c.measureSpeed(ctx, link, &record) != nil || w.c.ledger.SetSpeed(record) != nil {
+	if w.c.measureSpeed(ctx, link, &record) != nil || record.MeasuredBy == w.MeasuredBy {
+		return
+	}
+	if !w.OnMac() && w.Virtual == 0 {
+		has, err := w.c.hasMemoryForMachines(ctx, record)
+		if err != nil {
+			return
+		}
+		if has > 0 {
+			record.Virtual = w.room.all()
+		}
+	}
+	if w.c.ledger.SetMeasured(record) != nil {
 		return
 	}
 	w.state.Lock()
-	defer w.state.Unlock()
 	w.pace = record.Speed
+	w.state.Unlock()
+	if w.Virtual > 0 || record.Virtual == 0 {
+		return
+	}
+	w.c.mu.Lock()
+	if w.c.workers[w.Name] == w { // and nobody has removed it meanwhile
+		w.c.know(w.c.machines(w, record.Virtual))
+	}
+	w.c.mu.Unlock()
+	w.c.change(true)
+}
+
+func (w *worker) isMeasured() bool {
+	w.measuring.Lock()
+	defer w.measuring.Unlock()
+	return w.measured
+}
+
+// examine finds out about each worker what this version of tugg wants to know, as far as they answer.
+func (c *Coordinator) examine(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, answerTime)
+	defer cancel()
+	var asking sync.WaitGroup
+	for _, w := range c.list() {
+		if w.Beside != "" {
+			continue
+		}
+		asking.Go(func() {
+			if link, release, err := w.connected(ctx); err == nil {
+				w.remeasure(ctx, link)
+				release()
+			}
+		})
+	}
+	asking.Wait()
 }
 
 // strength is what so many of the processors do together, zero standing for all.
@@ -192,6 +262,7 @@ func (w *worker) strength(processors int) float64 {
 
 // look reads in the background how busy the machine is, unless that is known.
 func (w *worker) look() {
+	w = w.host
 	w.state.Lock()
 	defer w.state.Unlock()
 	if w.looking || time.Since(w.looked) < w.pause || w.c.ctx.Err() != nil {
@@ -224,6 +295,7 @@ func (w *worker) look() {
 			w.setAway(err)
 		} else {
 			w.setHere()
+			w.endStrays()
 		}
 		w.state.Lock()
 		failed := w.pause
@@ -243,6 +315,7 @@ func (w *worker) look() {
 
 // lookNow looks, however short ago the last time was, and says what it sees if that comes soon.
 func (w *worker) lookNow(ctx context.Context) (now load.Load, known bool) {
+	w = w.host
 	ctx, cancel := context.WithTimeout(ctx, lookPatience)
 	defer cancel()
 	began := time.Now()
@@ -263,6 +336,7 @@ func (w *worker) lookNow(ctx context.Context) (now load.Load, known bool) {
 // That a machine did not answer counts anyway: it is asked again after a while, and nobody waits
 // for that.
 func (w *worker) seen(since time.Time) (now load.Load, known bool, problem error) {
+	w = w.host
 	w.state.Lock()
 	defer w.state.Unlock()
 	if time.Since(w.looked) > lookCounts || w.unseen == nil && w.looked.Before(since) {
@@ -273,15 +347,31 @@ func (w *worker) seen(since time.Time) (now load.Load, known bool, problem error
 
 // connected returns a connection. release has to be called when it is not used any more.
 func (w *worker) connected(ctx context.Context) (e *link, release func(), err error) {
+	return w.connect(ctx, true)
+}
+
+// watched returns a connection to look after what runs already. A virtual machine is not started for that.
+func (w *worker) watched(ctx context.Context) (e *link, release func(), err error) {
+	return w.connect(ctx, w.Number == 0)
+}
+
+func (w *worker) connect(ctx context.Context, start bool) (e *link, release func(), err error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.gone.Err() != nil {
 		return nil, nil, context.Cause(w.gone)
 	}
 	if w.link == nil {
-		ctx, cancel := context.WithTimeout(ctx, answerTime)
+		if !start {
+			return nil, nil, errOff
+		}
+		time := answerTime
+		if w.Number > 0 {
+			time = virtualTime
+		}
+		ctx, cancel := context.WithTimeout(ctx, time)
 		defer cancel()
-		e, err := w.c.Connect(ctx, w.Worker)
+		e, err := w.open(ctx)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -297,7 +387,7 @@ func (w *worker) connected(ctx context.Context) (e *link, release func(), err er
 			w.images = m.Images
 			w.state.Unlock()
 		}
-		w.link = &link{e}
+		w.link = e
 	}
 	if w.quiet != nil {
 		w.quiet.Stop()
@@ -348,7 +438,7 @@ func (w *worker) setHere() {
 
 // final are errors that do not go away by trying again.
 func final(err error) bool {
-	for _, one := range []error{engine.ErrUnknown, engine.ErrRunning, engine.ErrNoImage, errStop, errGone} {
+	for _, one := range []error{engine.ErrUnknown, engine.ErrRunning, engine.ErrNoImage, virtual.ErrLacking, errStop, errGone} {
 		if errors.Is(err, one) {
 			return true
 		}
@@ -404,6 +494,13 @@ func (w *worker) do(ctx context.Context, say func(string, ...any), operation fun
 				w.setAway(err)
 				silent = time.Now()
 			}
+		} else if final(err) {
+			return err
+		} else if errors.Is(err, virtual.ErrFailed) { // the worker answers, and its virtual machine does not start
+			if failures++; failures >= tries {
+				return err
+			}
+			pause = shortestWait << failures
 		} else {
 			if silent.IsZero() {
 				silent = time.Now()

@@ -301,6 +301,9 @@ func (c *conversation) Close() error {
 
 // Begin starts an attempt.
 func (e *Engine) Begin(ctx context.Context, attempt engine.Attempt) error {
+	if attempt.Machine != "" {
+		return fmt.Errorf("the attempt %s would get all rights over a Mac", attempt.ID)
+	}
 	_, err := e.simple(ctx, mac.Begin, mac.Request{Attempt: &attempt})
 	return err
 }

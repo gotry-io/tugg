@@ -8,13 +8,15 @@ RUNNERS := internal/payload/runners
 build: runners
 	CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$(VERSION)" -o tugg ./cmd/tugg
 
-# The same source gives the same bytes, so a worker that has this runner is not sent it again.
+# What tugg brings to its workers. The same source gives the same bytes, so a worker that has it is not sent
+# it again.
 runners:
 	@for target in linux/arm64 linux/amd64 darwin/arm64; do \
 		to=$(RUNNERS)/$${target%/*}-$${target#*/} && \
 		CGO_ENABLED=0 GOOS=$${target%/*} GOARCH=$${target#*/} go build -trimpath -buildvcs=false -ldflags "-s -w -buildid=" -o $$to ./cmd/tugg-runner && \
 		gzip -9 -n -f $$to || exit 1; \
 	done
+	@CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -buildvcs=false -ldflags "-s -w -buildid=" -o $(RUNNERS)/virtual ./cmd/tugg-virtual && gzip -9 -n -f $(RUNNERS)/virtual
 
 TARGETS ?= darwin/arm64 darwin/amd64 linux/arm64 linux/amd64
 OUT ?= dist
@@ -50,7 +52,7 @@ vet:
 
 lint:
 	GOOS=linux "$$(go tool -n $(STATICCHECK))" ./...
-	GOOS=darwin GOARCH=arm64 "$$(go tool -n $(STATICCHECK))" ./internal/runner ./internal/macos ./internal/engine/... ./cmd/tugg-runner
+	GOOS=darwin GOARCH=arm64 "$$(go tool -n $(STATICCHECK))" ./internal/runner ./internal/macos ./internal/engine/... ./internal/virtual/... ./cmd/tugg-runner ./cmd/tugg-virtual
 
 # Without a Docker or a Mac, the tests that need one are skipped. A result has to say so, or it would
 # claim more than was tested. go test itself shows it only among all the rest.

@@ -31,6 +31,39 @@ import (
 // moments are not the same again.
 func TestAtRandom(t *testing.T) {
 	t.Parallel()
+	lasting, chance := randomly(t)
+	jobs, commands := newJobs(20+int(lasting/time.Second)*4, chance)
+	env, pids := fakeSSH(t)
+	p := newPlaceOn(t, "worker.example.com", commands, env...)
+	p.write("work.sh", workScript)
+	if n, err := strconv.Atoi(strings.Join(askDocker("info", "--format", "{{.NCPU}}"), "")); err == nil && n > 4 {
+		p.expect(0, nil, "worker", "add", "worker.example.com", "--memory", "1GB", "--cpus", strconv.Itoa(n-2))
+	}
+	p.expect(0, nil, "true") // makes the environment
+	h := &harm{place: p, pids: pids, chance: chance, hurt: map[int64]bool{}, times: map[string]int{}}
+	jobs = p.underHarm(jobs, lasting, 1500*time.Millisecond, 90*time.Second, chance, h.do)
+	t.Logf("%d tasks, and harm: %v", len(jobs), h.times)
+
+	marks := counted(p.expect(0, nil, "cat", "/cache/marks"))
+	p.checkAll(jobs, h.hurt, marks)
+
+	// A new connection is where the coordinator removes what is left.
+	cut(t, pids)
+	p.expect(0, nil, "true")
+	for _, list := range [][]string{{"ps", "--all", "--format", "{{.Names}}"}, {"volume", "ls", "--format", "{{.Name}}"}} {
+		for _, name := range askDocker(append(list, "--filter", "label=tugg="+p.installation())...) {
+			if ofAttempt.MatchString(name) || strings.Contains(name, "-talk-") {
+				t.Errorf("%s is left on the worker", name)
+			}
+		}
+	}
+	if n := running(t, pids); n > 1 {
+		t.Errorf("%d connections are open, want one", n)
+	}
+}
+
+// randomly says for how long harm is done, and gives what chooses it.
+func randomly(t *testing.T) (time.Duration, *rand.Rand) {
 	lasting := 15 * time.Second
 	if text := os.Getenv("TUGG_TEST_RANDOM"); text != "" {
 		var err error
@@ -46,23 +79,24 @@ func TestAtRandom(t *testing.T) {
 		}
 	}
 	t.Logf("TUGG_TEST_SEED=%d", seed)
-	chance := rand.New(rand.NewPCG(seed, 0))
+	return lasting, rand.New(rand.NewPCG(seed, 0))
+}
 
-	jobs := make([]*job, 20+int(lasting/time.Second)*4)
+// newJobs returns jobs, and what the project file says about their commands.
+func newJobs(n int, chance *rand.Rand) ([]*job, string) {
+	jobs := make([]*job, n)
 	var commands strings.Builder
 	for i := range jobs {
 		jobs[i] = newJob(i, chance)
 		fmt.Fprintf(&commands, "[command.%q]\noutputs = [\"out/%d\"]\nmemory = \"64MB\"\ncpus = 1\n", strings.Join(jobs[i].command(), " "), i)
 	}
-	env, pids := fakeSSH(t)
-	p := newPlaceOn(t, "worker.example.com", commands.String(), env...)
-	p.write("work.sh", workScript)
-	if n, err := strconv.Atoi(strings.Join(askDocker("info", "--format", "{{.NCPU}}"), "")); err == nil && n > 4 {
-		p.expect(0, nil, "worker", "add", "worker.example.com", "--memory", "1GB", "--cpus", strconv.Itoa(n-2))
-	}
-	p.expect(0, nil, "true") // makes the environment
-	h := &harm{place: p, pids: pids, chance: chance, hurt: map[int64]bool{}, times: map[string]int{}}
+	return jobs, commands.String()
+}
 
+// underHarm runs jobs as long as harm is done, and waits for their ends. It returns those that were begun.
+// The pauses between two harms are short ones more often than long ones.
+func (p *place) underHarm(jobs []*job, lasting, longest, patient time.Duration, chance *rand.Rand, harm func()) []*job {
+	p.t.Helper()
 	// The commands are given in another order than harm is done, by several people at once.
 	over := make(chan struct{})
 	todo := make(chan *job)
@@ -87,8 +121,9 @@ func TestAtRandom(t *testing.T) {
 		}
 	}()
 	for end := time.Now().Add(lasting); time.Now().Before(end); {
-		time.Sleep(time.Duration(50+chance.IntN(900)) * time.Millisecond)
-		h.do()
+		part := chance.Float64()
+		time.Sleep(50*time.Millisecond + time.Duration(part*part*float64(longest)))
+		harm()
 	}
 	close(over)
 	jobs = jobs[:<-given]
@@ -96,39 +131,33 @@ func TestAtRandom(t *testing.T) {
 	go func() { people.Wait(); close(done) }()
 	select {
 	case <-done:
-	case <-time.After(90 * time.Second):
+	case <-time.After(patient):
 		out, _ := p.tugg("status")
-		t.Fatalf("90 seconds after the last harm, tasks have not ended:\n%s", out)
+		p.t.Fatalf("%v after the last harm, tasks have not ended:\n%s", patient, out)
 	}
-	t.Logf("%d tasks, and harm: %v", len(jobs), h.times)
+	return jobs
+}
 
+// counted says how often each line is there.
+func counted(text string) map[string]int {
 	marks := map[string]int{}
-	for line := range strings.Lines(p.expect(0, nil, "cat", "/cache/marks")) {
+	for line := range strings.Lines(text) {
 		marks[strings.TrimSpace(line)]++
 	}
+	return marks
+}
+
+func (p *place) checkAll(jobs []*job, hurt map[int64]bool, marks map[string]int) {
+	p.t.Helper()
 	if n := marks["two at once"]; n > 0 {
-		t.Errorf("%d times, a step had a cache that another one still used", n)
+		p.t.Errorf("%d times, a step had a cache that another one still used", n)
 	}
 	attempts, records := p.records()
 	ends := map[api.State]int{}
 	for _, j := range jobs {
-		ends[j.check(p, records, attempts, h.hurt, marks)]++
+		ends[j.check(p, records, attempts, hurt, marks)]++
 	}
-	t.Logf("the tasks ended as: %v", ends)
-
-	// A new connection is where the coordinator removes what is left.
-	cut(t, pids)
-	p.expect(0, nil, "true")
-	for _, list := range [][]string{{"ps", "--all", "--format", "{{.Names}}"}, {"volume", "ls", "--format", "{{.Name}}"}} {
-		for _, name := range askDocker(append(list, "--filter", "label=tugg="+p.installation())...) {
-			if ofAttempt.MatchString(name) || strings.Contains(name, "-talk-") {
-				t.Errorf("%s is left on the worker", name)
-			}
-		}
-	}
-	if n := running(t, pids); n > 1 {
-		t.Errorf("%d connections are open, want one", n)
-	}
+	p.t.Logf("the tasks ended as: %v", ends)
 }
 
 const workScript = `
@@ -273,7 +302,7 @@ func (j *job) check(p *place, records map[int64]api.Task, attempts map[int64][]i
 		if strings.HasPrefix(line, "tugg: It was interrupted and runs again") {
 			parts = append(parts, nil)
 		}
-		short = short || strings.HasPrefix(line, "tugg: The end of the log is missing")
+		short = short || strings.HasPrefix(line, "tugg: The end of the log can be missing")
 		if rest, ok := strings.CutPrefix(line, "line "+strconv.Itoa(j.id)+" "); ok {
 			n, err := strconv.Atoi(strings.TrimSpace(rest))
 			if err != nil {

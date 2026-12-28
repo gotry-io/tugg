@@ -27,6 +27,9 @@ type Outside struct {
 	// has to harm it.
 	Mac  bool
 	Harm func(ctx context.Context, volume, file string) error
+
+	// Whole says that the machine has nothing but what is tugg's, so an attempt can get all rights over it.
+	Whole bool
 }
 
 // Test checks everything that needs no interruption of the engine. The engine belongs to the
@@ -59,6 +62,7 @@ func Test(t *testing.T, e engine.Engine, outside Outside) {
 			"what the worker does not have": (*bench).unknown,
 			"caches":                        (*bench).caches,
 			"what others have left":         (*bench).others,
+			"containers of a step":          (*bench).containers,
 		} {
 			t.Run(name, func(t *testing.T) { b.parallel(t); test(b, t) })
 		}
@@ -1017,5 +1021,70 @@ func (b *bench) clean(t *testing.T) {
 	}
 	if left, err := b.engine.List(ctx); err != nil || len(left) > 0 {
 		t.Errorf("still there: %+v, %v", left, err)
+	}
+}
+
+// containers has steps start containers themselves, in an image that has nothing for that.
+func (b *bench) containers(t *testing.T) {
+	try := func(t *testing.T, args ...string) *trial {
+		c := b.try(t, append([]string{"containers"}, args...)...)
+		c.step.Containers, c.machineAt = true, runner.Machine
+		c.memory = engine.Memory{Limit: 512 << 20, Hidden: true}
+		return c
+	}
+	if !b.outside.Whole {
+		c := try(t)
+		ctx, cancel := c.context()
+		defer cancel()
+		if err := b.engine.Begin(ctx, c.attempt("/x")); err == nil {
+			t.Error("an attempt got all rights over a machine that is not tugg's alone")
+		}
+		return
+	}
+	for name, c := range map[string]struct {
+		args  []string
+		user  string
+		limit int64
+		check func(t *testing.T, end *runner.Ending, log string, outputs map[string]string) bool
+	}{
+		"files, ports and a clean start": {args: []string{"use"}, user: "1234:5678", check: func(_ *testing.T, end *runner.Ending, _ string, outputs map[string]string) bool {
+			return end.Succeeded() && !end.Network.Used() && outputs["out/inside"] == "written by a container"
+		}},
+		"one that goes on": {args: []string{"leave"}, check: func(_ *testing.T, end *runner.Ending, _ string, _ map[string]string) bool {
+			return end.Succeeded() && end.Usage.Duration < 20*time.Second
+		}},
+		"one that uses the network": {args: []string{"send"}, check: func(_ *testing.T, end *runner.Ending, _ string, _ map[string]string) bool {
+			return end.Succeeded() && end.Network.First == "192.0.2.1"
+		}},
+		"one that reaches its own limit of memory": {args: []string{"eat", "64m"}, check: func(_ *testing.T, end *runner.Ending, log string, _ map[string]string) bool {
+			return end.Succeeded() && strings.Contains(log, "ended with 137")
+		}},
+		"one that reaches the limit of the step": {args: []string{"eat", "0"}, limit: 256 << 20, check: func(_ *testing.T, end *runner.Ending, _ string, _ map[string]string) bool {
+			return !end.Succeeded() && end.Memory > 0
+		}},
+		"the limit is hidden": {args: []string{"limit"}, check: func(_ *testing.T, end *runner.Ending, log string, _ map[string]string) bool {
+			return end.Succeeded() && !strings.Contains(log, strconv.Itoa(512<<20))
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := try(t, c.args...)
+			a.step.User = c.user
+			if c.args[0] == "use" {
+				a.step.Outputs = []string{"out/**"}
+			}
+			if c.limit > 0 {
+				a.memory.Limit = c.limit
+			}
+			a.begin()
+			log := a.log()
+			end, _, outputs := a.ending()
+			if end == nil {
+				end = a.settled()
+			}
+			if !c.check(t, end, log, outputs) {
+				t.Errorf("got %+v and %v\n%s", end, outputs, log)
+			}
+		})
 	}
 }

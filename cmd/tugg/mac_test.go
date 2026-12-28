@@ -42,8 +42,11 @@ func TestRequestForMacOS(t *testing.T) {
 	if r.Environment.Image != "xcode:27.2" || r.Settings.Offline || len(r.Step.Outside) != 1 {
 		t.Errorf("with Xcode, it asks for %+v, %+v", r.Environment, r.Settings)
 	}
-	if r := request("[environment]\nimage = \"x\""); r.Environment.System != "" || r.Environment.Image != "x" || r.Settings.Offline {
+	if r := request("[environment]\nimage = \"x\""); r.Environment.System != "" || r.Environment.Image != "x" || r.Settings.Offline || r.Step.Containers {
 		t.Errorf("a container is asked for with %+v, %+v", r.Environment, r.Settings)
+	}
+	if r := request("[environment]\nimage = \"x\"\ncontainers = true"); !r.Step.Containers {
+		t.Error("a Docker is not asked for")
 	}
 }
 

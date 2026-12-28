@@ -10,9 +10,11 @@ import (
 )
 
 // container is the cage on Linux. The runner is its first process and runs as root.
-type container struct{}
+type container struct {
+	divided bool // the processes of the step are in a group of their own, beside those of its containers
+}
 
-var _ cage = container{}
+var _ cage = (*container)(nil)
 
 // Run runs the step whose container this is, and returns the code to end with. It has to be the
 // container's first process: it ends everything else there.
@@ -21,10 +23,10 @@ func Run(p Places, out, errOut io.Writer) int {
 		fmt.Fprintln(errOut, "tugg: The runner works only as the first process of a container.")
 		return exitProblem
 	}
-	return runIn(container{}, p, out, errOut)
+	return runIn(&container{}, p, out, errOut)
 }
 
-func (container) account(name string, volumes []string) (account, error) {
+func (*container) account(name string, volumes []string) (account, error) {
 	who, err := lookUp("/etc", name)
 	if err != nil {
 		return who, err
@@ -37,16 +39,16 @@ func (container) account(name string, volumes []string) (account, error) {
 	return who, nil
 }
 
-func (container) start(_ Step, command []string, who account) ([]string, error) {
+func (*container) start(_ Step, command []string, who account) ([]string, error) {
 	self, err := os.Executable()
 	return append([]string{self, "start", who.String()}, command...), err
 }
 
 // reaches is true, because a container has nothing that is not the step's.
-func (container) reaches(string) bool { return true }
+func (*container) reaches(string) bool { return true }
 
 // end ends every process but this one, which is the first and gets the endings of all others.
-func (container) end() error {
+func (*container) end() error {
 	_ = syscall.Kill(-1, syscall.SIGKILL) // it fails if there is none
 	return nil
 }

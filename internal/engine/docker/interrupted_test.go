@@ -58,7 +58,7 @@ func inside(t *testing.T) (*Engine, string) {
 	inner := "tugg-test-" + strings.ToLower(rand.Text()[:8])
 	t.Cleanup(func() { command(t, "rm", "--force", "--volumes", inner) })
 	command(t, "run", "--detach", "--privileged", "--name", inner, "--memory", "3g", "--env", "DOCKER_TLS_CERTDIR=", image)
-	e, err := New("test", Socket(throughCommand(t, "docker", "exec", "--interactive", inner, "docker", "system", "dial-stdio")), nobody)
+	e, err := NewWhole("test", Socket(throughCommand(t, "docker", "exec", "--interactive", inner, "docker", "system", "dial-stdio")), nobody)
 	if err != nil {
 		t.Fatal(err)
 	}

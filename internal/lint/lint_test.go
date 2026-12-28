@@ -29,6 +29,7 @@ var foreign = map[string][]string{
 	"internal/ledger":             {"modernc.org/sqlite"},
 	"internal/macos":              {"golang.org/x/sys/unix"},
 	"internal/project":            {"github.com/BurntSushi/toml"},
+	"internal/virtual/mac":        {"golang.org/x/sys/unix", "github.com/containers/gvisor-tap-vsock/pkg/", "github.com/sirupsen/logrus"},
 }
 
 var tableRow = regexp.MustCompile("^\\| `([^`]+)` \\|.*\\|([^|]*)\\|$")

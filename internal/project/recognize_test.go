@@ -185,6 +185,28 @@ func TestNotRecognized(t *testing.T) {
 	}
 }
 
+// That commands start containers is not to be seen in the files. A project that says it still has its
+// environment recognized.
+func TestRecognizeWithContainers(t *testing.T) {
+	root := t.TempDir()
+	git(t, root, "init", "--quiet")
+	write(t, root, map[string]string{"package.json": "{}", FileName: "[environment]\ncontainers = true\n"})
+	p, err := Find(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := p.Files()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Environment.Known() {
+		t.Error("it names an environment")
+	}
+	if _, err := p.Recognize(files); err != nil || !p.Environment.Containers || p.Environment.Image == "" {
+		t.Errorf("recognized: %+v, %v", p.Environment, err)
+	}
+}
+
 // What tugg init writes gives the same environment as what was recognized.
 func TestDescribe(t *testing.T) {
 	root := t.TempDir()

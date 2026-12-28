@@ -37,6 +37,8 @@ type cage interface {
 	// account finds what the command runs as, by the name that the image has for it, and gives it
 	// the directories that are volumes.
 	account(name string, volumes []string) (account, error)
+	// docker starts a Docker for this step alone, and returns when it answers.
+	docker(p Places) error
 	// start is the program that turns into a command of the step's, inside the cage.
 	start(step Step, command []string, who account) ([]string, error)
 	// end ends every process of the step, and returns when none is left.
@@ -133,6 +135,11 @@ func run(c cage, p Places, end *Ending, out, errOut io.Writer) error {
 		return fmt.Errorf("the command cannot be started: %w", err)
 	}
 	os.Setenv("PWD", dir)
+	if step.Containers {
+		if err := c.docker(p); err != nil {
+			return fmt.Errorf("a Docker for the step cannot be started: %w", err)
+		}
+	}
 	return command(c, p, step, who, end, out, errOut)
 }
 

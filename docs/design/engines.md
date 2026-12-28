@@ -10,10 +10,10 @@ The project says what it needs, and never names an engine. The coordinator looks
 |---|---|---|---|
 | Linux, as nearly all do | Nothing | A container, with Docker | Built |
 | Xcode or Apple's SDK | `system = "macos"` | [The sandbox of a Mac](macos.md) | Built |
-| A Docker of its own | `containers = true` | A container in [a virtual machine](virtual-machines.md) on a Mac | Proposed |
+| A Docker of its own | `containers = true` | A container in [a virtual machine](virtual-machines.md) on a Mac | Built |
 | A macOS that it may change | Not decided | [A virtual machine](virtual-machines.md#machines-with-macos) with macOS | Not decided |
 
-A worker is a machine, not an engine. A Mac can offer containers and the sandbox, and both take from the one amount of memory that its owner gives. `tugg worker add` finds out [what a machine offers](macos.md#what-a-worker-offers), and `tugg status` shows it.
+A worker is a machine, not an engine. A Mac can offer containers, the sandbox and virtual machines, and all take from the one amount of memory that its owner gives. `tugg worker add` finds out [what a machine offers](macos.md#what-a-worker-offers), and `tugg status` shows it.
 
 ## Operations
 
@@ -23,7 +23,7 @@ A worker is a machine, not an engine. A Mac can offer containers and the sandbox
 | `Resolve` | Finds the exact image that a name stands for, such as the checksum of a tag, makes sure the worker has it, and says as which user its commands run. A login for the registry comes with the request and is not kept |
 | `Import` | Makes an environment that holds one executable, the runner |
 | `Talk` | Starts a short container and connects to its input and output, for sending and receiving files |
-| `Begin` | Starts an attempt: environment, command, limits, network, volumes. It goes on without a connection. In a container the command starts as root, and the runner changes to the image's user |
+| `Begin` | Starts an attempt: environment, command, limits, network, volumes. It goes on without a connection. In a container the command starts as root, and the runner changes to the image's user. An attempt that starts containers gets all rights over the machine, and only an engine that knows that the machine is tugg's alone does that |
 | `Follow` | The log from a given position, then that the attempt has ended |
 | `OutOfMemory` | Whether the memory limit ended a process of an attempt, for kernels that do not tell the runner |
 | `Measure` | The memory that an attempt uses at this moment, and the processor time it has used so far |
@@ -39,7 +39,7 @@ An environment is made by running a command and keeping what it leaves. There is
 
 ## What every engine has to hold
 
-These are tests in `internal/engine/enginetest`. An engine that does not pass them all is not used. They run with the real runner. `make check` tests Docker, but for the shutdown and the power cut. `make inside` tests those, and all the others once more, with an engine inside a container: a new installation, which can store images in another way than the one on your machine. That is as close as it gets without pulling a plug: what the kernel had not yet written to the disk is not lost. The sandbox is tested where `TUGG_TEST_MAC` names [an account of tugg's](macos.md#what-a-worker-offers) on a Mac, such as `tugg@mac.example.com`.
+These are tests in `internal/engine/enginetest`. An engine that does not pass them all is not used. They run with the real runner. `make check` tests Docker, but for the shutdown and the power cut. `make inside` tests those, and all the others once more, with an engine inside a container: a new installation, which can store images in another way than the one on your machine, and which is tugg's alone (14). That is as close as it gets without pulling a plug: what the kernel had not yet written to the disk is not lost. The sandbox is tested where `TUGG_TEST_MAC` names [an account of tugg's](macos.md#what-a-worker-offers) on a Mac, such as `tugg@mac.example.com`.
 
 1. An attempt that did not run to its end leaves no record of an ending, whether tugg ended it, the engine was shut down or the power failed.
 2. A record that exists survives all of these.
@@ -54,6 +54,7 @@ These are tests in `internal/engine/enginetest`. An engine that does not pass th
 11. The limit of memory can be changed while an attempt runs. A smaller one takes away files that the kernel keeps in memory, and swaps out what the attempt may swap; a larger one can be used at once. An attempt that exceeds the limit and its swap space is ended. Files that are not on the disk yet cannot be taken away, so `Measure` counts them, and nobody sets a limit below what it says.
 12. A program finds the limit of memory where the system tells it, unless `Begin` says that it is hidden. Then it finds what the machine has. Everything else that the engine keeps from an attempt stays hidden as well.
 13. A step finds nothing that another one has left, neither files nor processes, but for its caches. These are the same for each step of the project that comes later, also after one that was ended by force.
+14. In a machine that is tugg's alone, a step can start containers. They see its files, its ports and nothing of another step, count for its limit of memory and for its use of the network, and end with it.
 
 ## What does not cross the boundary
 
@@ -70,7 +71,9 @@ Names of containers and images, the engine's own codes and its error texts stay 
 - Steps get a quarter of the usual claim on processors, so that the owner's containers come first.
 - Where the machine has no swap space or does not count who uses it, as with cgroup version 1 on most systems, the limit is all a step has.
 
-Docker passes all tests in version 29.10.2, and in version 24.0.2 on Linux 4.4 with cgroup version 1, December 2026. `TUGG_TEST_THROUGH` lets the tests run with the Docker of another machine.
+- A step with a Docker of its own runs in a privileged container that sees the machine's files read-only, for the programs of Docker. tugg does this only in [its own virtual machines](virtual-machines.md).
+
+Docker passes all tests in version 29.10.2, and in version 24.0.2 on Linux 4.4 with cgroup version 1, December 2026. `TUGG_TEST_THROUGH` lets the tests run with the Docker of another machine, and `TUGG_TEST_WHOLE=1` says that this machine is tugg's alone.
 
 ## The sandbox of macOS
 

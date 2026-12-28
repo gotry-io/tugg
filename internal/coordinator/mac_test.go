@@ -244,8 +244,9 @@ func TestAMacWithoutDocker(t *testing.T) {
 	}
 }
 
-// An account has one step at a time. A step that has to begin again keeps its place, also while its
-// environment is made once more. Otherwise another one would run beside it.
+// An account and a virtual machine have one step at a time. A step that has to begin again keeps its place,
+// also while its environment is made once more. Otherwise another one would run beside it, and a virtual
+// machine end with the first of the two.
 func TestAStepThatBeginsAgainKeepsItsPlace(t *testing.T) {
 	t.Parallel()
 	// loses has a machine lose the environment of the first step, and get it again only when again is called.
@@ -288,5 +289,29 @@ func TestAStepThatBeginsAgainKeepsItsPlace(t *testing.T) {
 		again()
 		succeeds(t, c, account, one)
 		succeeds(t, c, account, two)
+	})
+
+	t.Run("in a virtual machine", func(t *testing.T) {
+		t.Parallel()
+		h := house{}
+		_, mac := h.addMac(t, "mac", 8, 16)
+		first, second := mac.at(1), mac.at(2)
+		again := loses(first)
+		c := h.open(t, t.TempDir())
+		defer c.Close()
+		defer again()
+		added(t, c, api.Worker{Name: "mac", Address: "mac"})
+		one := submitWith(t, c, "1", api.Settings{})
+		eventually(t, "the environment has disappeared", lost(first))
+		two := submitWith(t, c, "2", api.Settings{})
+		eventually(t, "the second runs", func() bool {
+			if other := c.worker("mac#02"); waitsFor(c, two) == "Preparing on mac." && !other.room.chosen(other) {
+				t.Fatal("it has the machine of the first")
+			}
+			return second.runs() == 1
+		})
+		again()
+		succeeds(t, c, first, one)
+		succeeds(t, c, second, two)
 	})
 }

@@ -13,7 +13,7 @@ Stage 1 in detail. Where a summary elsewhere differs, these documents are right.
 | [engines.md](engines.md) | What tugg asks of whatever runs a step: Docker, or the sandbox of a Mac |
 | [release.md](release.md) | What a release consists of, how it is made and installed |
 | [macos.md](macos.md) | Commands that need macOS, in the sandbox of a Mac |
-| [virtual-machines.md](virtual-machines.md) | Proposed: steps that need a Docker of their own, or a macOS that they may change |
+| [virtual-machines.md](virtual-machines.md) | Commands that start containers themselves, in virtual machines on a Mac |
 
 ## Left out of stage 1
 

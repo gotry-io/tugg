@@ -32,6 +32,8 @@ The file above is enough for `tugg make check`: the command runs as one step tha
 | `caches` | Below the project's directory, like `.mypy_cache`, or a full path in the container (on macOS, one in the home directory, like `~/Library/Caches/x`) | The project. All worktrees of its repository have the same ones |
 | `shared-caches` | A full path in the container, or one in the home directory | Every project that names the same path |
 
+**Commands that start containers,** such as `docker compose up` or tests with a database in a container, say `containers = true` under `[environment]`. Each gets [a Docker of its own](virtual-machines.md), which takes a worker that is a Mac with Apple silicon.
+
 **Commands that need macOS** run on a Mac instead of in a container. `system = "macos"` says so, and has [two keys of its own](macos.md#what-a-project-says).
 
 **Planned:** a command can be described as steps, so that they run side by side and on several machines, and one whose files are unchanged keeps its result. The command you type stays the same:

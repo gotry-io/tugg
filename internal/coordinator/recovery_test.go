@@ -138,7 +138,7 @@ func TestWhatTheNextCoordinatorFinds(t *testing.T) {
 		"it has ended without a record":   {"ended", runner.Report{Delivered: true, Network: unused}, api.Succeeded, 1, 2, "runs again"},
 		"the same after a packet":         {"ended", runner.Report{Delivered: true, Network: used}, api.Interrupted, 0, 0, "192.0.2.1"},
 		"a container that is gone":        {"", runner.Report{Delivered: true, Network: unused}, api.Succeeded, 1, 2, "runs again"},
-		"the same after its end":          {"", runner.Report{Delivered: true, Network: used, Ending: &runner.Ending{}}, api.Succeeded, 0, 1, "end of the log is missing"},
+		"the same after its end":          {"", runner.Report{Delivered: true, Network: used, Ending: &runner.Ending{}}, api.Succeeded, 0, 1, "end of the log can be missing"},
 		"it ended, but for the memory":    {"ended", runner.Report{Delivered: true, Network: unused, Ending: &runner.Ending{Unsure: true}}, api.Succeeded, 0, 1, ""},
 		"the same without a container":    {"", runner.Report{Delivered: true, Network: used, Ending: &runner.Ending{Unsure: true, Network: *used}}, api.Interrupted, 0, 0, "192.0.2.1"},
 		"nothing is left":                 {"", runner.Report{}, api.Interrupted, 0, 0, "nothing of the attempt is left"},

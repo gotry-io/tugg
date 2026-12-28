@@ -19,7 +19,7 @@ If the coordinator stops at any point, it compares its records with what the wor
 | An attempt that is prepared | Stopped between 1 and 3; the engine was not asked to start it | Continue at 2, with the same attempt |
 | An attempt that is begun, no container or one that was never started, and nothing in its volume says that the runner has begun | Stopped in the middle of 3 | Continue at 2, with the same attempt. The engine may be starting it at this moment, which does no harm: in one volume, the runner begins once |
 | An attempt that is begun, no container, and its volume without a record | The worker lost it | Interrupted. The volume says whether the command had started and used the network; if the volume is gone as well, the network counts as used |
-| The same, and the volume has a record | Somebody removed the container after its end | Continue at 5, and say that the end of the log is missing |
+| The same, and the volume has a record | Somebody removed the container after its end, or its [virtual machine](virtual-machines.md#when-it-is-cut-off) was cut off then | Continue at 5, and say that the end of the log can be missing |
 | A running container | The coordinator was away | Follow it |
 | An ended container without a result | Stopped between 4 and 6 | Continue at 5 |
 | A container whose result is recorded | Stopped between 6 and 7 | Remove it |

@@ -45,8 +45,9 @@ func (c *command) coordinator(ctx context.Context) error {
 	// Connections are made by a coordinator that has the lock. So what is there before the first
 	// one was left by one that was killed.
 	empty := sync.OnceValue(func() error { return os.RemoveAll(links) })
+	ready := func() error { return errors.Join(empty(), os.MkdirAll(links, 0o700)) }
 	reach := func(ctx context.Context, w ledger.Worker) (coordinator.Machine, error) {
-		if err := errors.Join(empty(), os.MkdirAll(links, 0o700)); err != nil {
+		if err := ready(); err != nil {
 			return nil, err
 		}
 		return connect(ctx, installation, links, w)
@@ -55,6 +56,12 @@ func (c *command) coordinator(ctx context.Context) error {
 		Dir:     c.dir,
 		Runner:  payload.Runner,
 		Connect: reach,
+		Virtual: func(ctx context.Context, w ledger.Worker) (coordinator.Virtual, error) {
+			if err := ready(); err != nil {
+				return nil, err
+			}
+			return connectVirtual(ctx, installation, links, w)
+		},
 		Discover: func(ctx context.Context, w *ledger.Worker) error {
 			return findEngine(ctx, w, func(w ledger.Worker) error {
 				m, err := reach(ctx, w)

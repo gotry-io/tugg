@@ -2,6 +2,8 @@ package coordinator
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -47,7 +49,10 @@ type machine struct {
 	bare    bool             // it runs no containers
 	uses    map[string]int64 // the memory of attempts
 	limits  map[string]engine.Memory
-	most    int64 // what all limits together ever came to
+	most    int64    // what all limits together ever came to
+	allowed []string // attempts that got all rights over the machine
+	brings  []byte   // the only output of a step that runs here
+	mac     *mac     // starts virtual machines
 }
 
 func (h house) add(t *testing.T, name string, processors int, gigabytes int64) *machine {
@@ -82,6 +87,12 @@ func (h house) openWith(t *testing.T, dir, program string) *Coordinator {
 			}
 			w.Socket = "/a/socket"
 			return nil
+		},
+		Virtual: func(_ context.Context, w ledger.Worker) (Virtual, error) {
+			if err := h[w.Address].answer(); err != nil {
+				return nil, err
+			}
+			return hosted{h[w.Address].mac}, nil
 		},
 		Runner: func(string, string) ([]byte, error) { return []byte(program), nil },
 	})
@@ -223,6 +234,9 @@ func (m *machine) Talk(_ context.Context, t engine.Talk) (io.ReadWriteCloser, er
 				report = &runner.Report{}
 			}
 			_ = json.NewEncoder(there).Encode(report)
+			if report.Ending != nil && len(report.Ending.Outputs) > 0 {
+				_, _ = there.Write(m.brings)
+			}
 		case "receive":
 			if runner.Receive(m.places, there, there) == nil && m.reports[t.Mounts[0].Volume] == nil {
 				m.reports[t.Mounts[0].Volume] = &runner.Report{Delivered: true}
@@ -241,6 +255,9 @@ func (m *machine) Begin(_ context.Context, a engine.Attempt) error {
 		return engine.ErrUnknown
 	}
 	if m.ended[a.ID] == nil {
+		if a.Machine != "" {
+			m.allowed = append(m.allowed, a.ID)
+		}
 		m.ended[a.ID] = make(chan struct{})
 		m.limit(a.ID, a.Memory)
 		m.reports[a.ID].Network = &runner.Network{}
@@ -276,6 +293,10 @@ func (m *machine) end() (n int) {
 	for id, ended := range m.ended {
 		if m.reports[id].Ending == nil {
 			m.reports[id].Ending = &runner.Ending{Usage: runner.Usage{Duration: time.Minute, Processor: 2 * time.Minute, Held: 1 << 30}}
+			if m.brings != nil {
+				sum := sha256.Sum256(m.brings)
+				m.reports[id].Ending.Outputs = []runner.File{{Path: "out", Sum: hex.EncodeToString(sum[:]), Size: int64(len(m.brings))}}
+			}
 			close(ended)
 			n++
 		}

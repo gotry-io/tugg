@@ -1,6 +1,6 @@
 # 0008: Virtual machines for what containers cannot do
 
-Status: proposed
+Status: accepted
 
 ## Context
 
@@ -13,7 +13,7 @@ Without a way for them, people keep a second tool, which knows nothing of what t
 
 ## Decision
 
-A project whose commands start containers says `containers = true`. Its steps run in a virtual machine with Linux, at first on Macs with Apple silicon. tugg starts a machine for each such step that runs, and keeps its disk for later ones. A step runs there in a container with a Docker of its own inside, which is empty each time.
+A project whose commands start containers says `containers = true`. Its steps run in a virtual machine with Linux, at first on Macs with Apple silicon. tugg starts a machine for each such step that runs, ends it with the step, and keeps its disk for later ones. A step runs there in a container with a Docker of its own inside, which is empty each time.
 
 tugg fetches [vfkit](https://github.com/crc-org/vfkit) to start it when a step first needs it, and connects it to the network with the library [gvisor-tap-vsock](https://github.com/containers/gvisor-tap-vsock). The owner of the Mac installs nothing.
 
@@ -44,6 +44,7 @@ How the machine reaches the network:
 How a step gets a Docker:
 
 - **Handing over the engine's socket, or a container with all rights on the owner's engine:** either can take over the machine that the owner's containers share. GitLab documents this for its runners.
+- **A machine that goes on for a minute, for the next step:** saves about a second. It gives no memory back meanwhile, so others wait for memory that nobody uses.
 - **A machine that is deleted after each step:** the strongest separation. Each one would need the files, caches and environments again, or they would have to become disks, which only one running machine can write to.
 - **A second container with the Docker beside the step's:** GitLab does this. Paths then mean something else to the command and to its containers, and two memory limits have to be kept.
 - **The machine's own Docker:** a step would find what others have left, and could change what belongs to tugg.
@@ -52,6 +53,7 @@ How a step gets a Docker:
 
 - Hard rule 4 allows a step to have a Docker of its own in a virtual machine.
 - On a Mac, tugg places files outside of an engine, in a directory of its own in the account it uses. Before, this was so only in the accounts for steps on macOS ([ADR 0004](0004-nothing-installed-on-workers.md)).
-- The program `tugg` grows from 16 to about 21 MB. With vfkit inside it would be 37, for everybody, although few need it.
+- The program `tugg` grows by 5 MB. With vfkit inside it would be 20 more, for everybody, although few need it.
 - Workers with Linux and Macs with an Intel processor cannot run such steps yet. [Nothing in the design is against it](../design/virtual-machines.md#other-workers).
-- A machine gives no memory back before it ends. A second one on a Mac makes its own environments and takes its own space on the disk.
+- A second machine on a Mac makes its own environments and takes its own space on the disk.
+- The images that a step's containers use are fetched for each step.

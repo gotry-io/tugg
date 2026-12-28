@@ -14,8 +14,9 @@ import (
 // maxNames bounds the list of names a step has looked up.
 const maxNames = 100
 
-// watch looks at the network cards. What a step sends to itself does not pass them.
-func (container) watch(_ Step, first func(Network)) func() Network {
+// watch looks at the network cards. What a step sends to itself does not pass them. A Docker of its own
+// has one for its containers. What they send to others passes that of the step as well.
+func (*container) watch(_ Step, first func(Network)) func() Network {
 	w := &watcher{first: first}
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -24,7 +25,7 @@ func (container) watch(_ Step, first func(Network)) func() Network {
 		w.seen.Unwatched = err.Error()
 	}
 	for _, card := range cards {
-		if card.Flags&net.FlagLoopback != 0 || card.Flags&net.FlagUp == 0 {
+		if card.Flags&net.FlagLoopback != 0 || card.Flags&net.FlagUp == 0 || card.Name == ownBridge {
 			continue
 		}
 		fd, err := listen(card.Index)

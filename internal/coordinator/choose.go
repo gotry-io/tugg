@@ -159,13 +159,14 @@ func (c *Coordinator) pick(mine *claim, options []option, waited time.Duration) 
 		}
 		ahead, accounts := o.w.room.first(before)
 		one := candidate{option: o, wait: o.w.room.when(o.w, o.need, ahead)}
-		if o.w.OnMac() {
-			if one.wait = max(one.wait, o.w.room.turn(o.w, before)); accounts == 0 {
-				one.wait = max(one.wait, time.Second) // one that came earlier gets the last account
-			}
+		if o.w.single() {
+			one.wait = max(one.wait, o.w.room.turn(o.w, before))
+		}
+		if o.w.OnMac() && accounts == 0 {
+			one.wait = max(one.wait, time.Second) // one that came earlier gets the last account
 		}
 		one.free, _ = o.w.room.use()
-		if one.wait == 0 && taken(used, o.need, o.w.Worker, waited) {
+		if one.wait == 0 && taken(used, o.need, o.w, waited) {
 			one.wait, one.busy = busyFor, true
 			used = load.Load{} // which is over then
 		}
@@ -210,9 +211,9 @@ func waitingFor(w *worker) string { return fmt.Sprintf("Waiting for other steps 
 // taken says whether other programs leave a machine too little for a step, whatever its owner
 // gives to tugg. Processors that are always busy do not keep a step waiting for good, because it
 // only gets slower. Without memory, it would harm the others.
-func taken(now load.Load, n need, w ledger.Worker, waited time.Duration) bool {
-	return now.Processors > 0 && now.Idle < n.wants(w)/4 && waited < busyPatience ||
-		now.Available > 0 && now.Available < min(n.memory, w.Memory)
+func taken(now load.Load, n need, w *worker, waited time.Duration) bool {
+	return now.Processors > 0 && now.Idle < n.wants(w.Worker)/4 && waited < busyPatience ||
+		now.Available > 0 && now.Available < min(n.memory, w.Memory)+w.own()
 }
 
 // wants is how many processors a step can keep busy on a worker.
@@ -230,8 +231,18 @@ func (t *task) options() ([]option, error) {
 	if len(workers) == 0 {
 		return nil, unable{errors.New("there is no worker; add one with: tugg worker add")}
 	}
+	if r.Step.Containers {
+		isVirtual := func(w *worker) bool { return w.Number > 0 }
+		if !slices.ContainsFunc(workers, isVirtual) { // since an upgrade, perhaps nobody has asked them
+			t.c.examine(t.ctx)
+			workers = t.c.list()
+		}
+		if !slices.ContainsFunc(workers, isVirtual) {
+			return nil, withoutMachines(workers)
+		}
+	}
 	onMac := r.Environment.System == engine.MacOS
-	if workers = slices.DeleteFunc(workers, func(w *worker) bool { return w.OnMac() != onMac }); len(workers) == 0 {
+	if workers = slices.DeleteFunc(workers, func(w *worker) bool { return w.OnMac() != onMac || w.Number > 0 != r.Step.Containers }); len(workers) == 0 {
 		if onMac {
 			return nil, unable{errors.New("no worker is a Mac that runs steps on itself; make one with: tugg worker add <address of the Mac> --macos")}
 		}
@@ -243,7 +254,9 @@ func (t *task) options() ([]option, error) {
 		if !slices.ContainsFunc(r.Settings.On, func(label string) bool { return !slices.Contains(labels(w.Worker), label) }) {
 			fit = append(fit, w)
 		}
-		there = append(there, fmt.Sprintf("%s (%s)", labels(w.Worker)[0], strings.Join(labels(w.Worker)[1:], ", ")))
+		if one := fmt.Sprintf("%s (%s)", labels(w.Worker)[0], strings.Join(labels(w.Worker)[1:], ", ")); !slices.Contains(there, one) {
+			there = append(there, one)
+		}
 	}
 	if len(fit) == 0 {
 		return nil, unable{fmt.Errorf("no worker is labeled %s; there are %s", strings.Join(r.Settings.On, " and "), strings.Join(there, ", "))}
@@ -287,7 +300,7 @@ func (t *task) options() ([]option, error) {
 	if slices.ContainsFunc(all, func(o option) bool { return !o.w.isWithout(image) }) {
 		all = slices.DeleteFunc(all, func(o option) bool { return o.w.isWithout(image) })
 	}
-	t.others = len(all) > 1
+	t.others = slices.ContainsFunc(all, func(o option) bool { return o.w.Machine() != all[0].w.Machine() })
 	return all, nil
 }
 

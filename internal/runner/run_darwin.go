@@ -47,6 +47,8 @@ func (s *sandbox) account(name string, _ []string) (account, error) {
 	return account{uid: s.own.UID, gid: s.own.GID, home: s.own.Home}, nil
 }
 
+func (*sandbox) docker(Places) error { return errors.New("there is none in the sandbox of a Mac") }
+
 func (s *sandbox) start(step Step, command []string, _ account) ([]string, error) {
 	self, err := os.Executable()
 	if err != nil {

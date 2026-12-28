@@ -78,6 +78,7 @@ func (p *Project) Recognize(files []runner.File) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	f.Containers = p.Environment.Containers // which nobody can see in the files
 	p.Environment = f.Environment
 	return f.said, p.Environment.settle()
 }

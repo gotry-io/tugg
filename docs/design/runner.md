@@ -21,6 +21,10 @@ It is 3.5 MB. A prototype of 2.9 MB took 0.2 seconds to hand over.
 | Send | Its own, for as long as files are sent | Sends the step's output files, which it stored when the command had ended |
 | Speed | Its own, for a moment | Compresses a megabyte of text again and again for a fifth of a second, and says how fast the best try was. It runs when a worker is added, and when a worker is used the first time after an upgrade |
 
+| Machine | A [virtual machine](virtual-machines.md), as its first program | Starts Docker and passes connections on to it, sets the clock, keeps to the free space of the Mac, and ends the machine |
+
+For a step with `containers = true`, it starts a Docker inside the step's container before the command.
+
 Nothing of it runs when there is no task.
 
 ## Files

@@ -177,6 +177,11 @@ type Attempt struct {
 	Processors []int // which of the machine's, counted from 0
 	Processes  int64 // at most
 	Network    bool
+
+	// Machine is where the attempt finds the files of its machine, which it can read. It then has all
+	// rights over the machine, so that it can run containers itself. An engine does that only in a
+	// machine that has nothing but what is tugg's.
+	Machine string
 }
 
 // An Entry is a part of a log.

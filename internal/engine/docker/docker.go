@@ -51,6 +51,7 @@ type Engine struct {
 	api    *client.Client
 	owner  string
 	logins Logins
+	whole  bool // the machine has nothing but what is tugg's
 
 	mu     sync.Mutex
 	masked []string // see masks
@@ -86,6 +87,16 @@ func New(installation string, dial Dial, logins Logins) (*Engine, error) {
 		return nil, err
 	}
 	return &Engine{api: api, owner: installation, logins: logins}, nil
+}
+
+// NewWhole uses a Docker in a machine that tugg has made for its steps. They can get all rights over it.
+func NewWhole(installation string, dial Dial, logins Logins) (*Engine, error) {
+	e, err := New(installation, dial, logins)
+	if err != nil {
+		return nil, err
+	}
+	e.whole = true
+	return e, nil
 }
 
 // Close ends the connection.
@@ -366,8 +377,14 @@ func (e *Engine) Begin(ctx context.Context, a engine.Attempt) error {
 		Resources: limited(a.Memory),
 	}
 	host.CpusetCpus, host.PidsLimit = strings.Join(set, ","), &a.Processes
+	if a.Machine != "" {
+		if !e.whole {
+			return fmt.Errorf("the attempt %s would get all rights over a machine that is not tugg's alone", a.ID)
+		}
+		allow(host, a)
+	}
 	begin := func(image string) (err error) {
-		if a.Memory.Hidden {
+		if a.Memory.Hidden && a.Machine == "" {
 			if host.MaskedPaths, err = e.masks(ctx, image); err != nil {
 				return err
 			}
@@ -399,6 +416,15 @@ func (e *Engine) Begin(ctx context.Context, a engine.Attempt) error {
 		return fmt.Errorf("starting the attempt %s: %w", a.ID, err)
 	}
 	return nil
+}
+
+// allow gives a container all rights over the machine, and shows it the files there.
+func allow(host *container.HostConfig, a engine.Attempt) {
+	host.Privileged, host.CgroupnsMode = true, container.CgroupnsModePrivate
+	host.Mounts = append(host.Mounts, mount.Mount{Type: mount.TypeBind, Source: "/", Target: a.Machine, ReadOnly: true, BindOptions: &mount.BindOptions{NonRecursive: true}})
+	if a.Memory.Hidden { // Docker hides nothing from such a container, but it can put something in the place
+		host.Mounts = append(host.Mounts, mount.Mount{Type: mount.TypeBind, Source: "/dev/null", Target: limits[0], ReadOnly: true})
+	}
 }
 
 func (e *Engine) state(ctx context.Context, attempt string) (*container.State, error) {

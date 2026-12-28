@@ -137,6 +137,7 @@ type Worker struct {
 	NoContainers bool     `json:"no_containers,omitempty"` // it is a Mac that only runs steps on itself
 	Images       []string `json:"images,omitempty"`        // macOS and each Xcode, if it runs steps on itself
 	Accounts     []string `json:"accounts,omitempty"`      // under which it does, as ssh reaches them
+	Virtual      bool     `json:"virtual,omitempty"`       // it starts virtual machines for steps that start containers
 }
 
 // A Step is a part of a task that runs on a worker.

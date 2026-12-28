@@ -75,6 +75,13 @@ xcode = "27.2"
 
 [Commands on macOS](docs/design/macos.md) says what such a command finds there, and what it does not.
 
+**5. If a command starts containers itself,** such as `docker compose up`, it gets a Docker of its own, which is empty each time and sees the project's files. This takes a worker that is a Mac with Apple silicon, where tugg starts [a small virtual machine](docs/design/virtual-machines.md) for the command. Nothing has to be installed for that:
+
+```toml
+[environment]
+containers = true
+```
+
 **Further commands:**
 
 ```bash

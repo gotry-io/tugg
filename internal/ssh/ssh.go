@@ -339,8 +339,15 @@ func (c *Connection) Dial(ctx context.Context) (net.Conn, error) {
 // Command prepares a script for the shell of the other machine, on a connection without a socket. It
 // is one line without single quotes.
 func (c *Connection) Command(ctx context.Context, script string) *exec.Cmd {
-	return exec.CommandContext(ctx, "ssh", c.through("exec sh -c '"+script+"'")...)
+	return exec.CommandContext(ctx, "ssh", c.through(shell(script))...)
 }
+
+// Through runs a script like Command, and returns the other end of its input and output.
+func (c *Connection) Through(script string) (net.Conn, error) {
+	return Through("ssh", c.through(shell(script))...)
+}
+
+func shell(script string) string { return "exec sh -c '" + script + "'" }
 
 func (c *Connection) through(command ...string) []string {
 	return slices.Concat([]string{"-o", "ControlMaster=no", "-o", "ControlPath=" + c.shared()}, options, []string{"--", c.to}, command)

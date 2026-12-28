@@ -174,13 +174,17 @@ func writeWorkers(out io.Writer, all []api.Worker) {
 
 // runs says what kinds of steps a worker takes.
 func runs(w api.Worker) string {
-	switch {
-	case w.NoContainers:
+	if w.NoContainers {
 		return "macOS"
-	case len(w.Accounts) > 0:
-		return "containers, macOS"
 	}
-	return "containers"
+	kinds := "containers"
+	if w.Virtual {
+		kinds += ", VMs"
+	}
+	if len(w.Accounts) > 0 {
+		kinds += ", macOS"
+	}
+	return kinds
 }
 
 // aboutMac says what a step finds that runs on the Mac itself.

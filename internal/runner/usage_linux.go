@@ -45,7 +45,20 @@ func counter(name string) (int64, error) {
 }
 
 // killedForMemory is not sure on kernels before 4.13, which do not count these processes.
-func (container) killedForMemory() (n int64, sure bool, err error) {
+//
+// The kernel counts those of the containers that the step has started, too. One of them can have a limit
+// of its own, and what that ends is the step's own matter. It is not, if the limit of the step was reached.
+func (c *container) killedForMemory() (n int64, sure bool, err error) {
+	if c.divided {
+		own, err := counters("memory.events.local")
+		if err != nil {
+			return 0, false, err
+		}
+		if own["oom"] == 0 {
+			events, err := counters(ownGroup + "/memory.events")
+			return events["oom_kill"], err == nil, err
+		}
+	}
 	name := "memory.events"
 	if first() {
 		name = "memory/memory.oom_control"
@@ -61,7 +74,7 @@ func (container) killedForMemory() (n int64, sure bool, err error) {
 	return n, sure, nil
 }
 
-func (container) use() (processor time.Duration, held int64, err error) {
+func (*container) use() (processor time.Duration, held int64, err error) {
 	if first() {
 		return usedFirst()
 	}

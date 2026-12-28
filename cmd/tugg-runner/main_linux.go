@@ -5,12 +5,15 @@ import (
 	"os"
 
 	"github.com/gotry-io/tugg/internal/runner"
+	"github.com/gotry-io/tugg/internal/virtual/guest"
 )
 
 func main() {
 	args := os.Args[1:]
 	var err error
 	switch {
+	case runner.IsFilter(os.Args[0]):
+		err = runner.Filter(os.Args)
 	case len(args) == 1 && args[0] == "receive":
 		err = runner.Receive(runner.Inside, os.Stdin, os.Stdout)
 	case len(args) == 1 && args[0] == "run":
@@ -24,6 +27,11 @@ func main() {
 		code, err = runner.Start(args[1], args[2:])
 		fmt.Fprintln(os.Stderr, "tugg:", err)
 		os.Exit(code)
+	case len(args) == 1 && args[0] == "machine": // it is the first program of a virtual machine
+		if err := guest.Run(); err != nil {
+			fmt.Fprintln(os.Stderr, "tugg:", err)
+		}
+		guest.Off()
 	default:
 		err = fmt.Errorf("unknown arguments: %q", args)
 	}
