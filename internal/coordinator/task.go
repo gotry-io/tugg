@@ -372,10 +372,17 @@ type verdict struct {
 	why        string          // why it runs again
 }
 
+// maxNamed is how many of the names that a step looked up a message has.
+const maxNamed = 3
+
 func usedNetwork(n runner.Network) string {
 	switch {
 	case n.Packets == 0 && n.Unwatched != "":
 		return "and it is not known whether it had used the network (" + n.Unwatched + ")"
+	case len(n.Names) > maxNamed:
+		return fmt.Sprintf("after it had used the network (%s and others)", strings.Join(n.Names[:maxNamed], ", "))
+	case len(n.Names) > 0:
+		return "after it had used the network (" + strings.Join(n.Names, ", ") + ")"
 	case n.First != "":
 		return "after it had used the network (" + n.First + ")"
 	}

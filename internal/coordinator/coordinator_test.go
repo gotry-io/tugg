@@ -90,6 +90,19 @@ func TestJudgeAttempts(t *testing.T) {
 	}
 }
 
+func TestUsedNetwork(t *testing.T) {
+	for want, n := range map[string]runner.Network{
+		"after it had used the network (192.0.2.1)":                                     {Packets: 1, First: "192.0.2.1"},
+		"after it had used the network (a.example.com, b.example.com)":                  {Packets: 9, First: "192.0.2.1", Names: []string{"a.example.com", "b.example.com"}},
+		"after it had used the network (a.example.com, b.example.com, tmp and others)":  {Packets: 9, Names: []string{"a.example.com", "b.example.com", "tmp", "c.example.com"}},
+		"and it is not known whether it had used the network (it could not be watched)": {Unwatched: "it could not be watched"},
+	} {
+		if got := usedNetwork(n); got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+}
+
 // Whatever a record says that is not a success must not become one.
 func TestJudge(t *testing.T) {
 	task := &task{request: api.Request{Step: runner.Step{TimeLimit: time.Minute}}}
