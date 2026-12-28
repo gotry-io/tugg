@@ -10,7 +10,8 @@ import (
 
 // Speed says how fast one processor of this machine is, in megabytes per second that it
 // compresses. Compressing is work of the kind that tools do, and no processor has a shortcut for
-// it as many have for checksums. The best of three tries counts, since others may be at work.
+// it as many have for checksums. The best try in a fifth of a second counts, since others may be at
+// work, and a processor that was idle takes a moment to reach its full speed.
 func Speed() float64 {
 	words := rand.New(rand.NewPCG(1, 2))
 	var text bytes.Buffer
@@ -22,7 +23,7 @@ func Speed() float64 {
 		panic(err) // the level is one that exists
 	}
 	best := time.Hour
-	for range 3 {
+	for end := time.Now().Add(time.Second / 5); time.Now().Before(end); {
 		w.Reset(io.Discard)
 		began := time.Now()
 		_, _ = w.Write(text.Bytes()) // to nowhere, which cannot fail
