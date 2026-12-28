@@ -238,6 +238,10 @@ func command(p Places, step Step, who account, end *Ending, out, errOut io.Write
 				end.Limit = Disk
 				killAll()
 			}
+			// Without one of its processes the step cannot succeed.
+			if killed, _, err := killedForMemory(); err == nil && killed > killedBefore {
+				killAll()
+			}
 		}
 	}
 	took := time.Since(began)

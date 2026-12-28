@@ -72,7 +72,7 @@ The tests of the engine boundary repeat the main cases. A prototype was tried in
 - **Time.** The runner ends the command and everything it started when the limit is reached, also while nobody is connected.
 - **Disk.** Twice a second it looks at the free space where the volumes are, and ends the command when too little is left. On a Mac this is the disk of the virtual machine in which the engine runs.
 - **Log.** It passes on the first half of the limit as it comes. Of the rest it keeps the last part, and shows that when the command has ended, with a line that says how much is missing. The reason for a failure is usually at the end.
-- **Memory** is limited by the engine. The runner asks the kernel to end the command's processes before itself, so there is a record that says so. Some old kernels do not say it; then the record is marked as unsure, and [the engine is asked](engines.md#docker).
+- **Memory** is limited by the engine. When the limit has ended one of the command's processes, the step cannot succeed, and the runner ends the rest within half a second. The runner asks the kernel to end the command's processes before itself, so there is a record that says so. Some old kernels do not say it; then the record is marked as unsure, and [the engine is asked](engines.md#docker).
 
 ## Comparable products
 

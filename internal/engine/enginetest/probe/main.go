@@ -67,6 +67,10 @@ func probe(what string, args []string) error {
 		}
 		err := exec.Command("/proc/self/exe", "eat", "all").Run()
 		fmt.Println("the child ended:", err)
+	case "starve": // the same, and there is a lot left to do
+		err := exec.Command("/proc/self/exe", "eat", "all").Run()
+		fmt.Println("the child ended:", err)
+		time.Sleep(time.Hour)
 	case "look":
 		return look()
 	case "harm": // changes a file and keeps its length

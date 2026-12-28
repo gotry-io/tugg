@@ -37,6 +37,7 @@ func Test(t *testing.T, e engine.Engine, outside Outside) {
 			"the log after a broken line":   (*bench).follow,
 			"a long log":                    (*bench).longLog,
 			"memory":                        (*bench).memory,
+			"memory, with work left":        (*bench).starved,
 			"files":                         (*bench).placed,
 			"files sent again":              (*bench).damaged,
 			"outputs":                       (*bench).outputs,
@@ -339,6 +340,23 @@ func (b *bench) memory(t *testing.T) {
 	}
 	if parents == 0 {
 		t.Error("the parent never ended well, so nothing shows that its good end does not hide the child's")
+	}
+}
+
+// starved has a child run out of memory while its parent has an hour of work left. That work cannot
+// lead to a success, so the runner ends it.
+func (b *bench) starved(t *testing.T) {
+	c := b.try(t, "starve")
+	c.memory = 96 << 20
+	c.step.TimeLimit = 20 * time.Second
+	c.begin()
+	log := c.log()
+	end, _, _ := c.ending()
+	if end == nil {
+		return // the kernel ended the runner as well, and all is over
+	}
+	if end.Limit != "" || end.Memory == 0 || end.Succeeded() {
+		t.Errorf("the command went on without memory: %+v\n%s", end, log)
 	}
 }
 

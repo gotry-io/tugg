@@ -4,6 +4,8 @@ User-visible changes by version. Versions follow [Semantic Versioning](https://s
 
 ## [Unreleased]
 
+- A command that runs out of memory is ended at once. It used to go on for as long as its other processes had work, although it could not succeed any more.
+
 ## [0.2.1] - 2026-12-28
 
 - Commands that run for the first time no longer have a machine to themselves: 2 GB of memory are set aside for each, so several run side by side. One that needs more runs again with all the memory the machine offers. If it had used the network, it ends with 125 instead, and has that memory the next time; `memory` in `tugg.toml` gives it more from the beginning.
