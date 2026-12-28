@@ -19,11 +19,13 @@ concurrency:
 jobs:
   # What `make check` checks. The runner with macOS has no Docker, so the tests that need one say
   # there that they are skipped, and run on Linux.
+  # GitHub has too few runners with macOS on arm64, and cancels a job that gets none for 15 minutes.
+  # It has enough on Intel.
   check:
     strategy:
       fail-fast: false # what fails on one says nothing of the other
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
