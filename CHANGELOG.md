@@ -4,6 +4,11 @@ User-visible changes by version. Versions follow [Semantic Versioning](https://s
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-28
+
+- Commands that run for the first time no longer have a machine to themselves: 2 GB of memory are set aside for each, so several run side by side. One that needs more runs again with all the memory the machine offers. If it had used the network, it ends with 125 instead, and has that memory the next time; `memory` in `tugg.toml` gives it more from the beginning.
+- A command that has run out of memory on a small machine goes to a larger one the next time.
+
 ## [0.2.0] - 2026-12-28
 
 - A project needs no `tugg.toml` any more. tugg sees from its files which versions of Go, Node.js, Python and Rust it needs, installs what its lock files name, and says what it takes. `tugg init` writes that into a `tugg.toml`, to be changed.
