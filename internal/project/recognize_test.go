@@ -165,7 +165,8 @@ func TestNotRecognized(t *testing.T) {
 		says  string
 	}{
 		"nothing known":               {map[string]string{"main.c": ""}, "names an image"},
-		"for a Mac":                   {map[string]string{"App.xcodeproj/project.pbxproj": ""}, "system = \"macos\""},
+		"a test version of Xcode":     {map[string]string{"Package.swift": "", ".xcode-version": "27.0b6"}, "27.0b6"},
+		"an Xcode without a number":   {map[string]string{"Package.swift": "", ".xcode-version": "latest"}, "latest"},
 		"only in examples":            {map[string]string{"examples/go.mod": "go 1.27\n"}, "names an image"},
 		"two versions":                {map[string]string{"package.json": "{}", ".nvmrc": "22", "web/.node-version": "24"}, "web/.node-version names 24"},
 		"ranges that exclude another": {map[string]string{"a/pyproject.toml": "[project]\nrequires-python = \">=3.13\"", "b/pyproject.toml": "[project]\nrequires-python = \"<3.12\""}, "b/pyproject.toml"},
@@ -182,6 +183,42 @@ func TestNotRecognized(t *testing.T) {
 		if f, err := recognized(t, c.files); err == nil || !strings.Contains(err.Error(), c.says) {
 			t.Errorf("%s: got %+v and %v, want an error with %q", name, f, err, c.says)
 		}
+	}
+}
+
+// A project in Swift needs a Mac. One that has another language as well gets an image for that.
+func TestRecognizeSwift(t *testing.T) {
+	const lock, resolve = "Package.resolved", "swift package resolve --force-resolved-versions"
+	for name, c := range map[string]struct {
+		files map[string]string
+		xcode string
+		says  string
+		want  []Install
+	}{
+		"a package": {map[string]string{"Package.swift": "", lock: "{}"}, NewestXcode, "the newest Xcode (Package.swift names no version)", []Install{{resolve, []string{lock, "Package.swift"}}}},
+		"an app":    {map[string]string{"App.xcodeproj/project.pbxproj": "", ".xcode-version": "27.2\n"}, "27.2", "Xcode 27.2 (.xcode-version)", nil},
+		"packages that need each other": {
+			map[string]string{"App.xcodeproj/project.pbxproj": "", "a/Package.swift": "", "b/Package.swift": "", "b/Package@swift-6.swift": "", "b/" + lock: "{}", "vendor/c/Package.swift": "", "x/" + lock: "{}"}, NewestXcode, sandboxOf,
+			[]Install{{"cd b && " + resolve, []string{"b/" + lock, "a/Package.swift", "b/Package.swift", "b/Package@swift-6.swift", "vendor/c/Package.swift"}}},
+		},
+	} {
+		f, err := recognized(t, c.files)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if !f.OnMac() || f.Xcode != c.xcode || f.Image != "" || !slices.Equal(f.Outside, []string{sandboxOf}) || !slices.Equal(f.Shared, []string{"~/Library/Caches/org.swift.swiftpm"}) || !strings.Contains(f.said, c.says) {
+			t.Errorf("%s: %+v, and it says %q", name, f.Environment, f.said)
+		}
+		if !same(f.Environment, Environment{Shared: f.Shared, Install: c.want}) {
+			t.Errorf("%s: it installs %q", name, f.Install)
+		}
+		if err := f.settle(); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if f, err := recognized(t, map[string]string{"go.mod": "go 1.27\n", "app/Package.swift": ""}); err != nil || f.OnMac() || f.Image != "golang:1.27" {
+		t.Errorf("Go with an app beside it: %+v, %v", f, err)
 	}
 }
 

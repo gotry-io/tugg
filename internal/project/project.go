@@ -77,7 +77,7 @@ func (p *Project) without(name string) error {
 type Environment struct {
 	System  string    `toml:"system,omitempty"` // engine.Linux, also if it is empty, or engine.MacOS
 	Image   string    `toml:"image,omitempty"`
-	Xcode   string    `toml:"xcode,omitempty"`           // its version, on macOS
+	Xcode   string    `toml:"xcode,omitempty"`           // its version, or NewestXcode, on macOS
 	Outside []string  `toml:"outside-sandbox,omitempty"` // programs that run without the sandbox, on macOS
 	Caches  []string  `toml:"caches,omitempty"`          // below the project's directory, or elsewhere
 	Shared  []string  `toml:"shared-caches,omitempty"`
@@ -271,6 +271,9 @@ func (e *Environment) settle() error {
 	return nil
 }
 
+// NewestXcode stands for the newest version that a Mac has.
+const NewestXcode = "newest"
+
 var xcodeVersion = regexp.MustCompile(`^[0-9]+(\.[0-9]+){0,2}$`)
 
 // settleMac checks the keys that differ between the systems.
@@ -290,8 +293,8 @@ func (e *Environment) settleMac() error {
 		return errors.New("a command on macOS cannot start containers; containers = true needs an image, or an environment that tugg recognizes")
 	case e.OnMac() && e.Image != "":
 		return errors.New("with system = \"macos\", commands run on macOS, without an image. xcode = \"27.2\" names the version of Xcode that they need")
-	case e.Xcode != "" && !xcodeVersion.MatchString(e.Xcode):
-		return fmt.Errorf("%q is not a version of Xcode, such as 27.2", e.Xcode)
+	case e.Xcode != "" && e.Xcode != NewestXcode && !xcodeVersion.MatchString(e.Xcode):
+		return fmt.Errorf("%q is not a version of Xcode, such as 27.2, and not %q", e.Xcode, NewestXcode)
 	}
 	for _, program := range e.Outside {
 		if !path.IsAbs(program) || path.Clean(program) != program || strings.ContainsAny(program, "\"\\\n") {

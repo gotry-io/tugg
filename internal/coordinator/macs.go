@@ -53,6 +53,9 @@ func called(image string) string {
 			version, _, _ = strings.Cut(version, "-")
 			return "Xcode " + version
 		}
+		if part == engine.AnyXcode {
+			return "Xcode"
+		}
 	}
 	return "macOS"
 }

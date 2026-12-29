@@ -29,6 +29,7 @@ Files below directories named `examples`, `fixtures`, `node_modules`, `testdata`
 | Node.js | `package.json` | `.nvmrc`, `.node-version`; otherwise `engines.node` in `package.json` | 24 |
 | Python | `pyproject.toml`, `requirements.txt` | `.python-version`; otherwise `requires-python` in `pyproject.toml` | 3.13 |
 | Rust | `Cargo.toml` | `rust-toolchain.toml`, `rust-toolchain` | Newest 1 |
+| Swift | `Package.swift`, `*.xcodeproj` | `.xcode-version`, which names the one of Xcode | The newest Xcode of the Mac |
 
 - **A version file names the version.** Two that disagree are an error.
 - **A range** such as `>=3.12,<3.14` gives the version of the last column if that is inside, and otherwise the one nearest to it. Several ranges have to have something in common.
@@ -41,6 +42,8 @@ Files below directories named `examples`, `fixtures`, `node_modules`, `testdata`
 
 **Several:** the [image of mise](https://mise.jdx.dev/mise-cookbook/docker.html), a Debian, on which a first command installs a compiler, make, Python 3 for tools, and the languages. mise brings Go, Node.js and Python, and rustup brings Rust, because it follows `rust-toolchain.toml`. The version of mise's image is a part of tugg, so it changes only with `tugg upgrade`.
 
+**Swift** runs [on a Mac](macos.md), in the sandbox, and there is no image. This holds for a project in Swift alone: one with another language as well gets the image of that one, and [an environment of its own](project-file.md#several-environments) for what needs a Mac. SwiftPM opens a sandbox itself, which works only outside of tugg's. So `/usr/bin/sandbox-exec` [may run outside](macos.md#programs-outside-the-sandbox), and tugg says so with each command.
+
 ## Dependencies
 
 | File | Command, in its directory | Shared cache |
@@ -51,6 +54,7 @@ Files below directories named `examples`, `fixtures`, `node_modules`, `testdata`
 | `package-lock.json` | `npm ci` | npm's |
 | `pnpm-lock.yaml` | `npm install -g pnpm`, `pnpm install --frozen-lockfile` | pnpm's store |
 | `yarn.lock` | `yarn install --frozen-lockfile` | Yarn's |
+| `Package.resolved` beside a `Package.swift` | `swift package resolve --force-resolved-versions` | SwiftPM's |
 | `rust-toolchain.toml` | `rustup toolchain install --no-self-update`, for its components and targets | |
 
 - Go and Cargo fetch what is missing when they run, into shared caches: the modules and compiled packages of Go, the registry of Cargo. `target` is a cache of the project.
@@ -58,6 +62,7 @@ Files below directories named `examples`, `fixtures`, `node_modules`, `testdata`
 - A command sees the lock file and what its tool reads with it: `package.json` files and the files that their install scripts name, `.npmrc`, `pnpm-workspace.yaml`, `patches/`. The environment is made again when one of them changes.
 - pnpm has the version that `packageManager` names, and otherwise the latest 10. uv, if `required-version` is an exact one, has that. Other tools have the latest version at that moment.
 - The project's own scripts, such as `prepare`, run as they do everywhere. One that reads other files of the project fails, and with it the environment. Leaving them out would give an environment that is not the project's, for example without its patches. `tugg init` writes the command down, and the missing files can be added to it.
+- SwiftPM sees every `Package.swift` of the project, since packages name each other by their directories. One that needs a library which a script of the project builds first cannot be resolved beforehand, and needs a `tugg.toml`.
 - `requirements.txt` counts only without a lock file, and only the one nearest to the top. Two in the same depth are an error.
 - `yarn.lock` of Yarn 2 and later, `bun.lock`, `Pipfile.lock` and `pdm.lock` are not known, and are an error.
 - A language without a lock file has nothing installed. tugg says so.

@@ -8,13 +8,16 @@ import (
 func TestImagesOfAMachine(t *testing.T) {
 	images := []string{"macos:27.3.1-26C91,tools:27.2.0.0.1", "macos:27.3.1-26C91,xcode:26.4-26E1", "macos:27.3.1-26C91,xcode:27.2-27B52"}
 	for name, want := range map[string]bool{
-		"macos": true, "xcode:27.2": true, "xcode:26.4": true, images[1]: true,
+		"macos": true, "xcode:27.2": true, "xcode:26.4": true, "xcode": true, images[1]: true,
 		"xcode:27": false, "xcode:27.2.1": false, "xcode:": false, "xcode:7.2": false, "": false, "alpine:3.22": false,
 		"macos:27.3.1-26C91,xcode:27.2-27B51": false,
 	} {
 		if got := Offers(images, name); got != want {
 			t.Errorf("%q: got %t", name, got)
 		}
+	}
+	if Offers(images[:1], "xcode") {
+		t.Error("the Command Line Tools count as an Xcode")
 	}
 	if Offers(nil, "macos") {
 		t.Error("a machine that is no Mac offers macOS")
@@ -30,7 +33,7 @@ func TestImagesOfAMachine(t *testing.T) {
 func TestImagesOfMachines(t *testing.T) {
 	small, original := "macos:27.3.1-26C91,xcode:27.2-27B52,machine", "macos:27.3.1-26C91,xcode:27.2-27B52,machine,sip"
 	for name, want := range map[string][2]bool{
-		"macos": {true, true}, "xcode:27.2": {true, true}, "macos,sip": {false, true}, "xcode:27.2,sip": {false, true},
+		"macos": {true, true}, "xcode:27.2": {true, true}, "macos,sip": {false, true}, "xcode:27.2,sip": {false, true}, "xcode": {true, true}, "xcode,sip": {false, true},
 		"xcode:27,sip": {false, false}, "sip": {false, true}, "macos,": {false, false}, "macos,machine": {false, false}, small: {true, false}, original: {false, true},
 	} {
 		if got := [2]bool{Offers([]string{small}, name), Offers([]string{original}, name)}; got != want {

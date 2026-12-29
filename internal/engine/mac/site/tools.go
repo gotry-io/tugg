@@ -113,8 +113,8 @@ func Newer(a, b string) int {
 	return slices.Compare(numbers(a), numbers(b))
 }
 
-// Find finds an image by its name: "macos", "xcode:" and a version, or one with builds. All are those that this
-// Mac offers.
+// Find finds an image by its name: "macos", "xcode" for the newest one, "xcode:" and a version, or one with builds.
+// All are those that this Mac offers.
 func Find(all []Tools, name string) (Tools, error) {
 	var versions []string
 	for _, one := range all {
@@ -128,6 +128,8 @@ func Find(all []Tools, name string) (Tools, error) {
 	version, isXcode := strings.CutPrefix(name, "xcode:")
 	why := "this Mac does not have " + name
 	switch {
+	case name == engine.AnyXcode:
+		why = "this Mac has no Xcode in /Applications"
 	case isXcode && len(versions) == 0:
 		why = fmt.Sprintf("this Mac does not have Xcode %s, and no other one in /Applications", version)
 	case isXcode:

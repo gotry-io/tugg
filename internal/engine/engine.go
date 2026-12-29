@@ -132,9 +132,12 @@ const (
 // Protection. Only a step that may change macOS can ask for it, and the others have it anyway.
 const Protected = "sip"
 
+// AnyXcode asks for an Xcode of whatever version. A machine names its newest one first.
+const AnyXcode = "xcode"
+
 // Offers says whether a machine has what a name asks for. Machines name their images with the
 // numbers of all builds, such as "macos:27.3.1-26C91,xcode:27.2-27B52". A step asks for "macos", or
-// for "xcode:27.2", or for one that a machine has named. It can ask for several parts, as in "macos,sip".
+// for "xcode:27.2", for AnyXcode, or for one that a machine has named. It can ask for several parts, as in "macos,sip".
 func Offers(images []string, name string) bool {
 	return slices.ContainsFunc(images, func(image string) bool {
 		if image == name {
@@ -144,7 +147,8 @@ func Offers(images []string, name string) bool {
 		for part := range strings.SplitSeq(name, ",") {
 			version, xcode := strings.CutPrefix(part, "xcode:")
 			if part != MacOS && !slices.ContainsFunc(has, func(one string) bool {
-				return part == Protected && one == part || xcode && version != "" && strings.HasPrefix(one, part+"-")
+				return part == Protected && one == part || part == AnyXcode && strings.HasPrefix(one, "xcode:") ||
+					xcode && version != "" && strings.HasPrefix(one, part+"-")
 			}) {
 				return false
 			}

@@ -18,6 +18,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/gotry-io/tugg/internal/engine"
 	"github.com/gotry-io/tugg/internal/runner"
 )
 
@@ -44,6 +45,9 @@ type found struct {
 	said string
 }
 
+// sandboxOf is what SwiftPM and Xcode open a sandbox with. There is none inside another one.
+const sandboxOf = "/usr/bin/sandbox-exec"
+
 // A language is one that the project uses.
 type language struct {
 	name    string
@@ -54,6 +58,10 @@ type language struct {
 
 func (l language) String() string {
 	switch {
+	case l.name == "Swift" && l.named:
+		return fmt.Sprintf("Xcode %s (%s)", l.version, l.from)
+	case l.name == "Swift":
+		return fmt.Sprintf("the newest Xcode (%s names no version)", l.from)
 	case l.named:
 		return fmt.Sprintf("%s %s (%s)", l.name, l.version, l.from)
 	case len(l.version) == 1 && l.name != "Node.js":
@@ -65,6 +73,7 @@ func (l language) String() string {
 // A recognizer looks at the files of one project.
 type recognizer struct {
 	root      string
+	files     []runner.File
 	names     []string            // of the files that count, those nearest to the top first
 	by        map[string][]string // the same, by the last part of the name
 	languages []language
@@ -99,7 +108,7 @@ func Describe(root string, files []runner.File) (text []byte, said string, err e
 }
 
 func recognize(root string, files []runner.File) (found, error) {
-	r := &recognizer{root: root, by: map[string][]string{}}
+	r := &recognizer{root: root, files: files, by: map[string][]string{}}
 	for _, f := range files {
 		parts := strings.Split(f.Path, "/")
 		if f.Link == "" && !slices.ContainsFunc(parts[:len(parts)-1], func(dir string) bool { return slices.Contains(elsewhere, dir) }) {
@@ -112,17 +121,13 @@ func recognize(root string, files []runner.File) (found, error) {
 	for _, name := range r.names {
 		r.by[path.Base(name)] = append(r.by[path.Base(name)], name)
 	}
-	for _, look := range []func() error{r.refuse, r.golang, r.node, r.python, r.rust} {
+	for _, look := range []func() error{r.refuse, r.golang, r.node, r.python, r.rust, r.swift} {
 		if err := look(); err != nil {
 			return found{}, err
 		}
 	}
 	if len(r.languages) == 0 {
-		example := "image = \"debian:13\""
-		if len(r.by["Package.swift"])+len(r.by["project.pbxproj"]) > 0 {
-			example = "system = \"macos\""
-		}
-		return found{}, errors.New("there is no tugg.toml that names an image, and none of the project's files says which language it uses. Write a tugg.toml, for example:\n\n[environment]\n" + example)
+		return found{}, errors.New("there is no tugg.toml that names an image, and none of the project's files says which language it uses. Write a tugg.toml, for example:\n\n[environment]\nimage = \"debian:13\"")
 	}
 	r.image()
 	if err := r.dependencies(); err != nil {
@@ -139,6 +144,9 @@ func (r *recognizer) say() string {
 	text := "The project's files ask for " + strings.Join(all, ", ") + "."
 	if len(r.missing) > 0 {
 		text += " Without a lock file, nothing is installed for " + strings.Join(r.missing, " and ") + "."
+	}
+	if len(r.env.Outside) > 0 {
+		text += " " + strings.Join(r.env.Outside, " and ") + ", which Swift needs, may run outside tugg's sandbox."
 	}
 	return text
 }
@@ -328,6 +336,24 @@ func (r *recognizer) rust() error {
 	return nil
 }
 
+// swift is what a project uses that has no other language. One that has gets an image for that, and what is in
+// Swift needs a second environment, on a Mac.
+func (r *recognizer) swift() error {
+	from := slices.Concat(r.by["Package.swift"], r.by["project.pbxproj"])
+	if len(from) == 0 || len(r.languages) > 0 {
+		return nil
+	}
+	l, err := r.fromFiles("Swift", ".xcode-version")
+	if err != nil {
+		return err
+	}
+	if l == nil {
+		l = &language{name: "Swift", from: from[0]}
+	}
+	r.languages = append(r.languages, *l)
+	return nil
+}
+
 // toolchain is the file that rustup reads in the top directory of the Rust code, or above it.
 func (r *recognizer) toolchain() (string, bool) {
 	for dir := path.Dir(r.by["Cargo.toml"][0]); ; dir = path.Dir(dir) {
@@ -363,7 +389,7 @@ func (r *recognizer) fromFiles(name string, bases ...string) (*language, error) 
 	for _, d := range append(all, tools...) {
 		v, ok := parseVersion(strings.TrimPrefix(d.text, "v"))
 		if slices.Contains([]string{"lts/*", "lts", "latest", "stable"}, d.text) {
-			v, ok = usual[name], true
+			v, ok = usual[name]
 		}
 		switch {
 		case !ok:
@@ -427,6 +453,13 @@ func firstLine(text []byte) string {
 // image names the image, and what makes it one for these languages.
 func (r *recognizer) image() {
 	official := map[string]string{"Go": "golang", "Node.js": "node", "Python": "python", "Rust": "rust"}
+	if l := r.uses("Swift"); l != nil {
+		r.env.System, r.env.Xcode, r.env.Outside = engine.MacOS, NewestXcode, []string{sandboxOf}
+		if l.named {
+			r.env.Xcode = l.version.String()
+		}
+		return
+	}
 	if len(r.languages) == 1 {
 		l := r.languages[0]
 		r.env.Image = official[l.name] + ":" + l.version.String()
@@ -522,7 +555,27 @@ func (r *recognizer) dependencies() error {
 			r.env.Caches = append(r.env.Caches, path.Join(path.Dir(name), "target"))
 		}
 	}
+	if r.uses("Swift") != nil {
+		r.swiftPackages()
+	}
 	return nil
+}
+
+// swiftPackages has SwiftPM fetch what each lock file beside a Package.swift names.
+func (r *recognizer) swiftPackages() {
+	r.env.Shared = append(r.env.Shared, "~/Library/Caches/org.swift.swiftpm")
+	var manifests []string // which name each other by their directories, wherever those are
+	for _, f := range r.files {
+		if base := path.Base(f.Path); base == "Package.swift" || strings.HasPrefix(base, "Package@swift-") && path.Ext(base) == ".swift" {
+			manifests = append(manifests, f.Path)
+		}
+	}
+	slices.Sort(manifests)
+	for _, lock := range r.by["Package.resolved"] {
+		if len(r.beside(lock, "Package.swift")) > 0 {
+			r.install(in(path.Dir(lock), "swift package resolve --force-resolved-versions"), append([]string{lock}, manifests...)...)
+		}
+	}
 }
 
 // beside are the files of these names that are next to another one.
@@ -752,7 +805,7 @@ func (r *recognizer) pythonPackages() (bool, error) {
 	return true, nil
 }
 
-// Top is the project that a directory without a tugg.toml belongs to: its Git repository.
+// top is the project that a directory without a tugg.toml belongs to: its Git repository.
 func top(dir string) (*Project, error) {
 	p := &Project{Root: dir}
 	out, err := p.git("rev-parse", "--show-toplevel")

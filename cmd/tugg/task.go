@@ -150,7 +150,11 @@ func (c *command) request(p *project.Project, here string, args []string) (api.R
 	}
 	if e := p.Environment; e.OnMac() {
 		r.Environment.System, r.Environment.Image, r.Step.Outside = engine.MacOS, engine.MacOS, e.Outside
-		if e.Xcode != "" {
+		switch e.Xcode {
+		case "":
+		case project.NewestXcode:
+			r.Environment.Image = engine.AnyXcode
+		default:
 			r.Environment.Image = "xcode:" + e.Xcode
 		}
 		if e.ChangesSystem {

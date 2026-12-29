@@ -42,6 +42,9 @@ func TestRequestForMacOS(t *testing.T) {
 	if r.Environment.Image != "xcode:27.2" || r.Settings.Offline || len(r.Step.Outside) != 1 {
 		t.Errorf("with Xcode, it asks for %+v, %+v", r.Environment, r.Settings)
 	}
+	if r := request(mac + "xcode = \"newest\""); r.Environment.Image != "xcode" {
+		t.Errorf("for the newest Xcode, it asks for %+v", r.Environment)
+	}
 	r = request(mac + "changes-system = true")
 	if r.Environment.System != "macos-machine" || r.Environment.Image != "macos" || r.Settings.Offline {
 		t.Errorf("for a macOS of its own, it asks for %+v, %+v", r.Environment, r.Settings)

@@ -36,7 +36,7 @@ What the sandbox cannot give is done in a virtual machine: [ADR 0008](0008-virtu
 - Hard rule 4 has an exception for macOS.
 - The result depends on the versions of macOS and Xcode. They are part of a step's identity.
 - The memory limit is enforced by looking, so a step can exceed it for a moment.
-- A project can name programs that run outside the sandbox. They are still held by the account, and the step counts as having used the network.
+- A project can name programs that run outside the sandbox. They are still held by the account, and the step counts as having used the network. For a project in Swift that has no `tugg.toml`, tugg names `/usr/bin/sandbox-exec` itself, because SwiftPM needs it.
 - The kernel is shared with the owner. This is not for code that nobody trusts.
 - Apple calls `sandbox-exec` deprecated, without a date or a successor for this use. If it disappears, virtual machines remain.
 - Making the accounts needs the password of an administrator once. A helper with these rights on the Mac could make and delete them for each step. It would need the password once as well, and would be there all the time.

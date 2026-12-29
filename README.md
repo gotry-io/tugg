@@ -41,7 +41,7 @@ tugg worker add local              # this computer
 tugg make check
 ```
 
-tugg sees from the project's files which versions of Go, Node.js, Python and Rust it needs, and installs the packages of its lock files. It says what it takes, and keeps it for the next run.
+tugg sees from the project's files which versions of Go, Node.js, Python, Rust and Xcode it needs, and installs the packages of its lock files. It says what it takes, and keeps it for the next run.
 
 tugg sends the files as they are on your disk, committed or not, runs the command on the machine that is done first, and shows its log. It ends with the command's exit code, so scripts and AI agents use it like the command itself. It ends with 125 when it could not find out how the command ends.
 
@@ -73,7 +73,7 @@ system = "macos"
 xcode = "27.2"
 ```
 
-A project that needs Linux too has [both](docs/design/project-file.md#several-environments): `[environments.mac]` instead of `[environment]`, and `tugg --in mac make test`.
+A project in Swift alone needs no `tugg.toml` for that. One that needs Linux too has [both](docs/design/project-file.md#several-environments): `[environments.mac]` instead of `[environment]`, and `tugg --in mac make test`.
 
 [Commands on macOS](docs/design/macos.md) says what such a command finds there, and what it does not.
 

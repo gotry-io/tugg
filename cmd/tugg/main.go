@@ -44,7 +44,7 @@ const usage = `tugg runs a command of your project on a machine that has room fo
 How much of each machine tugg may use is in ~/.tugg/config.toml, if it is not the usual part.
 tugg finds out from the project's files which languages and packages it needs. A tugg.toml
 with an image and what is installed on it counts instead. One with system = "macos" has the
-commands run on a Mac.
+commands run on a Mac, as those of a project in Swift do anyway.
 Before a command: --on <label> takes only workers with this name, label or architecture;
 --in <name> takes another environment of the project, which tugg.toml describes under
 [environments.<name>]; --refresh-image looks up again what the image's tag stands for.

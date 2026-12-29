@@ -30,7 +30,7 @@ files = ["Package.swift", "Package.resolved"]
 | Key | Meaning | Without it |
 |---|---|---|
 | `system` | `"linux"` or `"macos"` | `"linux"` |
-| `xcode` | The version of Xcode, as the program itself says it. It has to be in `/Applications` of the worker | The Command Line Tools, or the newest Xcode on a Mac that has only that |
+| `xcode` | The version of Xcode, as the program itself says it, or `"newest"` for the newest one there. It has to be in `/Applications` of the worker | The Command Line Tools, or the newest Xcode on a Mac that has only that |
 | `outside-sandbox` | [Programs that run without the sandbox](#programs-outside-the-sandbox), by their full paths | None |
 
 With `system = "macos"` there is no `image`. The other keys mean the same as in a container, with two differences:
@@ -38,7 +38,7 @@ With `system = "macos"` there is no `image`. The other keys mean the same as in 
 - **`network`:** on a Mac tugg cannot see whether a step used it. So a step has none unless `network = true`, and then it counts as having used it. Installing always has it.
 - **Caches** outside the project are in the home directory: `~/Library/Caches/org.swift.swiftpm`.
 
-tugg does not [recognize](recognition.md) such an environment by itself.
+tugg [recognizes](recognition.md#the-image) the environment of a project in Swift.
 
 A project that needs Linux as well has [two environments](project-file.md#several-environments).
 
@@ -98,7 +98,7 @@ Learned while building it:
 - Several conditions in one rule mean "or". A rule that allows connections *from* the Mac itself allows all of them, so incoming and outgoing connections have a rule each.
 - The system looks up names for a program that has no network. The program asks it through a socket on the Mac, and that one has to be closed too. `localhost` needs no such question.
 - A server that a step starts on all addresses can be reached from the local network. The sandbox cannot prevent it, as Bazel notes in its source.
-- SwiftPM uses the sandbox itself and needs `--disable-sandbox`.
+- SwiftPM uses the sandbox itself. It needs `--disable-sandbox`, or `/usr/bin/sandbox-exec` [outside](#programs-outside-the-sandbox).
 - When a service of macOS is ended, it takes about 10 seconds until macOS starts it again, and programs wait for that. So these stay.
 
 Two things stay from step to step: a few empty directories, such as `Library/Preferences`, which macOS protects from being deleted, and shared memory with a name (`shm_open`) that a step does not remove. macOS does not list the latter. It is gone when the Mac starts again.
@@ -115,7 +115,7 @@ outside-sandbox = ["/usr/sbin/sshd"]
 
 This holds for the commands that install something, too. What such a program starts is outside as well. A command given to that SSH server can use the network and write everywhere the account may. The account still cannot read the owner's files. A step with such a program counts as having used the network.
 
-Bazel does this for `/bin/ps`, for all actions. Here nothing is outside unless the project says so.
+Bazel does this for `/bin/ps`, for all actions. Here nothing is outside unless the project says so, but for one program that a [recognized project in Swift](recognition.md#the-image) needs: `/usr/bin/sandbox-exec`, with which SwiftPM opens its own sandbox. What runs through it is confined by SwiftPM's rules and by the rights of the account.
 
 ## What replaces a container
 

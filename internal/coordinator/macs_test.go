@@ -174,7 +174,7 @@ func TestAnXcodeForMachines(t *testing.T) {
 	if end.State != api.Unable || !strings.Contains(end.Reason, "Xcode 27.2 cannot be used on mac: 403") || !strings.Contains(said, "Trying again") || strings.Contains(end.Reason+said, "registry") {
 		t.Errorf("without it, it ended as %+v: %s", end, said)
 	}
-	for image, want := range map[string]string{"macos": "macOS", "macos:27.3-26C1,tools:1.2,machine": "macOS", "xcode:27.2": "Xcode 27.2", macs.is.Images[0]: "Xcode 27.2"} {
+	for image, want := range map[string]string{"macos": "macOS", "macos:27.3-26C1,tools:1.2,machine": "macOS", "xcode:27.2": "Xcode 27.2", "xcode,sip": "Xcode", macs.is.Images[0]: "Xcode 27.2"} {
 		if got := called(image); got != want {
 			t.Errorf("%s is called %q", image, got)
 		}
