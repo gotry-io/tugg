@@ -369,6 +369,11 @@ func TestWhatTheCoordinatorKeeps(t *testing.T) {
 	t.Parallel()
 	c := away(t, withWorker(t)) // where tasks wait
 	defer func() { c.Close() }()
+	c.giving.Lock() // the limits are the test's, not the owner's
+	defer c.giving.Unlock()
+	c.own.mu.Lock()
+	c.own.last = time.Now() // nor does it matter how full this computer's disk is
+	c.own.mu.Unlock()
 	const mb = 1 << 20
 	file := func(name string, ago time.Duration) string {
 		t.Helper()
