@@ -29,7 +29,7 @@ func (m *machine) has(t *testing.T, c *Coordinator, worker string, item engine.I
 		m.items = append(m.items, item)
 		all = slices.Clone(m.items)
 	})
-	if err := c.ledger.Weighed(worker, all, time.Now().Add(-ago)); err != nil {
+	if err := c.ledger.Weighed(worker, all, nil, time.Now().Add(-ago)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -227,7 +227,7 @@ func TestTheDisksOfVirtualMachines(t *testing.T) {
 	at := func(number int) engine.Item {
 		return engine.Item{Kind: kindDisk, ID: fmt.Sprint(number)}
 	}
-	if err := c.ledger.Weighed("mac", []engine.Item{at(1), at(2), at(3)}, time.Now().Add(-8*time.Hour)); err != nil {
+	if err := c.ledger.Weighed("mac", []engine.Item{at(1), at(2), at(3)}, nil, time.Now().Add(-8*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	inside := mac.at(1)
@@ -254,6 +254,46 @@ func TestTheDisksOfVirtualMachines(t *testing.T) {
 	}
 	inside.end()
 	if end, said := outcome(t, c, id); end.State != api.Succeeded {
+		t.Errorf("it ended as %+v: %s", end, said)
+	}
+}
+
+// What a step has said it needs stays known while it is still being made, whenever somebody looks at the machine. So
+// it cannot stay there without anybody who would delete it.
+func TestWhatIsBeingMadeStaysKnown(t *testing.T) {
+	t.Parallel()
+	h := house{}
+	one := h.add(t, "one", 8, 16)
+	c := h.open(t, t.TempDir())
+	defer c.Close()
+	added(t, c, api.NewWorker{Name: "one", Address: "one"})
+	r := ask("1")
+	r.Environment.Install = []api.Install{{Run: "make a tool"}}
+	id, err := c.Submit(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the environment is being made", func() bool { return one.runs() == 1 })
+	host := c.worker("one")
+	eventually(t, "what the step itself has begun is over", func() bool {
+		over := host.tidying.TryLock()
+		if over {
+			host.tidying.Unlock()
+		}
+		return over
+	})
+	time.Sleep(1100 * time.Millisecond) // it was noted long before
+	if err := c.tidy(t.Context(), host); err != nil {
+		t.Fatal(err)
+	}
+	kept, err := c.ledger.Kept("one")
+	if err != nil || !slices.ContainsFunc(kept, func(k ledger.Kept) bool { return k.Kind == engine.KindEnvironment }) {
+		t.Errorf("known are %+v, %v", kept, err)
+	}
+	one.end()
+	eventually(t, "the command runs", func() bool { return one.runs() == 1 })
+	one.end()
+	if end, said := outcome(t, c, id.ID); end.State != api.Succeeded {
 		t.Errorf("it ended as %+v: %s", end, said)
 	}
 }

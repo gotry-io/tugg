@@ -174,13 +174,16 @@ func TestKept(t *testing.T) {
 	if got := kept(); !slices.Equal(got, []string{"upper 0", "lower 0", "i 0"}) {
 		t.Errorf("in the order in which they go: %q", got)
 	}
-	// Something is found that nobody has noted, and something is gone. What was used since then is still being made.
+	// Something is found that nobody has noted, and something is gone. What was used since then is still being made,
+	// and so is what a step needs.
+	time.Sleep(5 * time.Millisecond)
+	must(t, l.Use("w", []engine.Item{item(engine.KindEnvironment, "making", 0)}))
 	time.Sleep(5 * time.Millisecond)
 	at := time.Now()
 	time.Sleep(5 * time.Millisecond)
 	must(t, l.Use("w", []engine.Item{item(engine.KindEnvironment, "new", 0)}))
-	must(t, l.Weighed("w", []engine.Item{item(engine.KindImage, "i", 5), item(engine.KindVolume, "v", 7), item(engine.KindEnvironment, "upper", 3)}, at))
-	if got := kept(); !slices.Equal(got, []string{"upper 3", "i 5", "v 7", "new 0"}) {
+	must(t, l.Weighed("w", []engine.Item{item(engine.KindImage, "i", 5), item(engine.KindVolume, "v", 7), item(engine.KindEnvironment, "upper", 3)}, []engine.Item{{Kind: engine.KindEnvironment, ID: "making"}}, at))
+	if got := kept(); !slices.Equal(got, []string{"upper 3", "i 5", "making 0", "v 7", "new 0"}) {
 		t.Errorf("after they were weighed: %q", got)
 	}
 	must(t, l.Forget(Kept{Worker: "w", Item: upper}))

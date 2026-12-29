@@ -561,10 +561,13 @@ func (l *Ledger) Use(worker string, items []engine.Item) error {
 }
 
 // Weighed records everything that a worker had at a time, with its size. What was not known counts as used then,
-// and what is not there any more is forgotten.
-func (l *Ledger) Weighed(worker string, items []engine.Item, at time.Time) error {
+// and what is not there any more is forgotten. What steps needed at that time stays, because it can be in the making.
+func (l *Ledger) Weighed(worker string, items, needed []engine.Item, at time.Time) error {
 	return l.transaction(func(tx *sql.Tx) error {
 		there := map[engine.Item]bool{}
+		for _, one := range needed {
+			there[engine.Item{Kind: one.Kind, ID: one.ID}] = true
+		}
 		for _, one := range items {
 			there[engine.Item{Kind: one.Kind, ID: one.ID}] = true
 			if _, err := tx.Exec("INSERT INTO kept (worker, kind, id, used, size) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET size = excluded.size", worker, one.Kind, one.ID, at.UnixMilli(), one.Size); err != nil {

@@ -39,6 +39,8 @@ Each thing without what it shares with the one it was made from. An image of 900
 
 An image counts as nothing if somebody else on that machine has a name for it, because it would stay.
 
+What a step needs while it is still being made is not found on the machine yet. It stays in the records nevertheless.
+
 `tugg status` shows for each machine how much was kept when it was last looked at, and how much may be. More than that is there only while steps need it.
 
 **On a Mac, what was deleted can take its space for another day,** if Time Machine makes snapshots there, which still have it. So for a disk that is nearly full, what tugg has deleted there during the last 24 hours counts as free. Otherwise it would delete more and more, and nothing would change.

@@ -109,23 +109,44 @@ func (t *task) use(w *worker, items ...engine.Item) error {
 	return t.c.ledger.Use(w.Name, slices.DeleteFunc(slices.Clone(items), func(one engine.Item) bool { return one.Kind == engine.KindAttempt }))
 }
 
-func (t *task) isUsing(w *worker, item engine.Item) bool {
+func (t *task) needsOn(w *worker) []engine.Item {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return slices.Contains(t.uses[w.Name], item)
+	return slices.Clone(t.uses[w.Name])
 }
 
-// isUsed says whether a step needs something on a worker, or whether that is not known. A step from before a
-// restart says what it needs when its task comes to it.
-func (w *worker) isUsed(item engine.Item) (bool, error) {
-	if slices.ContainsFunc(w.room.tasks(), func(t *task) bool { return t.isUsing(w, item) }) {
-		return true, nil
+// needed is what steps need on a worker, also what is still being made for them. A step from before a restart says
+// that when its task comes to it. Until then it is not known.
+func (w *worker) needed() (all []engine.Item, known bool, err error) {
+	for _, t := range w.room.tasks() {
+		all = append(all, t.needsOn(w)...)
 	}
 	active, err := w.c.ledger.Active(w.Name)
-	return slices.ContainsFunc(active, func(a ledger.Attempt) bool {
+	return all, err == nil && !slices.ContainsFunc(active, func(a ledger.Attempt) bool {
 		t := w.c.task(a.Task)
-		return t == nil || !t.isUsing(w, engine.Item{Kind: engine.KindAttempt, ID: attemptName(a.ID)})
+		return t == nil || !slices.Contains(t.needsOn(w), engine.Item{Kind: engine.KindAttempt, ID: attemptName(a.ID)})
 	}), err
+}
+
+// isUsed says whether a step needs something on a worker, or whether that is not known.
+func (w *worker) isUsed(item engine.Item) (bool, error) {
+	all, known, err := w.needed()
+	return !known || slices.Contains(all, item), err
+}
+
+// neededNow is what has to stay known if it is not found on the worker from that time on.
+func (w *worker) neededNow() (all []engine.Item, at time.Time, err error) {
+	w.keeping.Lock()
+	defer w.keeping.Unlock()
+	all, known, err := w.needed()
+	if err == nil && !known {
+		var kept []ledger.Kept
+		kept, err = w.c.ledger.Kept(w.Name)
+		for _, one := range kept {
+			all = append(all, one.Item)
+		}
+	}
+	return all, time.Now().Add(-time.Second), err // Use sets some of the times back a little
 }
 
 // isDue says whether a machine is to be tidied now. If it is, the next time comes later.
@@ -204,14 +225,17 @@ func (c *Coordinator) tidy(ctx context.Context, host *worker) error {
 // weigh brings the records of what a machine has up to date. It returns what can be deleted, and how much there is
 // in all. A virtual machine that runs has a disk, and in it something that can be deleted.
 func (c *Coordinator) weigh(ctx context.Context, host *worker) (kept []ledger.Kept, total int64, problem error) {
-	at := time.Now()
 	for _, w := range c.together(host) {
-		items, err := c.weighed(ctx, w)
+		needed, at, err := w.neededNow()
+		var items []engine.Item
+		if err == nil {
+			items, err = c.weighed(ctx, w)
+		}
 		if errors.Is(err, errOff) {
 			continue // its disk stands for everything in it
 		}
 		if err == nil {
-			err = c.ledger.Weighed(w.Name, items, at)
+			err = c.ledger.Weighed(w.Name, items, needed, at)
 		}
 		known, unknown := c.ledger.Kept(w.Name)
 		if w.Number == 0 {
@@ -291,7 +315,7 @@ func (c *Coordinator) giveUp(ctx context.Context, host *worker, one ledger.Kept)
 			return false, nil
 		}
 		if err = c.virtually(ctx, host.Worker, func(v Virtual) error { return v.Delete(ctx, number) }); err == nil {
-			err = c.ledger.Weighed(machineName(host.Name, number), nil, time.Now()) // nothing
+			err = c.ledger.Weighed(machineName(host.Name, number), nil, nil, time.Now()) // nothing
 		}
 	} else {
 		var link *link
