@@ -94,7 +94,9 @@ func script(text string, args ...string) error {
 }
 
 func startDocker() (docker *exec.Cmd, ended <-chan error, err error) {
-	docker = exec.Command("sh", "-c", "echo 0 > /sys/fs/cgroup/tugg/cgroup.procs; exec dockerd --log-level warn --data-root "+data+" -H unix://"+socket)
+	// Containers may open as many files as their Docker. The kernel allows its first program 4,096, and
+	// systemd a service 524,288.
+	docker = exec.Command("sh", "-c", "echo 0 > /sys/fs/cgroup/tugg/cgroup.procs; ulimit -Hn 524288; exec dockerd --log-level warn --data-root "+data+" -H unix://"+socket)
 	if ended, err = runner.StartDocker(docker, socket, log, startTime); err != nil {
 		err = fmt.Errorf("the Docker of the virtual machine: %w", err)
 	}

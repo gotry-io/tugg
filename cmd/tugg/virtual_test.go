@@ -72,6 +72,7 @@ memory = "300MB"
 	p.write("text", "of the project\n")
 	p.write("use.sh", `set -e
 cat /usr/local/bin/tool
+echo files it can open: $(ulimit -Hn)
 docker run --rm -v $PWD:/here `+testImage+` sh -c "cat /here/text; echo made in a container > /here/made"
 docker run -d --name web -p 8080:80 `+testImage+` sh -c 'while true; do printf "HTTP/1.0 200 OK\\r\\n\\r\\nfrom a container\\n" | nc -l -p 80; done' > /dev/null
 for i in 1 2 3 4 5 6 7 8 9 10; do wget -qO- http://localhost:8080 && break; sleep 0.3; done
@@ -82,7 +83,7 @@ echo left behind: $(docker ps -aq | wc -l)
 
 	first := p.command("sh", "use.sh") // it makes the disk, which can take longer than expect waits
 	out, err := first.CombinedOutput()
-	for _, line := range []string{"a tool", "of the project", "from a container", "left behind: 1"} {
+	for _, line := range []string{"a tool", "files it can open: 524288", "of the project", "from a container", "left behind: 1"} {
 		if !strings.Contains(string(out), line+"\n") {
 			p.t.Errorf("it did not write %q", line)
 		}

@@ -18,6 +18,7 @@ Nobody can see this in the files of a project, so it has to say it. The rest of 
 - **Docker is at the usual place,** `/var/run/docker.sock`, and it is empty each time. The commands `docker` and `docker compose` are there too, unless the image has its own.
 - **It sees the step's files.** `docker run -v $PWD:/data` works, and so does a port on `localhost`, as on one's own computer.
 - **Images are fetched each time,** because it is empty. An image needs its registry then, and the step counts as having used the network.
+- **One process can open 524,288 files,** as many as systemd allows a service.
 - **All other keys mean what they always mean.** Installing, caches, limits, logs and records are the same.
 
 A task goes only to workers that can give this. If none can, it ends at once, and tugg says what is missing.

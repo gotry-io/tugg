@@ -4,6 +4,8 @@ User-visible changes by version. Versions follow [Semantic Versioning](https://s
 
 ## [Unreleased]
 
+- With `containers = true`, one process can open 524,288 files instead of 4,096.
+
 ## [0.4.1] - 2026-12-29
 
 - After the coordinator had started again, for example with `tugg upgrade`, tasks could wait for each other without end if an environment had to be made at that moment. Canceling one of them helped. This was so since 0.3.0.
