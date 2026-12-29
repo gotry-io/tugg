@@ -54,6 +54,8 @@ const WithAllRights = "start-with-all-rights"
 // reaches is true, because a container has nothing that is not the step's.
 func (*container) reaches(string) bool { return true }
 
+func (*container) free(p Places) (int64, error) { return onDisk(p.Attempt) }
+
 // end ends every process but this one, which is the first and gets the endings of all others.
 func (*container) end() error {
 	_ = syscall.Kill(-1, syscall.SIGKILL) // it fails if there is none

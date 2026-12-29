@@ -22,6 +22,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/gotry-io/tugg/internal/macos"
+	"github.com/gotry-io/tugg/internal/virtual/network"
 	"github.com/gotry-io/tugg/internal/virtual/relay"
 )
 
@@ -283,7 +284,7 @@ func (m Machine) Run(turn, disk string, size Size) (err error) {
 		"--cpus", strconv.Itoa(size.Processors), "--memory", strconv.FormatInt(min(size.Megabytes, int64(has>>20)), 10),
 		"--bootloader", "linux,kernel="+from+"/kernel,initrd="+from+"/initramfs,cmdline=\"console=hvc0 root=/dev/vda rootfstype=ext4 rw modules=ext4,virtio_blk quiet\"",
 		"--device", "virtio-blk,path=root", "--device", "virtio-blk,path=data", "--device", "virtio-blk,path=guest",
-		"--device", "virtio-net,unixSocketPath=network,mac="+address,
+		"--device", "virtio-net,unixSocketPath=network,mac="+network.Address,
 		"--device", "virtio-rng",
 		"--device", "virtio-serial,logFilePath=console",
 		"--device", fmt.Sprintf("virtio-vsock,port=%d,socketURL=%s,connect", relay.PortDocker, m.at("in-docker")),

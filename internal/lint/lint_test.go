@@ -26,11 +26,15 @@ var foreign = map[string][]string{
 	"cmd/tugg":                    {"github.com/mattn/go-isatty"},
 	"internal/config":             {"github.com/BurntSushi/toml"},
 	"internal/engine/docker":      {"github.com/moby/moby/", "github.com/containerd/errdefs", "github.com/distribution/reference"},
-	"internal/engine/sandbox/mac": {"golang.org/x/sys/unix"},
+	"internal/engine/mac/machine": {"golang.org/x/sys/unix", "golang.org/x/crypto/ssh"},
+	"internal/engine/mac/sandbox": {"golang.org/x/sys/unix"},
+	"internal/engine/mac/site":    {"golang.org/x/sys/unix"},
 	"internal/ledger":             {"modernc.org/sqlite"},
 	"internal/macos":              {"golang.org/x/sys/unix"},
 	"internal/project":            {"github.com/BurntSushi/toml"},
-	"internal/virtual/mac":        {"golang.org/x/sys/unix", "github.com/containers/gvisor-tap-vsock/pkg/", "github.com/sirupsen/logrus"},
+	"internal/virtual/mac":        {"golang.org/x/sys/unix", "github.com/containers/gvisor-tap-vsock/pkg/transport"},
+	"internal/virtual/network":    {"golang.org/x/sys/unix", "github.com/containers/gvisor-tap-vsock/pkg/", "github.com/sirupsen/logrus"},
+	"internal/vz":                 {"github.com/ebitengine/purego"},
 }
 
 var tableRow = regexp.MustCompile("^\\| `([^`]+)` \\|.*\\|([^|]*)\\|$")

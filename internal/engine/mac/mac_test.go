@@ -1,4 +1,4 @@
-package sandbox
+package mac
 
 import (
 	"context"

@@ -1,11 +1,17 @@
 package enginetest
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"io"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gotry-io/tugg/internal/engine"
+	"github.com/gotry-io/tugg/internal/runner"
 )
 
 // A Mac is what the tests of one need besides its engine.
@@ -199,6 +205,108 @@ func TestMac(t *testing.T, e engine.Engine, m Mac) {
 		}
 		if end, _, _ := c.ending(); end != nil {
 			t.Errorf("it has the record %+v", end)
+		}
+	})
+}
+
+// TestAlone checks steps that have a machine with macOS for themselves.
+func TestAlone(t *testing.T, e engine.Engine, m Mac) {
+	b := newBench(t, e, m.Outside)
+	t.Cleanup(func() { b.clean(t) })
+	shell := func(t *testing.T, from engine.Source, caches []engine.Mount, script string) (*trial, string) {
+		t.Helper()
+		c := b.try(t)
+		c.from, c.caches = from, caches
+		c.step.Command = []string{"sh", "-ec", script}
+		end, log := c.run()
+		if !end.Succeeded() {
+			t.Errorf("%s: %+v\n%s", script, end, log)
+		}
+		return c, log
+	}
+
+	t.Run("what a step finds", func(t *testing.T) {
+		_, log := shell(t, b.empty(), nil, `test "$(id -un) $HOME $PWD" = "tugg /Users/tugg /Users/tugg/work"
+			test "$(sudo id -u)" = 0
+			test "$(ulimit -n)" -gt 10000
+			test -z "$SSH_CONNECTION$SUDO_USER"
+			touch "$TMPDIR/x"
+			echo 'int main() { return 7; }' > a.c
+			cc -o a a.c
+			./a || test $? = 7
+			git --version >&2
+			! ls /opt/homebrew
+			echo "now $(date +%s)"`)
+		_, now, _ := strings.Cut(log, "now ")
+		if at, err := strconv.ParseInt(strings.TrimSpace(now), 10, 64); err != nil || time.Since(time.Unix(at, 0)).Abs() > time.Minute {
+			t.Errorf("the clock says %q, %v", now, err)
+		}
+	})
+
+	t.Run("what an environment installs with all rights", func(t *testing.T) {
+		c, _ := shell(t, b.empty(), nil, `sudo mkdir -p /usr/local/bin /Library/Example
+			printf '#!/bin/sh\necho installed\n' | sudo tee /usr/local/bin/example > /dev/null
+			sudo chmod 755 /usr/local/bin/example
+			sudo touch /Library/Example/x`)
+		if err := b.engine.Keep(t.Context(), c.id, "installed"); err != nil {
+			t.Fatal(err)
+		}
+		if _, log := shell(t, engine.Source{Environment: "installed"}, nil, "example; ls /Library/Example"); log != "installed\nx\n" {
+			t.Errorf("the next one finds %q", log)
+		}
+	})
+
+	t.Run("caches in the home directory", func(t *testing.T) {
+		cache := []engine.Mount{{Volume: "deep", Path: "~/Library/Caches/tool/deep"}, {Volume: "outer", Path: "~/Library/Caches/tool"}}
+		shell(t, b.empty(), cache, `echo saved > ~/Library/Caches/tool/deep/x
+			echo saved > ~/Library/Caches/tool/y
+			chmod -R a-w ~/Library/Caches/tool
+			sudo chflags schg ~/Library/Caches/tool/y`)
+		if _, log := shell(t, b.empty(), cache, "cat ~/Library/Caches/tool/deep/x ~/Library/Caches/tool/y"); log != "saved\nsaved\n" {
+			t.Errorf("the next one finds %q", log)
+		}
+	})
+
+	t.Run("the connection breaks", func(t *testing.T) {
+		c := b.try(t, "count", "240", "1") // for twelve seconds, of which the machine needs half to start
+		c.begin()
+		m.Reconnect(t)
+		log := c.log()
+		if end, _, _ := c.ending(); end == nil || !end.Succeeded() || strings.Count(log, "line ") != 240 {
+			t.Errorf("without a connection it did not go on: %+v\n%s", end, log)
+		}
+	})
+
+	t.Run("more machines than macOS allows", func(t *testing.T) {
+		first, second, third := b.try(t, "sleep"), b.try(t, "sleep"), b.try(t, "exit", "0")
+		first.begin()
+		second.begin()
+		ctx, cancel := third.context()
+		defer cancel()
+		conn, err := b.engine.Talk(ctx, engine.Talk{Environment: runnerEnvironment, Command: []string{runner.InImage, "receive"}, Mounts: third.mounts(false)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		path, _, _, err := runner.Deliver(conn, third.step, nil, func(f runner.File) (io.ReadCloser, error) {
+			return io.NopCloser(bytes.NewReader(third.files[f.Sum])), nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := b.engine.Begin(ctx, third.attempt(path)); !errors.Is(err, engine.ErrFull) {
+			t.Errorf("a third machine: %v", err)
+		}
+		if err := b.engine.End(ctx, first.id); err != nil {
+			t.Error(err)
+		}
+		third.start(path)
+		log := third.log()
+		if end, _, _ := third.ending(); end == nil || !end.Succeeded() {
+			t.Errorf("when there was room again: %+v\n%s", end, log)
+		}
+		if err := b.engine.End(ctx, second.id); err != nil {
+			t.Error(err)
 		}
 	})
 }

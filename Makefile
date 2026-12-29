@@ -52,7 +52,7 @@ vet:
 
 lint:
 	GOOS=linux "$$(go tool -n $(STATICCHECK))" ./...
-	GOOS=darwin GOARCH=arm64 "$$(go tool -n $(STATICCHECK))" ./internal/runner ./internal/macos ./internal/engine/... ./internal/virtual/... ./cmd/tugg-runner ./cmd/tugg-virtual
+	GOOS=darwin GOARCH=arm64 "$$(go tool -n $(STATICCHECK))" ./internal/runner ./internal/macos ./internal/engine/... ./internal/virtual/... ./internal/vz ./cmd/tugg-runner ./cmd/tugg-virtual
 
 # Without a Docker or a Mac, the tests that need one are skipped. A result has to say so, or it would
 # claim more than was tested. go test itself shows it only among all the rest.

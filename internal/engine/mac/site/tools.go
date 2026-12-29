@@ -1,6 +1,6 @@
 //go:build darwin && arm64
 
-package mac
+package site
 
 import (
 	"cmp"
@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -21,7 +20,6 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/gotry-io/tugg/internal/engine"
-	"github.com/gotry-io/tugg/internal/macos"
 )
 
 // On a Mac, the system and Apple's tools take the place of an image. Their names have the numbers
@@ -30,14 +28,17 @@ import (
 //	macos:27.3.1-26C91,tools:27.2.0.0.1        with the Command Line Tools
 //	macos:27.3.1-26C91,xcode:27.2-27B52
 const (
-	commandLineTools = "/Library/Developer/CommandLineTools"
+	// CommandLineTools is where Apple installs them.
+	CommandLineTools = "/Library/Developer/CommandLineTools"
 	noTools          = "this Mac has neither Apple's Command Line Tools nor an Xcode in /Applications. Without them there is no compiler and no Git; they are installed with: xcode-select --install"
 )
 
-type tools struct {
-	version   string // of an Xcode
-	image     string
-	directory string // for DEVELOPER_DIR
+// Tools are the compilers of this Mac, with the system.
+type Tools struct {
+	Version   string // of an Xcode
+	Name      string // with the number of the build
+	Image     string // with the system
+	Directory string // for DEVELOPER_DIR
 }
 
 func output(name string, args ...string) (string, error) {
@@ -45,24 +46,28 @@ func output(name string, args ...string) (string, error) {
 	return strings.TrimSpace(string(b)), err
 }
 
-// have lists what this Mac offers as images: the Command Line Tools, and then each Xcode, the newest
-// first. The first one is for steps that name no Xcode.
-func have() ([]tools, error) {
+// System is the macOS of this Mac as the first part of an image's name.
+func System() (string, error) {
 	version, err := output("/usr/bin/sw_vers", "-productVersion")
 	if err != nil {
-		return nil, fmt.Errorf("asking for the version of macOS: %w", err)
+		return "", fmt.Errorf("asking for the version of macOS: %w", err)
 	}
 	build, err := output("/usr/bin/sw_vers", "-buildVersion")
 	if err != nil {
-		return nil, fmt.Errorf("asking for the version of macOS: %w", err)
+		return "", fmt.Errorf("asking for the version of macOS: %w", err)
 	}
-	system := "macos:" + version + "-" + build
-	var found []tools
+	return "macos:" + version + "-" + build, nil
+}
+
+// Have lists the compilers of this Mac, together with a system: the Command Line Tools, and then each Xcode, the
+// newest first. The first one is for steps that name no Xcode.
+func Have(system string) ([]Tools, error) {
+	var found []Tools
 	// What is known of a package stays when somebody deletes the directory.
-	if about, err := output("/usr/sbin/pkgutil", "--pkg-info=com.apple.pkg.CLTools_Executables"); err == nil && exists(commandLineTools+"/usr/bin/git") {
+	if about, err := output("/usr/sbin/pkgutil", "--pkg-info=com.apple.pkg.CLTools_Executables"); err == nil && Exists(CommandLineTools+"/usr/bin/git") {
 		for line := range strings.Lines(about) {
 			if v, ok := strings.CutPrefix(strings.TrimSpace(line), "version: "); ok {
-				found = append(found, tools{image: system + ",tools:" + v, directory: commandLineTools})
+				found = append(found, Tools{Name: "tools:" + v, Directory: CommandLineTools})
 			}
 		}
 	}
@@ -79,16 +84,19 @@ func have() ([]tools, error) {
 		if err != nil {
 			continue
 		}
-		found = append(found, tools{version, system + ",xcode:" + version + "-" + build, filepath.Join(filepath.Dir(about), "Developer")})
+		found = append(found, Tools{Version: version, Name: "xcode:" + version + "-" + build, Directory: filepath.Join(filepath.Dir(about), "Developer")})
 	}
-	slices.SortStableFunc(found, func(a, b tools) int {
-		if a.version == "" || b.version == "" {
-			return cmp.Compare(a.version, b.version)
+	slices.SortStableFunc(found, func(a, b Tools) int {
+		if a.Version == "" || b.Version == "" {
+			return cmp.Compare(a.Version, b.Version)
 		}
-		return newer(b.version, a.version)
+		return newer(b.Version, a.Version)
 	})
 	if len(found) == 0 {
 		return nil, errors.New(noTools)
+	}
+	for i := range found {
+		found[i].Image = system + "," + found[i].Name
 	}
 	return found, nil
 }
@@ -105,33 +113,31 @@ func newer(a, b string) int {
 	return slices.Compare(numbers(a), numbers(b))
 }
 
-// resolve finds an image by its name: "macos", "xcode:" and a version, or one with builds.
-func resolve(name string) (tools, error) {
-	all, err := have()
-	if err != nil {
-		return tools{}, err
-	}
+// Find finds an image by its name: "macos", "xcode:" and a version, or one with builds. All are those that this
+// Mac offers.
+func Find(all []Tools, name string) (Tools, error) {
 	var versions []string
 	for _, one := range all {
-		if engine.Offers([]string{one.image}, name) {
+		if engine.Offers([]string{one.Image}, name) {
 			return one, nil
 		}
-		if one.version != "" {
-			versions = append(versions, one.version)
+		if one.Version != "" {
+			versions = append(versions, one.Version)
 		}
 	}
 	version, isXcode := strings.CutPrefix(name, "xcode:")
 	why := "this Mac does not have " + name
 	switch {
 	case isXcode && len(versions) == 0:
-		why = "this Mac has no Xcode in /Applications"
+		why = fmt.Sprintf("this Mac does not have Xcode %s, and no other one in /Applications", version)
 	case isXcode:
 		why = fmt.Sprintf("this Mac does not have Xcode %s, but %s", version, strings.Join(versions, ", "))
 	}
-	return tools{}, refusal{engine.ErrNoImage, why}
+	return Tools{}, Refusal{engine.ErrNoImage, why}
 }
 
-func describe(own *macos.Account) (*engine.Machine, error) {
+// Computer describes this Mac without its images. what tells ways and accounts on it apart.
+func Computer(what string) (*engine.Machine, error) {
 	// The identifier of a computer is nobody else's business, so only a checksum leaves it.
 	var id [16]byte
 	var wait syscall.Timespec
@@ -139,31 +145,10 @@ func describe(own *macos.Account) (*engine.Machine, error) {
 	if _, _, errno := unix.Syscall(unix.SYS_GETHOSTUUID, uintptr(unsafe.Pointer(&id)), uintptr(unsafe.Pointer(&wait)), 0); errno != 0 {
 		return nil, fmt.Errorf("asking which Mac this is: %w", errno)
 	}
-	sum := sha256.Sum256(append(id[:], own.Name...))
+	sum := sha256.Sum256(append(id[:], what...))
 	memory, err := unix.SysctlUint64("hw.memsize")
 	if err != nil {
 		return nil, fmt.Errorf("asking for the memory: %w", err)
 	}
-	all, err := have()
-	if err != nil {
-		return nil, err
-	}
-	m := &engine.Machine{ID: "mac-" + hex.EncodeToString(sum[:16]), Architecture: runtime.GOARCH, Processors: runtime.NumCPU(), Memory: int64(memory)}
-	for _, one := range all {
-		m.Images = append(m.Images, one.image)
-	}
-	return m, nil
-}
-
-// surroundings are the variables that a command finds, and nothing of what an SSH session has.
-func surroundings(own *macos.Account, image string) ([]string, error) {
-	all := []string{
-		"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "SHELL=/bin/sh", "HOME=" + own.Home, "USER=" + own.Name, "LOGNAME=" + own.Name,
-		"TMPDIR=" + own.Temporary[0] + string(os.PathSeparator),
-	}
-	if image == "" {
-		return all, nil
-	}
-	tools, err := resolve(image)
-	return append(all, "DEVELOPER_DIR="+tools.directory), err
+	return &engine.Machine{ID: "mac-" + hex.EncodeToString(sum[:16]), Architecture: runtime.GOARCH, Processors: runtime.NumCPU(), Memory: int64(memory)}, nil
 }

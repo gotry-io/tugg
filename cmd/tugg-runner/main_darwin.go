@@ -7,7 +7,8 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/gotry-io/tugg/internal/engine/sandbox/mac"
+	"github.com/gotry-io/tugg/internal/engine/mac/sandbox"
+	"github.com/gotry-io/tugg/internal/engine/mac/site"
 	"github.com/gotry-io/tugg/internal/runner"
 )
 
@@ -16,11 +17,11 @@ func main() {
 	var err error
 	var c runner.Confines
 	switch {
-	case len(args) == 3 && args[0] == "mac":
-		err = mac.Serve(args[1], args[2], os.Stdin, os.Stdout)
-	case len(args) > 1 && args[0] == "start":
+	case len(args) == 3 && args[0] == site.Word:
+		err = sandbox.Serve(args[1], args[2], os.Stdin, os.Stdout)
+	case len(args) > 2 && args[0] == "start":
 		var code int
-		code, err = runner.Start(args[1:])
+		code, err = runner.Start(args[1], args[2:])
 		fmt.Fprintln(os.Stderr, "tugg:", err)
 		os.Exit(code)
 	case len(args) != 2:

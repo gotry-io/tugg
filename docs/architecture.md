@@ -44,7 +44,7 @@ tugg uses Docker, and the sandbox of macOS for what needs a Mac. It depends on e
 
 | Package | Contents | May use |
 |---|---|---|
-| `cmd/tugg` | The command line. It puts the parts together | `api`, `client`, `config`, `coordinator`, `engine`, `engine/docker`, `engine/sandbox`, `ledger`, `load`, `login`, `payload`, `project`, `runner`, `ssh`, `virtual` |
+| `cmd/tugg` | The command line. It puts the parts together | `api`, `client`, `config`, `coordinator`, `engine`, `engine/docker`, `engine/mac`, `ledger`, `load`, `login`, `payload`, `project`, `runner`, `ssh`, `virtual` |
 | `internal/project` | `tugg.toml`, the project's files, and the environment they ask for | `engine`, `pattern`, `runner` |
 | `internal/config` | What the owner says about the machines: `config.toml` | `project` |
 | `internal/client` | Talks to the coordinator | `api`, `runner` |
@@ -57,24 +57,28 @@ tugg uses Docker, and the sandbox of macOS for what needs a Mac. It depends on e
 | `internal/ssh` | Reaches other machines with the system's `ssh` | |
 | `internal/login` | Finds the user's logins for registries | `engine` |
 | `internal/payload` | Carries what tugg brings to workers: the runner for each system and architecture, and the program that starts virtual machines | |
-| `cmd/tugg-runner` | The program inside containers, on a Mac, and in a virtual machine | `engine/sandbox/mac`, `runner`, `virtual/guest` |
-| `cmd/tugg-virtual` | The program on a Mac that starts virtual machines | `virtual/mac` |
+| `cmd/tugg-runner` | The program inside containers, on a Mac, and in a virtual machine | `engine/mac/sandbox`, `engine/mac/site`, `runner`, `virtual/guest` |
+| `cmd/tugg-virtual` | The program on a Mac that starts virtual machines | `engine/mac/machine`, `engine/mac/site`, `virtual/mac` |
 | `internal/runner` | Receiving, running, sending, and what is exchanged about steps, files and endings | `macos`, `pattern` |
-| `internal/macos` | Does for an account on a Mac what the kernel does for a container: its processes, what they use, its files | |
+| `internal/macos` | Does for an account on a Mac, or for a whole one, what the kernel does for a container: its processes, what they use, its files | |
 | `internal/pattern` | Patterns for the paths of a project | |
 | `internal/engine` | The boundary: its operations and types | |
 | `internal/engine/docker` | The Docker engine | `engine` |
-| `internal/engine/sandbox` | The engine for the sandbox of macOS, on the side of the coordinator | `engine`, `engine/sandbox/mac` |
-| `internal/engine/sandbox/mac` | The same, on the Mac | `engine`, `macos`, `runner` |
+| `internal/engine/mac` | The engines for macOS, on the side of the coordinator | `engine`, `engine/mac/site` |
+| `internal/engine/mac/site` | What they have in common on the Mac: the operations and the files | `engine`, `macos`, `runner` |
+| `internal/engine/mac/sandbox` | Steps in the sandbox, under accounts of tugg's | `engine`, `engine/mac/site`, `macos`, `runner` |
+| `internal/engine/mac/machine` | Steps in machines of their own | `engine`, `engine/mac/site`, `macos`, `runner`, `virtual/network`, `vz` |
 | `internal/engine/enginetest` | The tests every engine passes | `engine`, `runner` |
 | `internal/engine/enginetest/probe` | What those tests run as a step | |
 | `internal/virtual` | Reaches what starts virtual machines on a Mac, on the side of the coordinator | `runner` |
-| `internal/virtual/mac` | The same, on the Mac: machines, their disks and their network | `macos`, `virtual/relay` |
+| `internal/virtual/mac` | The same, on the Mac: machines with Linux and their disks | `macos`, `virtual/network`, `virtual/relay` |
+| `internal/virtual/network` | The network of a virtual machine, whatever runs in it | |
+| `internal/vz` | Speaks to Apple's framework for virtual machines: starts one with macOS, and makes disks for it | |
 | `internal/virtual/guest` | The same, in the machine | `runner`, `virtual/relay` |
 | `internal/virtual/relay` | What the Mac and the machine say to each other | |
 | `internal/lint` | Tests that compare the source with these documents | |
 
-A test checks this table. Only `internal/engine/docker` imports Docker's packages, only `cmd/tugg` chooses an engine, and what runs inside containers uses nothing outside the standard library. Only what runs on a Mac uses `golang.org/x/sys`.
+A test checks this table. Only `internal/engine/docker` imports Docker's packages, only `cmd/tugg` chooses an engine, and what runs inside containers uses nothing outside the standard library. Only what runs on a Mac uses `golang.org/x/sys`, and only `internal/vz` uses `purego`.
 
 ## Technology
 
@@ -85,6 +89,7 @@ A test checks this table. Only `internal/engine/docker` imports Docker's package
 | Reaching a worker | The system's `ssh`: one connection, which leads to the engine and reads how busy the machine is |
 | On a Mac without containers | The system's `sandbox-exec` and an account of its own ([why](adr/0009-macos-commands-run-in-the-systems-sandbox.md)). `golang.org/x/sys` (BSD), which SQLite's module brings along anyway, for what macOS tells of processes |
 | Virtual machines | [vfkit](https://github.com/crc-org/vfkit), fetched on the Mac that needs it, and the network of `github.com/containers/gvisor-tap-vsock` (Apache-2.0) in the program that starts it ([why](adr/0008-virtual-machines-for-what-containers-cannot-do.md)) |
+| Virtual machines with macOS | Apple's framework, through `github.com/ebitengine/purego` (Apache-2.0), and `golang.org/x/crypto/ssh` to reach them ([why](adr/0011-steps-that-change-macos-get-a-mac-of-their-own.md)) |
 | Inside containers | The runner, a static executable from the same source, contained in tugg's ([why](adr/0005-a-program-inside-the-container.md)) |
 | Records | SQLite, through `modernc.org/sqlite` |
 | API | HTTP and JSON on a Unix socket |

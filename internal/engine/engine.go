@@ -77,6 +77,10 @@ var ErrNoImage = errors.New("the registry does not have it, or asks for a login"
 // ErrRunning is returned for what is possible only when an attempt has ended.
 var ErrRunning = errors.New("the attempt has not ended")
 
+// ErrFull is returned when the worker cannot start another attempt beside those that run, whoever's they are.
+// It can when one has ended, or a moment later.
+var ErrFull = errors.New("the worker can run no more at the moment")
+
 // Use is what an attempt uses at one moment.
 type Use struct {
 	Memory    int64         // without the files that the kernel keeps there and can give up at once
@@ -114,16 +118,28 @@ const (
 	MacOS = "macos"
 )
 
+// Protected is the part of an image's name that stands for macOS as Apple installs it, with System Integrity
+// Protection. Only a step that may change macOS can ask for it, and the others have it anyway.
+const Protected = "sip"
+
 // Offers says whether a machine has what a name asks for. Machines name their images with the
 // numbers of all builds, such as "macos:27.3.1-26C91,xcode:27.2-27B52". A step asks for "macos", or
-// for "xcode:27.2", or for one that a machine has named.
+// for "xcode:27.2", or for one that a machine has named. It can ask for several parts, as in "macos,sip".
 func Offers(images []string, name string) bool {
 	return slices.ContainsFunc(images, func(image string) bool {
-		if image == name || name == MacOS {
+		if image == name {
 			return true
 		}
-		version, asked := strings.CutPrefix(name, "xcode:")
-		return asked && version != "" && strings.Contains(image, ",xcode:"+version+"-")
+		has := strings.Split(image, ",")
+		for part := range strings.SplitSeq(name, ",") {
+			version, xcode := strings.CutPrefix(part, "xcode:")
+			if part != MacOS && !slices.ContainsFunc(has, func(one string) bool {
+				return part == Protected && one == part || xcode && version != "" && strings.HasPrefix(one, part+"-")
+			}) {
+				return false
+			}
+		}
+		return true
 	})
 }
 

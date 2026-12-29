@@ -26,3 +26,15 @@ func TestImagesOfAMachine(t *testing.T) {
 		t.Errorf("the versions are %s and %s", system, xcodes)
 	}
 }
+
+func TestImagesOfMachines(t *testing.T) {
+	small, original := "macos:27.3.1-26C91,xcode:27.2-27B52,machine", "macos:27.3.1-26C91,xcode:27.2-27B52,machine,sip"
+	for name, want := range map[string][2]bool{
+		"macos": {true, true}, "xcode:27.2": {true, true}, "macos,sip": {false, true}, "xcode:27.2,sip": {false, true},
+		"xcode:27,sip": {false, false}, "sip": {false, true}, "macos,": {false, false}, "macos,machine": {false, false}, small: {true, false}, original: {false, true},
+	} {
+		if got := [2]bool{Offers([]string{small}, name), Offers([]string{original}, name)}; got != want {
+			t.Errorf("%q: got %v, want %v", name, got, want)
+		}
+	}
+}

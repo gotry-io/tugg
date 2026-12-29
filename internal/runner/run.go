@@ -53,6 +53,8 @@ type cage interface {
 	// use is the processor time that was used so far, and the memory in use at this moment: also what
 	// was swapped out, and without what the kernel gives up when it needs the space.
 	use() (processor time.Duration, held int64, err error)
+	// free is how many bytes are left on the worker's disk, on which the attempt is.
+	free(p Places) (int64, error)
 	// killedForMemory counts the processes that the memory limit has ended. Not every kernel says it.
 	killedForMemory() (n int64, sure bool, err error)
 }
@@ -72,13 +74,10 @@ func runIn(c cage, p Places, out, errOut io.Writer) int {
 		say("There is no step to run: %v", err)
 		return exitProblem
 	}
-	// An attempt is one run. An engine that starts the container again does not get another.
-	started, err := os.OpenFile(p.started(), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
-	if err != nil {
-		say("This attempt cannot be started: %v", err)
+	if err := Claim(p); err != nil {
+		say("%v", err)
 		return exitProblem
 	}
-	started.Close()
 
 	end := &Ending{}
 	if err := run(c, p, end, out, errOut); err != nil {
@@ -190,8 +189,8 @@ func command(c cage, p Places, step Step, who account, end *Ending, out, errOut 
 		return fmt.Errorf("the runner cannot see what the step uses: %w", err)
 	}
 	full := func() bool {
-		var fs syscall.Statfs_t
-		return syscall.Statfs(p.Attempt, &fs) == nil && int64(fs.Bavail)*int64(fs.Bsize) < step.KeepFree
+		free, err := c.free(p)
+		return err == nil && free < step.KeepFree
 	}
 	if full() {
 		end.Limit = Disk
@@ -306,6 +305,13 @@ func command(c cage, p Places, step Step, who account, end *Ending, out, errOut 
 		}
 	}
 	return nil
+}
+
+// onDisk is how many bytes are left on the disk that a directory is on.
+func onDisk(dir string) (int64, error) {
+	var fs syscall.Statfs_t
+	err := syscall.Statfs(dir, &fs)
+	return int64(fs.Bavail) * int64(fs.Bsize), err
 }
 
 // reap takes the endings of the runner's children. In a container those are all processes in the

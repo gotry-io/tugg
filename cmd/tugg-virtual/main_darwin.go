@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/gotry-io/tugg/internal/engine/mac/machine"
+	"github.com/gotry-io/tugg/internal/engine/mac/site"
 	"github.com/gotry-io/tugg/internal/virtual/mac"
 )
 
@@ -25,6 +27,9 @@ func do(args []string) error {
 	unknown := fmt.Errorf("unknown arguments: %q", args)
 	if len(args) == 0 {
 		return unknown
+	}
+	if args[0] == site.Word && len(args) == 3 {
+		return machine.Serve(args[1], args[2], os.Stdin, os.Stdout)
 	}
 	place, err := mac.Own()
 	if err != nil {
@@ -53,16 +58,16 @@ func do(args []string) error {
 	if err != nil {
 		return unknown
 	}
-	machine := place.Machine(n)
+	one := place.Machine(n)
 	switch {
 	case args[0] == "use" && len(args) == 2:
-		bytes, err := machine.Use()
+		bytes, err := one.Use()
 		fmt.Println(bytes)
 		return err
 	case args[0] == "end" && len(args) == 3:
-		return machine.End(args[2])
+		return one.End(args[2])
 	case args[0] == "dial" && len(args) == 2:
-		return machine.Dial(os.Stdin, os.Stdout)
+		return one.Dial(os.Stdin, os.Stdout)
 	case (args[0] == "start" || args[0] == "run") && len(args) == 6:
 		processors, err := strconv.Atoi(args[4])
 		if err != nil {
@@ -73,7 +78,7 @@ func do(args []string) error {
 			return unknown
 		}
 		if args[0] == "run" {
-			return machine.Run(args[2], args[3], mac.Size{Processors: processors, Megabytes: megabytes})
+			return one.Run(args[2], args[3], mac.Size{Processors: processors, Megabytes: megabytes})
 		}
 		self, err := os.Executable()
 		if err != nil {
@@ -84,7 +89,7 @@ func do(args []string) error {
 			_, _ = io.Copy(io.Discard, os.Stdin) // it ends with whoever has asked, on whatever computer that is
 			close(gone)
 		}()
-		err = machine.Start(args[2], args[3], func() *exec.Cmd { return exec.Command(self, append([]string{"run"}, args[1:]...)...) }, gone)
+		err = one.Start(args[2], args[3], func() *exec.Cmd { return exec.Command(self, append([]string{"run"}, args[1:]...)...) }, gone)
 		if errors.Is(err, mac.ErrMissing) {
 			fmt.Println("missing")
 			return nil

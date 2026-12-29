@@ -1,6 +1,7 @@
-// Package sandbox runs steps directly on a Mac: under an account that belongs to tugg, in the
-// system's sandbox (docs/design/macos.md). Nothing outside knows how it does that.
-package sandbox
+// Package mac runs steps on macOS: under an account that belongs to tugg, in the system's sandbox
+// (docs/design/macos.md), or each in a machine of its own (docs/design/macos-machines.md). Nothing outside knows
+// how it does that.
+package mac
 
 import (
 	"bufio"
@@ -19,7 +20,7 @@ import (
 	"time"
 
 	"github.com/gotry-io/tugg/internal/engine"
-	"github.com/gotry-io/tugg/internal/engine/sandbox/mac"
+	"github.com/gotry-io/tugg/internal/engine/mac/site"
 )
 
 // Engine is one account of tugg's on a Mac.
@@ -52,8 +53,18 @@ func New(installation string, shell Shell, program []byte, close func() error) (
 	sum := sha256.Sum256(program)
 	return &Engine{
 		shell: shell, close: close, name: installation, folder: "$HOME/.tugg/" + installation,
-		program: program, sum: hex.EncodeToString(sum[:]), helper: mac.Helper + hex.EncodeToString(sum[:]), have: map[string]bool{},
+		program: program, sum: hex.EncodeToString(sum[:]), helper: site.Helper + hex.EncodeToString(sum[:]), have: map[string]bool{},
 	}, nil
+}
+
+// Machines is New for steps that have a machine of their own. The program is the one that starts machines, and the
+// account is that of the Mac's owner.
+func Machines(installation string, shell Shell, program []byte, close func() error) (*Engine, error) {
+	e, err := New(installation, shell, program, close)
+	if err == nil {
+		e.folder += site.Machines
+	}
+	return e, err
 }
 
 // Close ends the connection.
@@ -77,13 +88,13 @@ const (
 )
 
 // call starts an operation and reads the first answer, which says whether it can be done.
-func (e *Engine) call(ctx context.Context, operation string, r mac.Request) (*call, mac.Answer, error) {
+func (e *Engine) call(ctx context.Context, operation string, r site.Request) (*call, site.Answer, error) {
 	for again := false; ; again = true {
 		c, line, err := e.try(ctx, operation, r)
 		if err != nil {
-			return nil, mac.Answer{}, err
+			return nil, site.Answer{}, err
 		}
-		var a mac.Answer
+		var a site.Answer
 		if strings.HasPrefix(line, "{") {
 			if err := json.Unmarshal([]byte(line), &a); err != nil {
 				return nil, a, errors.Join(err, c.finish())
@@ -96,7 +107,7 @@ func (e *Engine) call(ctx context.Context, operation string, r mac.Request) (*ca
 		}
 		why := c.finish()
 		switch line = strings.TrimSpace(line); {
-		case line == nothingThere && operation == mac.List:
+		case line == nothingThere && operation == site.List:
 			return nil, a, nil
 		case (line == noHelper || line == nothingThere) && !again:
 			if err := e.bring(ctx); err != nil {
@@ -112,11 +123,11 @@ func (e *Engine) call(ctx context.Context, operation string, r mac.Request) (*ca
 	}
 }
 
-func (e *Engine) try(ctx context.Context, operation string, r mac.Request) (*call, string, error) {
+func (e *Engine) try(ctx context.Context, operation string, r site.Request) (*call, string, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	c := &call{said: &bytes.Buffer{}, cancel: cancel}
-	c.command = e.shell(ctx, fmt.Sprintf(`d="%s"; h="$d/%s"; %s && exec "$h" mac %s %s; [ -d "$d" ] && echo %s || echo %s`,
-		e.folder, e.helper, e.whole(), e.name, operation, noHelper, nothingThere))
+	c.command = e.shell(ctx, fmt.Sprintf(`d="%s"; h="$d/%s"; %s && exec "$h" %s %s %s; [ -d "$d" ] && echo %s || echo %s`,
+		e.folder, e.helper, e.whole(), site.Word, e.name, operation, noHelper, nothingThere))
 	c.command.Stderr, c.command.WaitDelay = c.said, closingTime
 	in, err := c.command.StdinPipe()
 	if err != nil {
@@ -133,7 +144,7 @@ func (e *Engine) try(ctx context.Context, operation string, r mac.Request) (*cal
 		return nil, "", err
 	}
 	c.in, c.out = in, bufio.NewReaderSize(out, 64<<10)
-	if err := mac.Write(in, r); err != nil && ctx.Err() != nil {
+	if err := site.Write(in, r); err != nil && ctx.Err() != nil {
 		return nil, "", errors.Join(ctx.Err(), c.finish())
 	}
 	line, _ := c.out.ReadString('\n') // without an answer, the end of the command says why
@@ -186,7 +197,7 @@ func (e *Engine) bring(ctx context.Context) error {
 }
 
 // simple does an operation that is one question and one answer.
-func (e *Engine) simple(ctx context.Context, operation string, r mac.Request) (mac.Answer, error) {
+func (e *Engine) simple(ctx context.Context, operation string, r site.Request) (site.Answer, error) {
 	c, a, err := e.call(ctx, operation, r)
 	if c != nil {
 		c.finish()
@@ -196,7 +207,7 @@ func (e *Engine) simple(ctx context.Context, operation string, r mac.Request) (m
 
 // Describe says what the Mac has.
 func (e *Engine) Describe(ctx context.Context) (engine.Machine, error) {
-	a, err := e.simple(ctx, mac.Describe, mac.Request{})
+	a, err := e.simple(ctx, site.Describe, site.Request{})
 	if err != nil {
 		return engine.Machine{}, err
 	}
@@ -208,7 +219,7 @@ func (e *Engine) Describe(ctx context.Context) (engine.Machine, error) {
 
 // Resolve finds macOS, or an Xcode, by its version. Nothing is fetched.
 func (e *Engine) Resolve(ctx context.Context, image string) (engine.Image, error) {
-	a, err := e.simple(ctx, mac.Resolve, mac.Request{Image: image})
+	a, err := e.simple(ctx, site.Resolve, site.Request{Image: image})
 	if err != nil {
 		return engine.Image{}, err
 	}
@@ -227,7 +238,7 @@ func (e *Engine) Import(ctx context.Context, environment, path string, program [
 		return nil
 	}
 	sum := sha256.Sum256(program)
-	c, a, err := e.call(ctx, mac.Import, mac.Request{Environment: environment, Path: path, Size: int64(len(program)), Sum: hex.EncodeToString(sum[:])})
+	c, a, err := e.call(ctx, site.Import, site.Request{Environment: environment, Path: path, Size: int64(len(program)), Sum: hex.EncodeToString(sum[:])})
 	if err != nil {
 		return err
 	}
@@ -239,7 +250,7 @@ func (e *Engine) Import(ctx context.Context, environment, path string, program [
 		if err != nil {
 			return errors.Join(err, c.finish())
 		}
-		var done mac.Answer
+		var done site.Answer
 		if err := errors.Join(json.Unmarshal(line, &done), done.Err()); err != nil {
 			c.finish()
 			return err
@@ -260,7 +271,7 @@ func (e *Engine) forget(environment string) {
 
 // Talk runs a short command.
 func (e *Engine) Talk(ctx context.Context, talk engine.Talk) (io.ReadWriteCloser, error) {
-	c, _, err := e.call(ctx, mac.Talk, mac.Request{Talk: &talk})
+	c, _, err := e.call(ctx, site.Talk, site.Request{Talk: &talk})
 	if errors.Is(err, engine.ErrUnknown) {
 		e.forget(talk.Environment)
 	}
@@ -304,7 +315,7 @@ func (e *Engine) Begin(ctx context.Context, attempt engine.Attempt) error {
 	if attempt.Machine != "" {
 		return fmt.Errorf("the attempt %s would get all rights over a Mac", attempt.ID)
 	}
-	_, err := e.simple(ctx, mac.Begin, mac.Request{Attempt: &attempt})
+	_, err := e.simple(ctx, site.Begin, site.Request{Attempt: &attempt})
 	return err
 }
 
@@ -317,12 +328,12 @@ func (e *Engine) Follow(ctx context.Context, attempt string, from engine.Positio
 			return fmt.Errorf("not a position in a log: %q", from)
 		}
 	}
-	c, _, err := e.call(ctx, mac.Follow, mac.Request{ID: attempt, From: at})
+	c, _, err := e.call(ctx, site.Follow, site.Request{ID: attempt, From: at})
 	if err != nil {
 		return err
 	}
 	var stopped error
-	err = mac.ReadLog(c.out, at, func(at int64, isError bool, text []byte) error {
+	err = site.ReadLog(c.out, at, func(at int64, isError bool, text []byte) error {
 		stopped = each(engine.Entry{Error: isError, Text: text, After: engine.Position(strconv.FormatInt(at, 10))})
 		return stopped
 	})
@@ -339,13 +350,13 @@ func (e *Engine) Follow(ctx context.Context, attempt string, from engine.Positio
 
 // OutOfMemory says that the memory limit has ended nothing that the runner has not seen.
 func (e *Engine) OutOfMemory(ctx context.Context, attempt string) (bool, error) {
-	a, err := e.simple(ctx, mac.OutOfMemory, mac.Request{ID: attempt})
-	return a.Yes, err
+	_, err := e.simple(ctx, site.OutOfMemory, site.Request{ID: attempt})
+	return false, err
 }
 
 // Measure says what an attempt uses now.
 func (e *Engine) Measure(ctx context.Context, attempt string) (engine.Use, error) {
-	a, err := e.simple(ctx, mac.Measure, mac.Request{ID: attempt})
+	a, err := e.simple(ctx, site.Measure, site.Request{ID: attempt})
 	if err != nil {
 		return engine.Use{}, err
 	}
@@ -357,25 +368,25 @@ func (e *Engine) Measure(ctx context.Context, attempt string) (engine.Use, error
 
 // Limit gives an attempt another limit of memory.
 func (e *Engine) Limit(ctx context.Context, attempt string, memory engine.Memory) error {
-	_, err := e.simple(ctx, mac.Limit, mac.Request{ID: attempt, Memory: memory})
+	_, err := e.simple(ctx, site.Limit, site.Request{ID: attempt, Memory: memory})
 	return err
 }
 
 // Keep makes an environment of what an attempt has left.
 func (e *Engine) Keep(ctx context.Context, attempt, environment string) error {
-	_, err := e.simple(ctx, mac.Keep, mac.Request{ID: attempt, Environment: environment})
+	_, err := e.simple(ctx, site.Keep, site.Request{ID: attempt, Environment: environment})
 	return err
 }
 
 // End ends an attempt by force.
 func (e *Engine) End(ctx context.Context, attempt string) error {
-	_, err := e.simple(ctx, mac.End, mac.Request{ID: attempt})
+	_, err := e.simple(ctx, site.End, site.Request{ID: attempt})
 	return err
 }
 
 // List names everything of this installation under the account.
 func (e *Engine) List(ctx context.Context) ([]engine.Item, error) {
-	a, err := e.simple(ctx, mac.List, mac.Request{})
+	a, err := e.simple(ctx, site.List, site.Request{})
 	return a.Items, err
 }
 
@@ -384,6 +395,6 @@ func (e *Engine) Remove(ctx context.Context, item engine.Item) error {
 	if item.Kind == engine.KindEnvironment {
 		e.forget(item.ID)
 	}
-	_, err := e.simple(ctx, mac.Remove, mac.Request{Item: &item})
+	_, err := e.simple(ctx, site.Remove, site.Request{Item: &item})
 	return err
 }

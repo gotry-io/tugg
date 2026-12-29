@@ -4,6 +4,7 @@ package macos
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -250,20 +251,96 @@ func (a *Account) Using(groups ...Group) (Use, error) {
 	if err != nil {
 		return Use{}, err
 	}
+	return sum(step)
+}
+
+func sum(step []process) (Use, error) {
 	second, err := ticks()
 	if err != nil {
 		return Use{}, err
 	}
-	var sum Use
+	var all Use
 	for _, p := range step {
 		var u usage
 		if ask(pidUsage, p.pid, usageVersion, unsafe.Pointer(&u), 0) != nil {
 			continue // it has ended
 		}
-		sum.Processes++
-		sum.Memory += int64(u.Footprint)
+		all.Processes++
+		all.Memory += int64(u.Footprint)
 		spent := u.User + u.System + u.ChildUser + u.ChildSystem
-		sum.Processor += time.Duration(float64(spent) / float64(second) * float64(time.Second))
+		all.Processor += time.Duration(float64(spent) / float64(second) * float64(time.Second))
 	}
-	return sum, nil
+	return all, nil
+}
+
+// A Whole is a Mac on which everything belongs to one step: a virtual machine. This process is the runner
+// there, and has all rights.
+type Whole struct{ group Group }
+
+// Marker is a file that only the machines have which tugg has made for steps.
+const Marker = "/var/db/tugg-machine"
+
+// InMachine refuses every other Mac. The processes that it ends could be a person's.
+func InMachine() (*Whole, error) {
+	inside, err := unix.SysctlUint32("kern.hv_vmm_present")
+	if err != nil {
+		return nil, err
+	}
+	if _, err := os.Stat(Marker); err != nil || inside != 1 {
+		return nil, errors.New("this Mac is not a virtual machine that tugg has made")
+	}
+	if os.Getuid() != 0 {
+		return nil, errors.New("the runner lacks the rights of an administrator")
+	}
+	group, err := OwnGroup()
+	return &Whole{group}, err
+}
+
+// running lists what descends from this process, also through sudo and after it has lost its parent. It
+// leaves out this process and those above it, which are the connection.
+func (w *Whole) running() ([]process, error) {
+	every, err := all()
+	if err != nil {
+		return nil, err
+	}
+	above := map[int]bool{}
+	for pid := os.Getpid(); pid > 1 && !above[pid]; pid = every[pid].parent {
+		above[pid] = true
+	}
+	var step []process
+	for _, p := range every {
+		if p.pid <= 1 || above[p.pid] {
+			continue
+		}
+		if p.group, err = groupOf(p.pid); err == nil && p.group == w.group {
+			step = append(step, p)
+		}
+	}
+	return step, nil
+}
+
+// EndAll ends the processes of the step, and returns when none is left. What the step has given to launchd
+// goes on until the machine ends.
+func (w *Whole) EndAll() error {
+	for began := time.Now(); ; time.Sleep(pauseBetweenKills) {
+		step, err := w.running()
+		if err != nil || len(step) == 0 {
+			return err
+		}
+		if time.Since(began) > endingTime {
+			return fmt.Errorf("the process %d (%s) does not end", step[0].pid, pathOf(step[0].pid))
+		}
+		for _, p := range step {
+			_ = syscall.Kill(p.pid, syscall.SIGKILL) // it can have ended, and the next look says so
+		}
+	}
+}
+
+// Using adds up what the step's processes use at this moment.
+func (w *Whole) Using() (Use, error) {
+	step, err := w.running()
+	if err != nil {
+		return Use{}, err
+	}
+	return sum(step)
 }

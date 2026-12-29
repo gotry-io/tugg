@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -46,6 +47,9 @@ func newBench(t *testing.T, e engine.Engine, outside Outside) *bench {
 	}
 	if again, err := e.Describe(ctx); err != nil || again.ID != m.ID {
 		t.Fatalf("the second time, the engine describes its machine as %+v, %v", again, err)
+	}
+	if outside.Alone && len(m.Images) == 0 {
+		t.Fatal("no system has been prepared")
 	}
 	if m.ID == "" || m.Processors < 1 || m.Memory < 1<<30 || m.Architecture == "" {
 		t.Fatalf("the engine describes its machine as %+v", m)
@@ -112,12 +116,20 @@ type trial struct {
 func (b *bench) try(t *testing.T, args ...string) *trial {
 	c := &trial{
 		bench: b, t: t, id: fmt.Sprintf("attempt-%d", b.count.Add(1)), memory: engine.Memory{Limit: 256 << 20},
-		from: engine.Source{Environment: runnerEnvironment},
+		from: b.empty(),
 		step: runner.Step{Command: append([]string{"./probe"}, args...), TimeLimit: time.Minute, LogLimit: 64 << 20},
 	}
 	c.files = map[string][]byte{}
 	c.add("probe", b.probe, true)
 	return c
+}
+
+// empty is what has nothing but the runner, or the system.
+func (b *bench) empty() engine.Source {
+	if b.outside.Alone {
+		return engine.Source{Image: b.machine.Images[0]}
+	}
+	return engine.Source{Environment: runnerEnvironment}
 }
 
 func (c *trial) add(name string, content []byte, exec bool) {
@@ -170,7 +182,11 @@ func (c *trial) start(path string) {
 	attempt := c.attempt(path)
 	// A coordinator that has lost the answer asks a second time.
 	for range 2 {
-		if err := c.engine.Begin(ctx, attempt); err != nil {
+		err := c.engine.Begin(ctx, attempt)
+		for ; errors.Is(err, engine.ErrFull) && ctx.Err() == nil; err = c.engine.Begin(ctx, attempt) {
+			time.Sleep(500 * time.Millisecond) // somebody else's, or one that has just ended
+		}
+		if err != nil {
 			c.t.Fatal(err)
 		}
 	}

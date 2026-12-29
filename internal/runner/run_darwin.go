@@ -31,6 +31,9 @@ var _ cage = (*sandbox)(nil)
 // the code to end with. The other end of alive belongs to the process that sees to the attempt.
 // Without that one the step has not run to its end, and no record says so.
 func Run(c Confines, alive io.Reader, out, errOut io.Writer) int {
+	if c.Alone != nil {
+		return runInMachine(c, alive, out)
+	}
 	own, err := macos.Own()
 	if err != nil {
 		fmt.Fprintln(errOut, "tugg:", err)
@@ -58,7 +61,7 @@ func (s *sandbox) start(step Step, command []string, _ account) ([]string, error
 	if err != nil {
 		return nil, err
 	}
-	return append([]string{"/usr/bin/sandbox-exec", "-p", rules, self, "start"}, command...), nil
+	return append([]string{"/usr/bin/sandbox-exec", "-p", rules, self, "start", ""}, command...), nil
 }
 
 // closed are the directories in the home directory that are not the step's.
@@ -123,6 +126,8 @@ func (s *sandbox) rules(step Step, self string) (string, error) {
 
 func (s *sandbox) end() error { return s.own.EndAll() }
 
+func (*sandbox) free(p Places) (int64, error) { return onDisk(p.Attempt) }
+
 // watch cannot see what a process sends. What is closed is not used.
 func (s *sandbox) watch(step Step, first func(Network)) func() Network {
 	var seen Network
@@ -162,5 +167,13 @@ func (s *sandbox) use() (processor time.Duration, held int64, err error) {
 
 func (s *sandbox) killedForMemory() (int64, bool, error) { return s.killed, true, nil }
 
-// Start turns this process into the step's command. It returns only if it fails.
-func Start(command []string) (code int, err error) { return become(command) }
+// Start turns this process into the step's command, for the account if one is named. It returns only if it
+// fails.
+func Start(who string, command []string) (code int, err error) {
+	if who != "" {
+		if err := turnInto(who); err != nil {
+			return exitProblem, err
+		}
+	}
+	return become(command)
+}

@@ -1,20 +1,23 @@
-// Package mac is the part of the sandbox engine that is on the Mac. The engine starts it anew over
-// SSH for each operation, under an account that belongs to tugg. An attempt goes on in a process of
-// its own, without a connection (docs/design/macos.md).
+// Package site is what the ways to run steps on macOS have in common on the Mac itself: the operations of the
+// engine, which are asked for over SSH, and the files of attempts, volumes and environments. The engine starts
+// the program anew for each operation. An attempt goes on in a process of its own, without a connection
+// (docs/design/macos.md, docs/design/macos-machines.md).
 //
 // Each operation begins with a line of JSON, the request, and is answered with another. What
 // follows depends on the operation.
-package mac
+package site
 
 import (
-	"bufio"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"io"
 
 	"github.com/gotry-io/tugg/internal/engine"
+	"github.com/gotry-io/tugg/internal/runner"
 )
+
+// Word is the first argument of the program, before the name of the installation and the operation.
+const Word = "mac"
 
 // The operations.
 const (
@@ -34,7 +37,11 @@ const (
 	supervise   = "supervise" // in the background, by Begin
 )
 
-// Helper comes before the checksum of this program in the name that it has on the Mac.
+// Machines is added to the name of an installation for the directory of those of its steps that have a machine of
+// their own.
+const Machines = "-macos"
+
+// Helper comes before the checksum of the program in the name that it has on the Mac.
 const Helper = "helper-"
 
 // A Request says what to do. Each operation needs some of it.
@@ -57,14 +64,15 @@ type Answer struct {
 	Problem string          `json:"problem,omitempty"`
 	Kind    string          `json:"kind,omitempty"` // of the problem, if it is one that the engine names
 	There   bool            `json:"there,omitempty"`
-	Yes     bool            `json:"yes,omitempty"`
 	Machine *engine.Machine `json:"machine,omitempty"`
 	Image   *engine.Image   `json:"image,omitempty"`
 	Use     *engine.Use     `json:"use,omitempty"`
 	Items   []engine.Item   `json:"items,omitempty"`
 }
 
-var kinds = map[string]error{"unknown": engine.ErrUnknown, "image": engine.ErrNoImage, "running": engine.ErrRunning}
+var kinds = map[string]error{
+	"unknown": engine.ErrUnknown, "image": engine.ErrNoImage, "running": engine.ErrRunning, "full": engine.ErrFull,
+}
 
 // Err is the problem as the error that it was on the Mac.
 func (a Answer) Err() error {
@@ -76,18 +84,28 @@ func (a Answer) Err() error {
 	case a.Problem == kind.Error():
 		return kind
 	default:
-		return refusal{kind, a.Problem}
+		return Refusal{kind, a.Problem}
 	}
 }
 
-// A refusal is one of the errors that the engine names, in other words.
-type refusal struct {
-	kind error
-	why  string
+// A Refusal is one of the errors that the engine names, in other words.
+type Refusal struct {
+	Kind error
+	Why  string
 }
 
-func (r refusal) Error() string { return r.why }
-func (r refusal) Unwrap() error { return r.kind }
+func (r Refusal) Error() string { return r.Why }
+func (r Refusal) Unwrap() error { return r.Kind }
+
+func failed(err error) Answer {
+	a := Answer{Problem: err.Error()}
+	for kind, one := range kinds {
+		if errors.Is(err, one) {
+			a.Kind = kind
+		}
+	}
+	return a
+}
 
 // Write sends a request or an answer.
 func Write(w io.Writer, v any) error {
@@ -99,40 +117,14 @@ func Write(w io.Writer, v any) error {
 	return err
 }
 
-// The log of an attempt is a file of frames, and Follow sends it as it is. A frame has a byte that
-// says what it is, the length of its text in four bytes, and the text.
-const (
-	frameEnd    = 0 // nothing comes after it; it is not in the file
-	frameOutput = 1
-	frameError  = 2
+// Refuse answers with a problem, whatever was asked for.
+func Refuse(out io.Writer, err error) error { return Write(out, failed(err)) }
 
-	frameHead = 5
-	frameText = 32 << 10 // at most
-)
-
-// ReadLog passes on a log that begins at a place in the file. It returns nil when the attempt has
-// ended and nothing is missing.
+// ReadLog passes on a log that begins at a place in its file. The log of an attempt is a file of frames, and
+// Follow sends it as it is. ReadLog returns nil when the attempt has ended and nothing is missing.
 func ReadLog(r io.Reader, at int64, each func(at int64, isError bool, text []byte) error) error {
-	in := bufio.NewReaderSize(r, frameHead+frameText)
-	var head [frameHead]byte
-	for {
-		if _, err := io.ReadFull(in, head[:]); err != nil {
-			return errors.Join(errors.New("the log broke off"), err)
-		}
-		if head[0] == frameEnd {
-			return nil
-		}
-		n := binary.BigEndian.Uint32(head[1:])
-		if n > frameText || head[0] != frameOutput && head[0] != frameError {
-			return errors.New("the log cannot be read")
-		}
-		text := make([]byte, n)
-		if _, err := io.ReadFull(in, text); err != nil {
-			return errors.Join(errors.New("the log broke off"), err)
-		}
-		at += frameHead + int64(n)
-		if err := each(at, head[0] == frameError, text); err != nil {
-			return err
-		}
-	}
+	return runner.ReadFrames(r, func(kind byte, text []byte) error {
+		at += runner.FrameHead + int64(len(text))
+		return each(at, kind == runner.FrameError, text)
+	})
 }

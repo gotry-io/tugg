@@ -18,7 +18,7 @@ import (
 	"github.com/gotry-io/tugg/internal/coordinator"
 	"github.com/gotry-io/tugg/internal/engine"
 	"github.com/gotry-io/tugg/internal/engine/docker"
-	"github.com/gotry-io/tugg/internal/engine/sandbox"
+	"github.com/gotry-io/tugg/internal/engine/mac"
 	"github.com/gotry-io/tugg/internal/ledger"
 	"github.com/gotry-io/tugg/internal/load"
 	"github.com/gotry-io/tugg/internal/login"
@@ -230,7 +230,7 @@ func connectMac(ctx context.Context, installation, dir string, w ledger.Worker) 
 	if err != nil {
 		return nil, err
 	}
-	e, err := sandbox.New(installation, link.Command, program, func() error { return nil })
+	e, err := mac.New(installation, link.Command, program, func() error { return nil })
 	if err != nil {
 		link.Close()
 		return nil, err

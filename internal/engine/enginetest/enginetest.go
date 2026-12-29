@@ -30,6 +30,10 @@ type Outside struct {
 
 	// Whole says that the machine has nothing but what is tugg's, so an attempt can get all rights over it.
 	Whole bool
+
+	// Alone says that each attempt has a machine for itself, which is deleted after it. Nothing has to be kept
+	// from it there, and its limit of memory cannot change.
+	Alone bool
 }
 
 // Test checks everything that needs no interruption of the engine. The engine belongs to the
@@ -102,6 +106,12 @@ func TestInterrupted(t *testing.T, e engine.Engine, outside Outside, interrupt f
 			if c != using {
 				c.ready()
 			}
+			for b.outside.Alone { // its machine takes some seconds, and before that there is nothing to note
+				if _, network, _ := c.ending(); network != nil {
+					break
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
 		}
 		time.Sleep(time.Second)
 
@@ -130,6 +140,9 @@ func (b *bench) endings(t *testing.T) {
 	noAccount := `the image's user "nobody-has-this" cannot be used: /etc/passwd does not have it`
 	if b.outside.Mac {
 		noAccount = `the image's user "nobody-has-this" cannot be used: on a Mac, a step runs under the account that tugg has there`
+	}
+	if b.outside.Alone {
+		noAccount = `the image's user "nobody-has-this" cannot be used: in a machine with macOS, a step runs under the account that tugg has made there`
 	}
 	for name, c := range map[string]struct {
 		command []string
@@ -393,6 +406,17 @@ func (b *bench) starved(t *testing.T) {
 
 // limited changes the limit of memory while a step holds some, and then wants more.
 func (b *bench) limited(t *testing.T) {
+	if b.outside.Alone {
+		c := b.try(t, "sleep")
+		c.begin()
+		if err := b.engine.Limit(t.Context(), c.id, engine.Memory{Limit: 1 << 30}); err == nil {
+			t.Error("the memory of a machine has changed while it runs")
+		}
+		if err := b.engine.End(t.Context(), c.id); err != nil {
+			t.Error(err)
+		}
+		return
+	}
 	limit := func(limit, swap int64) engine.Memory { return engine.Memory{Limit: limit << 20, Swap: swap << 20} }
 	for name, c := range map[string]struct {
 		holds, files, wants string // in MB
@@ -643,6 +667,13 @@ func (b *bench) network(t *testing.T) {
 }
 
 func (b *bench) apart(t *testing.T) {
+	if b.outside.Alone {
+		c := b.try(t, "rights")
+		if end, log := c.run(); !end.Succeeded() {
+			t.Errorf("a step does not have all rights over its machine: %+v\n%s", end, log)
+		}
+		return
+	}
 	c := b.try(t, "look")
 	end, log := c.run()
 	if !end.Succeeded() {
@@ -687,6 +718,9 @@ func (b *bench) index(t *testing.T) {
 		c.add("settings", []byte("[filter \"spy\"]\nclean = sh spy.sh\n"), false)
 		c.add(".gitattributes", []byte("settings filter=spy\n"), false)
 		c.step.Env = []string{"GIT_CONFIG_GLOBAL=settings"}
+		if b.outside.Alone {
+			not = nil
+		}
 	} else {
 		c.add("git", b.probe, true)
 		c.step.Env = []string{"PATH=/work"}
@@ -743,6 +777,30 @@ func (b *bench) keep(t *testing.T) {
 	}
 	if err := b.engine.End(ctx, running.id); err != nil {
 		t.Error(err)
+	}
+}
+
+// TestDamagedCache harms a cache between two attempts, on a worker where it is a disk.
+func TestDamagedCache(t *testing.T, e engine.Engine, outside Outside, harm func(volume string)) {
+	b := newBench(t, e, outside)
+	t.Cleanup(func() { b.clean(t) })
+	add := func(word string) *trial {
+		c := b.try(t, "add", "cache/list", word)
+		c.caches = []engine.Mount{{Volume: "cache", Path: runner.Inside.Work + "/cache"}}
+		return c
+	}
+	if end, log := add("1").run(); !end.Succeeded() {
+		t.Fatalf("%+v\n%s", end, log)
+	}
+	harm("cache")
+	c := add("2")
+	c.begin()
+	log := c.log()
+	if end, network, _ := c.ending(); end != nil || network != nil || !strings.Contains(log, "cannot be read") {
+		t.Errorf("with a damaged cache, the record is %+v, %+v\n%s", end, network, log)
+	}
+	if end, log := add("3").run(); !end.Succeeded() || log != "nothing\n" {
+		t.Errorf("after that, the cache has %q: %+v", log, end)
 	}
 }
 
@@ -950,10 +1008,10 @@ func (b *bench) under(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), patience)
 	defer cancel()
 	lower, upper := engine.Item{Kind: engine.KindEnvironment, ID: "lower"}, engine.Item{Kind: engine.KindEnvironment, ID: "upper"}
-	keep := func(from string, as engine.Item) {
+	keep := func(from engine.Source, as engine.Item) {
 		t.Helper()
 		c := b.try(t, "leave")
-		c.from = engine.Source{Environment: from}
+		c.from = from
 		c.run()
 		if err := b.engine.Keep(ctx, c.id, as.ID); err != nil {
 			t.Fatal(err)
@@ -980,8 +1038,8 @@ func (b *bench) under(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	keep(runnerEnvironment, lower)
-	keep("lower", upper)
+	keep(b.empty(), lower)
+	keep(engine.Source{Environment: "lower"}, upper)
 	listed(lower, upper)
 	remove(lower)
 	listed(upper)
@@ -994,7 +1052,7 @@ func (b *bench) under(t *testing.T) {
 	}
 	remove(engine.Item{Kind: engine.KindAttempt, ID: c.id})
 
-	keep(runnerEnvironment, lower) // made again
+	keep(b.empty(), lower) // made again
 	listed(lower, upper)
 	remove(upper)
 	listed(lower)

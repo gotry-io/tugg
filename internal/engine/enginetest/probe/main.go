@@ -121,6 +121,8 @@ func probe(what string, args []string) error {
 			return err
 		}
 		return errors.Join(os.WriteFile("out/a", []byte("a"), 0o755), os.WriteFile("out/deep/b", []byte("b"), 0o644), os.Symlink("a", "out/c"))
+	case "rights":
+		return rights()
 	case "containers":
 		return containers(args)
 	case "inside":

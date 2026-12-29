@@ -1,6 +1,6 @@
 # Engines
 
-An engine runs attempts on a worker. tugg knows engines through the operations below and nothing else. There are two: Docker, and the sandbox of macOS.
+An engine runs attempts on a worker. tugg knows engines through the operations below and nothing else. There are three: Docker, the sandbox of macOS, and machines with macOS.
 
 ## Which one a step gets
 
@@ -11,7 +11,7 @@ The project says what it needs, and never names an engine. The coordinator looks
 | Linux, as nearly all do | Nothing | A container, with Docker | Built |
 | Xcode or Apple's SDK | `system = "macos"` | [The sandbox of a Mac](macos.md) | Built |
 | A Docker of its own | `containers = true` | A container in [a virtual machine](virtual-machines.md) on a Mac | Built |
-| A macOS that it may change | `system = "macos"`, `changes-system = true` | [A virtual machine with macOS](macos-machines.md) | Designed |
+| A macOS that it may change | `system = "macos"`, `changes-system = true` | [A virtual machine with macOS](macos-machines.md) | The engine is built |
 
 A worker is a machine, not an engine. A Mac can offer containers, the sandbox and virtual machines, and all take from the one amount of memory that its owner gives. `tugg worker add` finds out [what a machine offers](macos.md#what-a-worker-offers), and `tugg status` shows it.
 
@@ -39,7 +39,7 @@ An environment is made by running a command and keeping what it leaves. There is
 
 ## What every engine has to hold
 
-These are tests in `internal/engine/enginetest`. An engine that does not pass them all is not used. They run with the real runner. `make check` tests Docker, but for the shutdown and the power cut. `make inside` tests those, and all the others once more, with an engine inside a container: a new installation, which can store images in another way than the one on your machine, and which is tugg's alone (14). That is as close as it gets without pulling a plug: what the kernel had not yet written to the disk is not lost. The sandbox is tested where `TUGG_TEST_MAC` names [an account of tugg's](macos.md#what-a-worker-offers) on a Mac, such as `tugg@mac.example.com`.
+These are tests in `internal/engine/enginetest`. An engine that does not pass them all is not used. They run with the real runner. `make check` tests Docker, but for the shutdown and the power cut. `make inside` tests those, and all the others once more, with an engine inside a container: a new installation, which can store images in another way than the one on your machine, and which is tugg's alone (14). That is as close as it gets without pulling a plug: what the kernel had not yet written to the disk is not lost. The sandbox is tested where `TUGG_TEST_MAC` names [an account of tugg's](macos.md#what-a-worker-offers) on a Mac, such as `tugg@mac.example.com`, and the machines with macOS where [`TUGG_TEST_MACHINES`](macos-machines.md#in-the-terms-of-an-engine) names a prepared system.
 
 1. An attempt that did not run to its end leaves no record of an ending, whether tugg ended it, the engine was shut down or the power failed.
 2. A record that exists survives all of these.
@@ -51,7 +51,7 @@ These are tests in `internal/engine/enginetest`. An engine that does not pass th
 8. The attempt sees no files of the machine, and not the engine's socket. The project's store is read-only for it.
 9. What `Keep` makes contains all files the attempt left, and starting from it twice gives two separate copies.
 10. `List` finds everything tugg has placed, and after `Remove` it is gone. It says so of an environment from which nothing can begin any more, such as an image whose name somebody took away. An environment can be removed before those that were made from it, and they still work.
-11. The limit of memory can be changed while an attempt runs. A smaller one takes away files that the kernel keeps in memory, and swaps out what the attempt may swap; a larger one can be used at once. An attempt that exceeds the limit and its swap space is ended. Files that are not on the disk yet cannot be taken away, so `Measure` counts them, and nobody sets a limit below what it says.
+11. The limit of memory can be changed while an attempt runs. A smaller one takes away files that the kernel keeps in memory, and swaps out what the attempt may swap; a larger one can be used at once. In a machine with macOS it cannot be changed. An attempt that exceeds the limit and its swap space is ended. Files that are not on the disk yet cannot be taken away, so `Measure` counts them, and nobody sets a limit below what it says.
 12. A program finds the limit of memory where the system tells it, unless `Begin` says that it is hidden. Then it finds what the machine has. Everything else that the engine keeps from an attempt stays hidden as well.
 13. A step finds nothing that another one has left, neither files nor processes, but for its caches. These are the same for each step of the project that comes later, also after one that was ended by force.
 14. In a machine that is tugg's alone, a step can start containers, and it has all rights if it runs as root. The containers see its files, its ports and nothing of another step, count for its limit of memory, and end with it. The runner sees what they send.
@@ -77,7 +77,7 @@ Docker passes all tests in version 29.10.2, and in version 24.0.2 on Linux 4.4 w
 
 ## The sandbox of macOS
 
-There is no engine on the Mac to talk to. The [runner](runner.md) for macOS does its part: the coordinator starts it over SSH for each operation, sends a line of JSON and gets one back. Everything else is in [macos.md](macos.md).
+There is no engine on the Mac to talk to. The [runner](runner.md) for macOS does its part: the coordinator starts it over SSH for each operation, sends a line of JSON and gets one back. Everything else is in [macos.md](macos.md). [Machines with macOS](macos-machines.md) use the same operations, and tugg's part on the Mac does them.
 
 ## Other engines
 

@@ -1,6 +1,6 @@
 # Machines with macOS
 
-Designed and tried, not built. The decision is [ADR 0011](../adr/0011-steps-that-change-macos-get-a-mac-of-their-own.md).
+The [engine](#in-the-terms-of-an-engine) is built. Preparing the system and what a project says are not. The decision is [ADR 0011](../adr/0011-steps-that-change-macos-get-a-mac-of-their-own.md).
 
 Some commands change the system they run on. They need `root`, set routes, load a service with `launchctl`, or try an installer. [The sandbox](macos.md) keeps a step from all of this, because it runs on the owner's Mac. So such a step gets a Mac of its own: a virtual machine with macOS, which is deleted when the step has ended.
 
@@ -94,12 +94,14 @@ An attempt is a machine. There is none that waits, and none is used twice.
 2. **Start.** tugg's part on the Mac starts the machine and reaches it through its own network, with a key that only this installation has.
 3. **Files.** The project's files are on the Mac already, under their checksums. They go into the machine as one stream, and the [runner](runner.md) there checks and places them.
 4. **The command** runs, with the runner beside it, as everywhere. If the coordinator loses its connection, all goes on.
-5. **The end.** The runner sends the record, the log and the outputs to the Mac. When they are on its disk, the attempt has ended. If the machine ends before that, there is no record, so the step was interrupted.
+5. **The end.** The runner sends the record and the outputs to the Mac. The log is there already. Then the machine shuts down, and the attempt has ended. If the machine ends before its record is on the Mac, the step was interrupted.
 6. **What is left.** The caches take the place of the old ones, and the machine's disk is deleted.
 
-For an [environment](steps.md) it is the same, but the machine shuts down properly, and its disk is kept as the environment. The first one for an Xcode also accepts its license and runs its first launch, 18 seconds.
+For an [environment](steps.md) it is the same, but the disk is kept as the environment. What the runner had in the machine is deleted before the next step begins there, so no record of an old attempt can be taken for a new one. The first environment for an Xcode also accepts its license and runs its first launch, 18 seconds.
 
-**Caches** are disks, one for each. If two steps of a project run at once, each has a copy, and the one that ends last is kept. If a machine was cut off, its copies are deleted and the old ones stay, so no cache is ever half written.
+**Caches** are disks, one for each. If two steps of a project run at once, each has a copy, and the one that ends last is kept. If a machine was cut off, its copies are deleted and the old ones stay, so no cache is ever half written. One that cannot be read is deleted before the command has begun, and the step starts again with an empty one.
+
+The machine finds such a disk by the name of its partition, since macOS numbers disks in any order. The first time, the machine takes it for a USB stick: what macOS formats on a built-in disk, it encrypts for this one machine, and no other can read it. On a stick it does not, and from then on it is a built-in disk.
 
 **Nothing but the compilers is a shared directory.** The Mac shows them to the machine, and nobody there can write to them. For many small files such directories are too slow:
 
@@ -139,7 +141,9 @@ It is written in Go like the rest and calls the framework through [purego](https
 
 ## In the terms of an engine
 
-To tugg it is one more [engine](engines.md), which shares its protocol and most of its code with the sandbox. It passes the same tests, with two differences that lie in macOS: the limit of memory cannot change while an attempt runs, and an attempt with the network counts as having used it.
+To tugg it is one more [engine](engines.md), which shares its protocol and most of its code with the sandbox. It passes the same tests, with two differences that lie in macOS: the limit of memory cannot change while an attempt runs, and an attempt with the network counts as having used it. Where macOS refuses a machine because two run already, the engine says that it is full, and the attempt has not begun.
+
+The tests run where `TUGG_TEST_MACHINES` names a Mac and the directory of its prepared system, such as `mac.example.com:.tugg/<installation>-macos/system`. They use a copy.
 
 A step that says `changes-system` gets another identity than one in the sandbox, and so does one with `sip = true`. The version of macOS in the machine is part of it.
 
