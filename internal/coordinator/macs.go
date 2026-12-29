@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/gotry-io/tugg/internal/api"
@@ -43,6 +44,29 @@ func (w *worker) needOf(runs []ledger.Attempt, s api.Settings) need {
 		n.more = min(n.more, max(0, now.Available-engine.LeastMacOSMemory))
 	}
 	return n
+}
+
+// called is what people call the macOS or the Xcode that a step on a Mac asks for.
+func called(image string) string {
+	for part := range strings.SplitSeq(image, ",") {
+		if version, ok := strings.CutPrefix(part, "xcode:"); ok {
+			version, _, _ = strings.Cut(version, "-")
+			return "Xcode " + version
+		}
+	}
+	return "macOS"
+}
+
+// getting says what a worker does that takes long before it has an image. A Mac fetches nothing.
+func (w *worker) getting(image string) string {
+	switch name := called(image); {
+	case !w.OnMac():
+		return fmt.Sprintf("Fetching the image %s.", image)
+	case w.HasMacs() && name != "macOS":
+		return fmt.Sprintf("Starting %s for the first time in a machine with macOS.", name)
+	default:
+		return fmt.Sprintf("Looking for %s on %s.", name, w.Machine())
+	}
 }
 
 // unlessFull does something for which a worker has to start a machine, and waits as long as it cannot start one

@@ -42,6 +42,7 @@ type machine struct {
 	items   []engine.Item // what is there from before
 	removed []engine.Item
 	offline bool          // it reaches no registry
+	slow    time.Duration // until it has an image
 	asked   int           // for an image
 	taken   int           // how often somebody removes the image before an attempt begins
 	missed  bool          // an attempt has not found it
@@ -130,6 +131,11 @@ func (m *machine) Describe(context.Context) (engine.Machine, error) {
 func (m *machine) Resolve(_ context.Context, name string) (engine.Image, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if slow := m.slow; slow > 0 {
+		m.mu.Unlock()
+		time.Sleep(slow)
+		m.mu.Lock()
+	}
 	if again := m.again; again != nil && m.missed {
 		m.mu.Unlock()
 		<-again

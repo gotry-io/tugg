@@ -4,6 +4,8 @@ User-visible changes by version. Versions follow [Semantic Versioning](https://s
 
 ## [Unreleased]
 
+- When a command needs an Xcode in a machine with macOS for the first time, tugg says that it starts this Xcode. Before, it spoke of an image that it fetches, and of a registry if that failed.
+
 ## [0.4.3] - 2026-12-29
 
 - Commands that change macOS: they need `root`, set routes, load services or try an installer. With `changes-system = true` beside `system = "macos"`, each gets a virtual machine with macOS that is new each time, where `sudo` asks for no password. `tugg worker add <address> --macos-machine` prepares a Mac with Apple silicon and macOS 27 for it. This fetches 26 GB from Apple and then takes about 10 minutes, and nobody has to be there. Two can run at once on a Mac, since Apple allows no more. System Integrity Protection is off in such a machine, unless the project says `sip = true`. `tugg status` shows `macOS VMs` for a worker that can do this.

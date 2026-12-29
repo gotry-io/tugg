@@ -102,7 +102,7 @@ An attempt is a machine. There is none that waits, and none is used twice.
 5. **The end.** The runner sends the record and the outputs to the Mac. The log is there already. Then the machine shuts down, and the attempt has ended. If the machine ends before its record is on the Mac, the step was interrupted.
 6. **What is left.** The caches take the place of the old ones, and the machine's disk is deleted.
 
-For an [environment](steps.md) it is the same, but the disk is kept as the environment. What the runner had in the machine is deleted before the next step begins there, so no record of an old attempt can be taken for a new one. The first environment for an Xcode also accepts its license and runs its first launch, 18 seconds.
+For an [environment](steps.md) it is the same, but the disk is kept as the environment. What the runner had in the machine is deleted before the next step begins there, so no record of an old attempt can be taken for a new one. The first environment for an Xcode also accepts its license and installs what it brings along, about 40 seconds.
 
 **Caches** are disks, one for each. If two steps of a project run at once, each has a copy, and the one that ends last is kept. If a machine was cut off, its copies are deleted and the old ones stay, so no cache is ever half written. One that cannot be read is deleted before the command has begun, and the step starts again with an empty one.
 

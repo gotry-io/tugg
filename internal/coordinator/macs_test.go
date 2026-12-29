@@ -151,6 +151,36 @@ func TestAMacWithNothingElse(t *testing.T) {
 	}
 }
 
+// Nothing is fetched for a machine with macOS, but an Xcode has to start there once, which takes long or fails.
+func TestAnXcodeForMachines(t *testing.T) {
+	t.Parallel()
+	h := house{}
+	h.add(t, "mac", 8, 16).bare = true
+	macs := h.addMacs(t, "mac", 8, 16)
+	macs.is.Images = []string{"macos:27.3-26C1,xcode:27.2-27B5,machine,sip"}
+	macs.slow = tellAfter + 200*time.Millisecond
+	c := h.open(t, t.TempDir())
+	c.pause = 10 * time.Millisecond
+	defer func() { c.Close() }()
+	added(t, c, api.NewWorker{Name: "mac", Address: "mac", Macs: true})
+	id := submitFor(t, c, "1", engine.MacOSMachine, "xcode:27.2,sip")
+	eventually(t, "it runs", func() bool { return macs.runs() == 1 })
+	macs.end()
+	if end, said := outcome(t, c, id); end.State != api.Succeeded || !strings.Contains(said, "Starting Xcode 27.2 for the first time in a machine with macOS.") || strings.Contains(said, "Fetching") {
+		t.Errorf("it ended as %+v: %s", end, said)
+	}
+	macs.set(func() { macs.slow, macs.offline = 0, true })
+	end, said := outcome(t, c, submitFor(t, c, "2", engine.MacOSMachine, "xcode:27.2,sip"))
+	if end.State != api.Unable || !strings.Contains(end.Reason, "Xcode 27.2 cannot be used on mac: 403") || !strings.Contains(said, "Trying again") || strings.Contains(end.Reason+said, "registry") {
+		t.Errorf("without it, it ended as %+v: %s", end, said)
+	}
+	for image, want := range map[string]string{"macos": "macOS", "macos:27.3-26C1,tools:1.2,machine": "macOS", "xcode:27.2": "Xcode 27.2", macs.is.Images[0]: "Xcode 27.2"} {
+		if got := called(image); got != want {
+			t.Errorf("%s is called %q", image, got)
+		}
+	}
+}
+
 func TestWhatAMachineWithMacOSNeeds(t *testing.T) {
 	c := house{}.open(t, t.TempDir())
 	defer c.Close()

@@ -19,10 +19,11 @@ import (
 )
 
 const (
-	processes        = 4096 // at once in one step
-	measuredRuns     = 5    // how many earlier runs say what a step needs
-	maxInterruptions = 2    // after which a step is not run again by itself
-	maxDamaged       = 2    // times that files are sent again
+	processes        = 4096            // at once in one step
+	measuredRuns     = 5               // how many earlier runs say what a step needs
+	maxInterruptions = 2               // after which a step is not run again by itself
+	maxDamaged       = 2               // times that files are sent again
+	tellAfter        = 2 * time.Second // what takes so long
 	registryTries    = 6
 	quickTries       = 3 // if another worker can run the command
 	cleaningTime     = 30 * time.Second
@@ -370,7 +371,7 @@ func (t *task) image(w *worker, name string) (ledger.Image, error) {
 	pause := t.c.pause
 	for try := 1; ; try++ {
 		var image engine.Image
-		told := time.AfterFunc(2*time.Second, func() { t.say("Fetching the image %s.", name) })
+		told := time.AfterFunc(tellAfter, func() { t.say("%s", w.getting(name)) })
 		err := t.unlessFull(w, func() error {
 			return w.do(t.ctx, t.say, func(ctx context.Context, e engine.Engine) error {
 				var err error
@@ -393,9 +394,16 @@ func (t *task) image(w *worker, name string) (ledger.Image, error) {
 		case !errors.Is(err, errStop):
 			return ledger.Image{}, err
 		case try == registryTries || t.others && try == quickTries:
+			if w.OnMac() {
+				return ledger.Image{}, unfitting{fmt.Errorf("%s cannot be used on %s: %w", called(name), w.Machine(), plain(err))}
+			}
 			return ledger.Image{}, unfitting{fmt.Errorf("the registry of the image %s cannot be reached from %s: %w", name, w.Machine(), plain(err))}
 		}
-		t.say("The registry of %s does not answer. Trying again in %v.", name, pause)
+		if w.OnMac() {
+			t.say("%s cannot be used on %s: %v. Trying again in %v.", called(name), w.Machine(), plain(err), pause)
+		} else {
+			t.say("The registry of %s does not answer. Trying again in %v.", name, pause)
+		}
 		select {
 		case <-time.After(pause):
 		case <-t.ctx.Done():
