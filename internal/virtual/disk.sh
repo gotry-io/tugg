@@ -5,7 +5,7 @@ here=$PWD
 apk add -q --no-cache linux-virt mkinitfs e2fsprogs > /dev/null
 version=$(ls /lib/modules)
 echo 'features="base ext4 virtio"' > /tmp/mkinitfs.conf
-mkinitfs -c /tmp/mkinitfs.conf -o /tmp/initramfs "$version"
+mkinitfs -c /tmp/mkinitfs.conf -o /tmp/initramfs "$version" > /dev/null
 
 # On arm64, Apple's framework wants the kernel as it is in memory, and Alpine has it packed.
 packed=/boot/vmlinuz-virt
