@@ -60,6 +60,7 @@ func Test(t *testing.T, e engine.Engine, outside Outside) {
 			"network":                       (*bench).network,
 			"apart from the machine":        (*bench).apart,
 			"keeping an environment":        (*bench).keep,
+			"sizes":                         (*bench).weighed,
 			"what a step uses":              (*bench).usage,
 			"what a step uses now":          (*bench).measured,
 			"errors of a talk":              (*bench).talkErrors,
@@ -777,6 +778,56 @@ func (b *bench) keep(t *testing.T) {
 	}
 	if err := b.engine.End(ctx, running.id); err != nil {
 		t.Error(err)
+	}
+}
+
+// weighed leaves files of 24 MB in an environment, 8 more in one that is made from it, and 16 in a cache. Each has
+// to be said to take what is its own.
+func (b *bench) weighed(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 2*patience)
+	defer cancel()
+	c := b.try(t, "fill", "24", "~/weight", "16", "heavy/weight")
+	c.caches = []engine.Mount{{Volume: "heavy", Path: runner.Inside.Work + "/heavy"}}
+	above := b.try(t, "fill", "8", "~/more")
+	above.from = engine.Source{Environment: "heavy"}
+	for _, one := range []struct {
+		*trial
+		as string
+	}{{c, "heavy"}, {above, "heavier"}} {
+		if end, log := one.run(); !end.Succeeded() {
+			t.Fatalf("%+v\n%s", end, log)
+		}
+		if err := b.engine.Keep(ctx, one.id, one.as); err != nil {
+			t.Fatal(err)
+		}
+	}
+	all, err := b.engine.Weigh(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const mb, block = 1 << 20, 4 << 10 // an engine can write down something beside an environment
+	slack := int64(3)                  // what a system writes besides
+	if b.outside.Alone {
+		slack = 1 << 10
+	}
+	for want, size := range map[engine.Item]int64{
+		{Kind: engine.KindEnvironment, ID: "heavy"}:   24,
+		{Kind: engine.KindEnvironment, ID: "heavier"}: 8,
+		{Kind: engine.KindVolume, ID: "heavy"}:        16,
+	} {
+		most := size + slack
+		if want.Kind == engine.KindEnvironment {
+			most *= 2 // some engines have it packed and unpacked
+		}
+		i := slices.IndexFunc(all, func(one engine.Item) bool { return one.Kind == want.Kind && one.ID == want.ID })
+		if i < 0 || all[i].Size < size*mb-block || all[i].Size > most*mb {
+			t.Errorf("the %s %s has %d MB of its own, and all are %+v", want.Kind, want.ID, size, all)
+		}
+	}
+	for _, one := range all {
+		if one.Size < 0 || one.Kind == engine.KindAttempt || one.Kind == engine.KindTalk {
+			t.Errorf("%+v is among what has a size", one)
+		}
 	}
 }
 

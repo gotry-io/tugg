@@ -40,6 +40,8 @@ type Virtual interface {
 
 	Use(ctx context.Context, number int) (int64, error)  // of memory that a machine has taken
 	Running(ctx context.Context) (map[int]string, error) // the numbers, and whose turn it is
+	Sizes(ctx context.Context) (map[int]int64, error)    // of the disks of all machines that there are
+	Delete(ctx context.Context, number int) error        // a machine that does not run, with its disk
 	Remove(ctx context.Context) error                    // all of them, and what was brought
 	Close() error
 }
@@ -66,7 +68,7 @@ func (c *Coordinator) machines(host *worker, memory int64) (all []*worker) {
 	}
 	for n := 1; n <= maxSteps; n++ {
 		record := host.Worker
-		record.Name, record.Beside, record.Number = fmt.Sprintf("%s#%02d", host.Name, n), host.Name, n
+		record.Name, record.Beside, record.Number = machineName(host.Name, n), host.Name, n
 		record.Engine, record.Virtual = "", memory
 		one := newWorker(c, record)
 		one.host, one.room = host, host.room
@@ -74,6 +76,8 @@ func (c *Coordinator) machines(host *worker, memory int64) (all []*worker) {
 	}
 	return all
 }
+
+func machineName(host string, number int) string { return fmt.Sprintf("%s#%02d", host, number) }
 
 // virtual says whether a worker is a virtual machine to which its owner gives enough.
 func (w *worker) virtual() bool { return w.Number > 0 && w.memory()+ownMemory >= leastForMachines }

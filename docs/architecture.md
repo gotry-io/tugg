@@ -50,7 +50,7 @@ tugg uses Docker, the sandbox of macOS for what needs a Mac, and Apple's virtual
 | `internal/client` | Talks to the coordinator | `api`, `runner` |
 | `internal/api` | The requests and answers | `load`, `runner` |
 | `internal/coordinator` | Choosing a worker, queue, attempts, recovery | `api`, `config`, `step`, `ledger`, `load`, `store`, `engine`, `runner`, `virtual` |
-| `internal/load` | How busy a machine is | |
+| `internal/load` | How busy a machine is, and how full its disk | |
 | `internal/step` | Identities | `runner` |
 | `internal/ledger` | Records, in SQLite | `api`, `engine`, `runner` |
 | `internal/store` | Files by checksum | |

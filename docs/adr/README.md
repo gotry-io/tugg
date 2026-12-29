@@ -17,3 +17,4 @@ One record per decision with a lasting effect on the design: context, decision, 
 | [0009](0009-macos-commands-run-in-the-systems-sandbox.md) | macOS commands run in the system's sandbox | Accepted |
 | [0010](0010-the-owner-writes-the-limits-into-a-file.md) | The owner writes the limits of a machine into a file | Accepted |
 | [0011](0011-steps-that-change-macos-get-a-mac-of-their-own.md) | Steps that change macOS get a Mac of their own | Accepted |
+| [0012](0012-what-tugg-keeps-has-one-limit.md) | What tugg keeps has one limit for each machine | Accepted |

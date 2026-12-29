@@ -632,6 +632,18 @@ func (r *room) chosen(w *worker) bool {
 	return slices.ContainsFunc(slices.Concat(r.coming, r.queue, r.running), func(c *claim) bool { return c.wants == w })
 }
 
+// tasks are those that have chosen a worker of the room.
+func (r *room) tasks() (all []*task) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, c := range slices.Concat(r.coming, r.queue, r.running) {
+		if c.task != nil {
+			all = append(all, c.task)
+		}
+	}
+	return all
+}
+
 // mark notes under which number a claim runs.
 func (r *room) mark(c *claim, attempt int64) {
 	r.mu.Lock()

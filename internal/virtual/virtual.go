@@ -232,24 +232,48 @@ func (h *Host) End(ctx context.Context, number int, turn string) error {
 }
 
 // Running lists the machines that run, and whose turn it is.
-func (h *Host) Running(ctx context.Context) (map[int]string, error) {
+func (h *Host) Running(ctx context.Context) (map[int]string, error) { return h.each(ctx, "running") }
+
+// Sizes says what each machine takes on the disk of the Mac.
+func (h *Host) Sizes(ctx context.Context) (map[int]int64, error) {
+	texts, err := h.each(ctx, "sizes")
+	if err != nil {
+		return nil, err
+	}
+	all := map[int]int64{}
+	for number, text := range texts {
+		if all[number], err = strconv.ParseInt(text, 10, 64); err != nil {
+			return nil, fmt.Errorf("asking for the sizes of the machines, the Mac answers %.200q", text)
+		}
+	}
+	return all, nil
+}
+
+// each asks for something about each machine.
+func (h *Host) each(ctx context.Context, what string) (map[int]string, error) {
 	if there, err := h.used(ctx); err != nil || !there {
 		return nil, err
 	}
-	text, err := h.do(ctx, nil, "running")
+	text, err := h.do(ctx, nil, what)
 	if err != nil {
 		return nil, err
 	}
 	all := map[int]string{}
 	for line := range strings.Lines(text) {
-		number, turn, _ := strings.Cut(strings.TrimSpace(line), " ")
+		number, about, _ := strings.Cut(strings.TrimSpace(line), " ")
 		n, err := strconv.Atoi(number)
-		if err != nil || turn == "" {
-			return nil, fmt.Errorf("asking for the machines that run, the Mac answers %.200q", text)
+		if err != nil || about == "" {
+			return nil, fmt.Errorf("asking for the machines (%s), the Mac answers %.200q", what, text)
 		}
-		all[n] = turn
+		all[n] = about
 	}
 	return all, nil
+}
+
+// Delete deletes a machine that does not run, with its disk.
+func (h *Host) Delete(ctx context.Context, number int) error {
+	_, err := h.do(ctx, nil, "delete "+strconv.Itoa(number))
+	return err
 }
 
 // Remove ends all machines and deletes everything that was brought.

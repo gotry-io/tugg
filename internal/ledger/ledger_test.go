@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/gotry-io/tugg/internal/api"
+	"github.com/gotry-io/tugg/internal/engine"
 	"github.com/gotry-io/tugg/internal/runner"
 )
 
@@ -149,26 +151,113 @@ func TestRuns(t *testing.T) {
 	}
 }
 
-func TestUnusedEnvironments(t *testing.T) {
+func TestKept(t *testing.T) {
 	l, err := Open(filepath.Join(t.TempDir(), "db"))
 	must(t, err)
 	defer l.Close()
-	for i, id := range []string{"a", "b", "c", "d"} {
-		must(t, l.UseEnvironment("w", id))
-		_, err := l.db.Exec("UPDATE environments SET used = ? WHERE id = ?", 1000+i, id)
-		must(t, err)
+	item := func(kind engine.Kind, id string, size int64) engine.Item {
+		return engine.Item{Kind: kind, ID: id, Size: size}
 	}
-	must(t, l.UseEnvironment("other", "z"))
-	for _, c := range []struct {
-		since int64
-		keep  int
-		want  []string
-	}{{0, 10, nil}, {1002, 10, []string{"a", "b"}}, {0, 1, []string{"a", "b", "c"}}} {
-		got, err := l.Unused("w", time.Unix(c.since, 0), c.keep)
-		slices.Sort(got)
-		if err != nil || !slices.Equal(got, c.want) {
-			t.Errorf("not used since %d or beyond %d: %v, %v; want %v", c.since, c.keep, got, err, c.want)
+	image, lower, upper := item(engine.KindImage, "i", 0), item(engine.KindEnvironment, "lower", 0), item(engine.KindEnvironment, "upper", 0)
+	must(t, l.Use("w", []engine.Item{image, lower, upper}))
+	must(t, l.Use("other", []engine.Item{image}))
+	kept := func() (all []string) {
+		t.Helper()
+		found, err := l.Kept("w")
+		must(t, err)
+		slices.SortFunc(found, func(a, b Kept) int { return a.Used.Compare(b.Used) })
+		for _, one := range found {
+			all = append(all, fmt.Sprint(one.ID, " ", one.Size))
 		}
+		return all
+	}
+	if got := kept(); !slices.Equal(got, []string{"upper 0", "lower 0", "i 0"}) {
+		t.Errorf("in the order in which they go: %q", got)
+	}
+	// Something is found that nobody has noted, and something is gone. What was used since then is still being made.
+	time.Sleep(5 * time.Millisecond)
+	at := time.Now()
+	time.Sleep(5 * time.Millisecond)
+	must(t, l.Use("w", []engine.Item{item(engine.KindEnvironment, "new", 0)}))
+	must(t, l.Weighed("w", []engine.Item{item(engine.KindImage, "i", 5), item(engine.KindVolume, "v", 7), item(engine.KindEnvironment, "upper", 3)}, at))
+	if got := kept(); !slices.Equal(got, []string{"upper 3", "i 5", "v 7", "new 0"}) {
+		t.Errorf("after they were weighed: %q", got)
+	}
+	must(t, l.Forget(Kept{Worker: "w", Item: upper}))
+	if known, err := l.HasEnvironment("w", "upper"); err != nil || known {
+		t.Errorf("what was deleted is known: %v, %v", known, err)
+	}
+	if known, err := l.HasEnvironment("w", "new"); err != nil || !known {
+		t.Errorf("what is being made is not known: %v, %v", known, err)
+	}
+
+	must(t, l.Free("w", 100, at.Add(-time.Hour)))
+	must(t, l.Free("w", 20, at.Add(-time.Hour)))
+	must(t, l.Free("other", 3, at.Add(-time.Hour)))
+	if size, err := l.Freed("w", at); err != nil || size != 120 {
+		t.Errorf("deleted were %d, %v", size, err)
+	}
+	if size, err := l.Freed("w", time.Now().Add(time.Second)); err != nil || size != 0 {
+		t.Errorf("deleted later were %d, %v", size, err)
+	}
+}
+
+// Records of an older version stay.
+func TestMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "db")
+	all := migrations
+	migrations = all[:1]
+	l, err := Open(path)
+	migrations = all
+	must(t, err)
+	_, err = l.db.Exec("INSERT INTO environments (worker, id, used) VALUES ('w', 'e', 1000)")
+	must(t, errors.Join(err, l.Close()))
+	l, err = Open(path)
+	must(t, err)
+	defer l.Close()
+	if kept, err := l.Kept("w"); err != nil || len(kept) != 1 || kept[0].Kind != engine.KindEnvironment || kept[0].ID != "e" || !kept[0].Used.Equal(time.Unix(1000, 0)) {
+		t.Errorf("it has %+v, %v", kept, err)
+	}
+}
+
+func TestTasksThatWereDeleted(t *testing.T) {
+	l, err := Open(filepath.Join(t.TempDir(), "db"))
+	must(t, err)
+	defer l.Close()
+	var ids []int64
+	for _, key := range []string{"a", "b", "c"} {
+		task, _, err := l.NewTask(api.Request{Key: key, Command: strings.Repeat("x", 100_000)})
+		must(t, err)
+		_, err = l.NewAttempt(Attempt{Task: task.ID, Name: "n"}, false)
+		must(t, err)
+		ids = append(ids, task.ID)
+		if key != "b" { // which goes on
+			task.State, task.Ended = api.Succeeded, time.Unix(task.ID, 0).UTC()
+			_, err = l.EndTask(task)
+			must(t, err)
+		}
+	}
+	before, err := l.Size()
+	must(t, err)
+	ended, err := l.EndedTasks()
+	if err != nil || len(ended) != 2 || ended[0].ID != ids[0] || ended[1].ID != ids[2] || !ended[1].At.Equal(time.Unix(ids[2], 0)) || ended[0].Size < 200_000 {
+		t.Errorf("over are %+v, %v", ended, err)
+	}
+	must(t, errors.Join(l.DeleteTask(ids[0]), l.DeleteTask(ids[1])))
+	if _, err := l.Task(ids[0]); !errors.Is(err, ErrDeleted) || !errors.Is(err, ErrUnknown) {
+		t.Errorf("one that was deleted: %v", err)
+	}
+	if _, err := l.Task(ids[1]); err != nil {
+		t.Errorf("one that goes on: %v", err)
+	}
+	if _, err := l.Task(ids[2] + 1); errors.Is(err, ErrDeleted) || !errors.Is(err, ErrUnknown) {
+		t.Errorf("one that there never was: %v", err)
+	}
+	if left, err := l.Attempts(ids[0], "n"); err != nil || len(left) != 0 {
+		t.Errorf("its attempts are %+v, %v", left, err)
+	}
+	if after, err := l.Size(); err != nil || after > before-150_000 {
+		t.Errorf("the records take %d bytes, and before %d, %v", after, before, err)
 	}
 }
 
@@ -236,7 +325,7 @@ func TestAWorkerThatIsRemoved(t *testing.T) {
 	done, begun, prepared, elsewhere := next("w"), next("w"), next("w"), next("other")
 	_, err = l.EndAttempt(done.ID, Done, &runner.Ending{Exit: 3})
 	must(t, err)
-	must(t, errors.Join(l.BeginAttempt(begun.ID, 1), l.UseEnvironment("w", "e")))
+	must(t, errors.Join(l.BeginAttempt(begun.ID, 1), l.Use("w", []engine.Item{{Kind: engine.KindEnvironment, ID: "e"}})))
 	if a, err := l.Going(task.ID); err != nil || a.Worker != "other" {
 		t.Errorf("its last attempt is %+v, %v", a, err)
 	}

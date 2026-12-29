@@ -63,6 +63,8 @@ type Coordinator struct {
 	tasks   map[int64]*task // that have not ended
 	making  map[string]chan struct{}
 
+	own trimming
+
 	changing sync.Mutex // held while a worker is added or removed
 	giving   sync.Mutex // held while workers get what the owner says
 	waiting  waiting
@@ -107,6 +109,7 @@ func Open(o Options) (*Coordinator, error) {
 		return nil, errors.Join(err, c.Close())
 	}
 	c.all.Go(c.keepConfigured)
+	c.all.Go(c.trim)
 	return c, nil
 }
 
@@ -233,6 +236,7 @@ func (c *Coordinator) start(record api.Task, r api.Request, there *claim) error 
 		t.journal.end()
 		t.cancel(nil)
 		t.journal.file.Close()
+		c.trim()
 	})
 	return nil
 }
@@ -326,26 +330,4 @@ func (c *Coordinator) makingOnly(ctx context.Context, name string) (func(), erro
 			return nil, context.Cause(ctx)
 		}
 	}
-}
-
-const (
-	environmentsKept = 30
-	environmentsFor  = 14 * 24 * time.Hour
-)
-
-// tidy removes environments that were not used for long, and the oldest of many.
-func (c *Coordinator) tidy(ctx context.Context, w *worker, link engine.Engine) error {
-	old, err := c.ledger.Unused(w.Name, time.Now().Add(-environmentsFor), environmentsKept)
-	if err != nil {
-		return err
-	}
-	for _, id := range old {
-		if err := link.Remove(ctx, engine.Item{Kind: engine.KindEnvironment, ID: id}); err != nil {
-			return err
-		}
-		if err := c.ledger.ForgetEnvironment(w.Name, id); err != nil {
-			return err
-		}
-	}
-	return nil
 }

@@ -76,6 +76,9 @@ func (s *accounts) Fill(dir string, a site.Begun) error {
 	return os.WriteFile(filepath.Join(dir, memory), sum(a.Memory), 0o600)
 }
 
+// Base is nothing, because a home directory is empty before the first step.
+func (s *accounts) Base(string) (string, error) { return "", nil }
+
 // Keep copies what an attempt has left in the home directory.
 func (s *accounts) Keep(id, to string) error {
 	from := filepath.Join(s.Attempt(id), left)
@@ -83,6 +86,18 @@ func (s *accounts) Keep(id, to string) error {
 		return errors.New("what the attempt has left could not be kept; its log says why")
 	}
 	return macos.Clone(from, filepath.Join(to, home))
+}
+
+// Where is in the home directory for a cache that an attempt has.
+func (s *accounts) Where(volume string) string {
+	if now, _ := s.current(); now != nil && now.Installation == s.Installation {
+		for _, m := range now.Mounts {
+			if m.Volume == s.Volume(volume) {
+				return m.At
+			}
+		}
+	}
+	return s.Volume(volume)
 }
 
 // Others are the caches at their places in the home directory, while an attempt goes on.

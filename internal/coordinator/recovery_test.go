@@ -41,6 +41,7 @@ func (p *pretended) Keep(context.Context, string, string) error           { retu
 func (p *pretended) End(context.Context, string) error                    { return nil }
 func (p *pretended) OutOfMemory(context.Context, string) (bool, error)    { return p.memory, nil }
 func (p *pretended) List(context.Context) ([]engine.Item, error)          { return nil, nil }
+func (p *pretended) Weigh(context.Context) ([]engine.Item, error)         { return nil, nil }
 func (p *pretended) Close() error                                         { return nil }
 func (p *pretended) Load(context.Context) (load.Load, error)              { return load.Load{}, nil }
 func (p *pretended) Measure(context.Context, string) (engine.Use, error)  { return engine.Use{}, nil }

@@ -296,13 +296,18 @@ func (m *machines) Env() []string {
 func (m *machines) Fill(dir string, a site.Begun) error {
 	from := m.Environment(a.From.Environment)
 	if a.From.Environment == "" {
-		found, err := m.find(a.Image)
-		if err != nil {
+		var err error
+		if from, err = m.Base(a.Image); err != nil {
 			return err
 		}
-		from = m.base(found)
 	}
 	return copyDisks(from, dir)
+}
+
+// Base is a system that was prepared.
+func (m *machines) Base(image string) (string, error) {
+	found, err := m.find(image)
+	return m.base(found), err
 }
 
 func copyDisks(from, to string) error {
@@ -337,6 +342,9 @@ func (m *machines) Measure(id string) (*engine.Use, error) {
 func (m *machines) Limit(string, engine.Memory) error {
 	return errors.New("the memory of a machine with macOS does not change while it runs")
 }
+
+// Where is always the same place, because attempts have copies.
+func (m *machines) Where(volume string) string { return m.Volume(volume) }
 
 // Others are the systems, all as one image, also while they are made.
 func (m *machines) Others() ([]engine.Item, error) {

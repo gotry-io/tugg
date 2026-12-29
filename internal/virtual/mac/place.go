@@ -38,7 +38,6 @@ const (
 
 const (
 	disks    = "disk-" // begins the names of the directories from which machines start
-	unused   = 14 * 24 * time.Hour
 	unpacked = 4 << 30 // is more than any disk to start from has
 
 	// noBackup is what tmutil addexclusion writes to a directory, a property list with the text
@@ -177,19 +176,14 @@ func (p Place) machines() (all []int, err error) {
 	return all, err
 }
 
-// tidy deletes machines that nobody has used for a while. All that they have can be made again.
-func (p Place) tidy() {
-	all, _ := p.machines() // if they cannot be listed now, the next time is as good
+// Sizes says what each machine takes on the disk of the Mac.
+func (p Place) Sizes() (map[int]int64, error) {
+	all, err := p.machines()
+	sizes := map[int]int64{}
 	for _, n := range all {
-		m := p.Machine(n)
-		if info, err := os.Stat(m.at("data")); err != nil || time.Since(info.ModTime()) < unused {
-			continue
-		}
-		if lock, ok, err := m.take(); err == nil && ok {
-			_ = os.RemoveAll(m.dir)
-			lock.Close()
-		}
+		sizes[n] = macos.Size(p.Machine(n).dir)
 	}
+	return sizes, err
 }
 
 // Running lists the machines that run, and whose turn it is. One that is starting or ending is not among them.

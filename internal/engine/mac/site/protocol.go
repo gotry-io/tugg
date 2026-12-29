@@ -33,6 +33,7 @@ const (
 	Keep        = "keep"
 	End         = "end"
 	List        = "list"
+	Weigh       = "weigh"
 	Remove      = "remove"
 	Look        = "look"      // what Prepare would do. These two are only for machines
 	Prepare     = "prepare"   // after the answer comes News until it is done

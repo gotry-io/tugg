@@ -20,6 +20,7 @@ import (
 
 	"github.com/gotry-io/tugg/internal/api"
 	"github.com/gotry-io/tugg/internal/config"
+	"github.com/gotry-io/tugg/internal/engine"
 	"github.com/gotry-io/tugg/internal/ledger"
 	"github.com/gotry-io/tugg/internal/ssh"
 )
@@ -425,7 +426,7 @@ func (p *place) kept(want int) {
 		p.t.Fatal(err)
 	}
 	defer records.Close()
-	known, err := records.Unused("local", time.Now().Add(time.Hour), 0)
+	kept, err := records.Kept("local")
 	if err != nil {
 		p.t.Fatal(err)
 	}
@@ -433,7 +434,7 @@ func (p *place) kept(want int) {
 		p.t.Errorf("%d environments are there, want %d", len(there), want)
 	}
 	for _, id := range there {
-		if !slices.Contains(known, id) {
+		if !slices.ContainsFunc(kept, func(k ledger.Kept) bool { return k.Kind == engine.KindEnvironment && k.ID == id }) {
 			p.t.Errorf("the environment %s is on the worker, and the coordinator does not know it", id)
 		}
 	}
@@ -586,8 +587,8 @@ func TestLabelsAndStatus(t *testing.T) {
 	p.say("local", `memory = "1GB"`, "cpus = 2", `labels = ["home", "a b"]`)
 	p.expect(0, []string{"home fast", "0 of 1", filepath.Join(p.dir, config.FileName) + `: the worker local: "a b" cannot be the name or a label`}, "worker", "list")
 	p.expect(unfinished, []string{`the worker local: "a b" cannot be`}, "echo", "there")
-	p.say("local", `memory = "1GB"`, "cpus = 2", `labels = ["home", "fast"]`)
-	p.expect(0, []string{"home fast", "0 of 2"}, "status")
+	p.say("local", `memory = "1GB"`, "cpus = 2", `disk = "3GB"`, `labels = ["home", "fast"]`)
+	p.expect(0, []string{"home fast", "0 of 2", "KEEPS", "up to 3.0 GB", "The coordinator keeps 0.0 of 10.0 GB"}, "status")
 	p.expect(0, []string{"there"}, "echo", "there")
 	p.expect(0, []string{"here"}, "--on", "home", "echo", "here")
 	p.expect(0, []string{"here"}, "--on", "local,"+runtime.GOARCH, "echo", "here")

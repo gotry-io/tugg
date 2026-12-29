@@ -157,7 +157,7 @@ func (m *ownMachine) end() error { return m.whole.EndAll() }
 
 // free is what is left on the Mac, where the disk of the machine grows. The machine sees only its own.
 func (m *ownMachine) free(p Places) (int64, error) {
-	inside, err := onDisk(p.Attempt)
+	inside, _, err := OnDisk(p.Attempt)
 	return min(inside, m.outer.Load()), err
 }
 

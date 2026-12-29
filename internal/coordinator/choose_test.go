@@ -41,6 +41,7 @@ type machine struct {
 	ended   map[string]chan struct{}
 	items   []engine.Item // what is there from before
 	removed []engine.Item
+	weighed int
 	offline bool          // it reaches no registry
 	slow    time.Duration // until it has an image
 	asked   int           // for an image
@@ -215,10 +216,17 @@ func (m *machine) List(context.Context) ([]engine.Item, error) {
 	return slices.Clone(m.items), m.away
 }
 
+func (m *machine) Weigh(context.Context) ([]engine.Item, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.weighed++
+	return slices.DeleteFunc(slices.Clone(m.items), func(i engine.Item) bool { return i == prepared }), m.away
+}
+
 func (m *machine) Remove(_ context.Context, item engine.Item) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.items = slices.DeleteFunc(m.items, func(i engine.Item) bool { return i == item })
+	m.items = slices.DeleteFunc(m.items, func(i engine.Item) bool { return i.Kind == item.Kind && i.ID == item.ID })
 	m.removed = append(m.removed, item)
 	return m.away
 }
@@ -902,7 +910,7 @@ func TestOptions(t *testing.T) {
 	stages := one.stages("x@sha256:1", "arm64")
 	for _, err := range []error{
 		c.ledger.SetImage("x", "arm64", ledger.Image{Pinned: "x@sha256:1"}), c.ledger.SetImage("x", "amd64", ledger.Image{Pinned: "x@sha256:1"}),
-		c.ledger.UseEnvironment("fast", stages[1].id.Short()),
+		c.ledger.Use("fast", []engine.Item{{Kind: engine.KindEnvironment, ID: stages[1].id.Short()}}),
 	} {
 		if err != nil {
 			t.Fatal(err)

@@ -108,7 +108,7 @@ func (e *Engine) call(ctx context.Context, operation string, r site.Request) (*c
 		}
 		why := c.finish()
 		switch line = strings.TrimSpace(line); {
-		case line == nothingThere && operation == site.List:
+		case line == nothingThere && (operation == site.List || operation == site.Weigh):
 			return nil, a, nil
 		case (line == noHelper || line == nothingThere) && !again:
 			if err := e.bring(ctx); err != nil {
@@ -388,6 +388,12 @@ func (e *Engine) End(ctx context.Context, attempt string) error {
 // List names everything of this installation under the account.
 func (e *Engine) List(ctx context.Context) ([]engine.Item, error) {
 	a, err := e.simple(ctx, site.List, site.Request{})
+	return a.Items, err
+}
+
+// Weigh adds up the files of caches there and then. An environment has its size written down.
+func (e *Engine) Weigh(ctx context.Context) ([]engine.Item, error) {
+	a, err := e.simple(ctx, site.Weigh, site.Request{})
 	return a.Items, err
 }
 

@@ -66,8 +66,8 @@ func Damaged(p Places, step Step) (all []string, err error) {
 // Pass sends a step on, with the contents that are at these places. It returns the place of the runner at the
 // other end.
 func Pass(p Places, step Step, conn io.ReadWriter) (program string, err error) {
-	program, _, _, err = Deliver(conn, step, nil, func(f File) (io.ReadCloser, error) { return os.Open(p.blob(f.Sum)) })
-	return program, err
+	got, err := Deliver(conn, step, nil, func(f File) (io.ReadCloser, error) { return os.Open(p.blob(f.Sum)) })
+	return got.Program, err
 }
 
 // Note writes down what is known of the network. From then on, the step counts as started.

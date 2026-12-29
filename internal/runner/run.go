@@ -307,11 +307,11 @@ func command(c cage, p Places, step Step, who account, end *Ending, out, errOut 
 	return nil
 }
 
-// onDisk is how many bytes are left on the disk that a directory is on.
-func onDisk(dir string) (int64, error) {
+// OnDisk is how many bytes are left on the disk that a directory is on, and how many it has.
+func OnDisk(dir string) (free, all int64, err error) {
 	var fs syscall.Statfs_t
-	err := syscall.Statfs(dir, &fs)
-	return int64(fs.Bavail) * int64(fs.Bsize), err
+	err = syscall.Statfs(dir, &fs)
+	return int64(fs.Bavail) * int64(fs.Bsize), int64(fs.Blocks) * int64(fs.Bsize), err
 }
 
 // reap takes the endings of the runner's children. In a container those are all processes in the

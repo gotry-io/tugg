@@ -51,7 +51,7 @@ The time until this Docker answers does not count as time of the command. If it 
 
 **One for each step that runs.** A step takes a machine that has nothing to do, one with its environment first. If there is none, tugg makes another one. There is no number to set: the memory that the owner gives to tugg is the limit, and the 16 steps that [any worker runs at once](assignment.md#side-by-side-on-one-machine).
 
-**It runs as long as its step.** Starting takes about a second and ending half of one. A machine gives no memory back before it ends, so one that waited for another step would keep others from theirs. Its disk stays, with the environments and caches. One that no step has used for two weeks is deleted, since all of it can be made again.
+**It runs as long as its step.** Starting takes about a second and ending half of one. A machine gives no memory back before it ends, so one that waited for another step would keep others from theirs. Its disk stays, with the environments and caches, [as long as there is room](keeping.md).
 
 **A machine takes the memory that it uses, not the memory that it could use.** Three machines with 1, 4 and 16 GB took 0.4, 0.5 and 0.7 GB after their start. So a machine may use all that the owner gives, and what it takes is counted:
 

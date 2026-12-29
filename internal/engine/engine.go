@@ -59,6 +59,10 @@ type Engine interface {
 	// List names everything tugg has placed on the worker.
 	List(ctx context.Context) ([]Item, error)
 
+	// Weigh lists the environments, images and volumes among these with their sizes. An image that is a part of
+	// the machine is not there, since nobody could fetch it again.
+	Weigh(ctx context.Context) ([]Item, error)
+
 	// Remove deletes one of these, also when it is running. If it does not exist, that is
 	// not an error. An environment can go before those that were made from it.
 	Remove(ctx context.Context, item Item) error
@@ -243,6 +247,16 @@ type Item struct {
 	ID      string
 	Running bool // for an attempt or a talk
 	Useless bool // for an environment: it takes up space, and nothing can begin from it
+
+	// Size is what it takes on the disk, without what it shares with the one that it was made from. Only Weigh
+	// says it.
+	Size int64
+}
+
+// ImageID is the ID of the item for an image, by the name that Resolve has given to it.
+func ImageID(name string) string {
+	_, checksum, _ := strings.Cut(name, "@sha256:")
+	return checksum
 }
 
 var identifier = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,98}[a-z0-9])?$`)

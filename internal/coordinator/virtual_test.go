@@ -29,6 +29,7 @@ type mac struct {
 	running map[int]string // and whose turn it is
 	sizes   map[int]int64
 	used    map[int]int64
+	disks   map[int]int64
 	starts  int
 	fails   error // instead of starting one
 	cleared bool
@@ -148,6 +149,23 @@ func (m hosted) Running(context.Context) (map[int]string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return maps.Clone(m.running), nil
+}
+
+func (m hosted) Sizes(context.Context) (map[int]int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return maps.Clone(m.disks), nil
+}
+
+func (m hosted) Delete(_ context.Context, number int) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.running[number] != "" {
+		return errors.New("it runs")
+	}
+	delete(m.disks, number)
+	delete(m.inside, number)
+	return nil
 }
 
 func (m hosted) Remove(context.Context) error {

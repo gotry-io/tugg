@@ -25,6 +25,9 @@ type Ledger struct{ db *sql.DB }
 // ErrUnknown is returned for what is not recorded.
 var ErrUnknown = errors.New("there is no record of it")
 
+// ErrDeleted is one, returned for a task that there was.
+var ErrDeleted = fmt.Errorf("%w any more, because it was deleted to make room for newer ones", ErrUnknown)
+
 // The migrations bring a database to the present form. One that was released is not changed.
 var migrations = []string{`
 CREATE TABLE workers (
@@ -67,6 +70,24 @@ CREATE TABLE environments (
 	used INTEGER NOT NULL,
 	PRIMARY KEY (worker, id)
 ) STRICT;
+`, `
+CREATE TABLE kept (
+	worker TEXT NOT NULL,
+	kind TEXT NOT NULL,
+	id TEXT NOT NULL,
+	used INTEGER NOT NULL, -- milliseconds
+	size INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (worker, kind, id)
+) STRICT;
+INSERT INTO kept (worker, kind, id, used) SELECT worker, 'environment', id, used * 1000 FROM environments;
+DROP TABLE environments;
+CREATE TABLE freed (
+	worker TEXT NOT NULL,
+	at INTEGER NOT NULL, -- milliseconds
+	size INTEGER NOT NULL
+) STRICT;
+-- Without it, listing what is over reads every request, and they are the largest part of the records.
+CREATE INDEX tasks_over ON tasks (id, record ->> '$.ended', octet_length(request) + octet_length(record)) WHERE ended = 1;
 `}
 
 // Open opens the database, or makes it.
@@ -165,12 +186,13 @@ type Worker struct {
 type Said struct {
 	Processors int      `json:"processors,omitempty"` // that tugg may use
 	Memory     int64    `json:"memory,omitempty"`     // that tugg may use
+	Disk       int64    `json:"disk,omitempty"`       // that tugg may fill with what it keeps
 	Labels     []string `json:"labels,omitempty"`
 }
 
 // Equal says whether two say the same.
 func (s Said) Equal(other Said) bool {
-	return s.Processors == other.Processors && s.Memory == other.Memory && slices.Equal(s.Labels, other.Labels)
+	return s.Processors == other.Processors && s.Memory == other.Memory && s.Disk == other.Disk && slices.Equal(s.Labels, other.Labels)
 }
 
 // OnMac says whether steps run on macOS: on the Mac itself, or in machines.
@@ -213,8 +235,9 @@ func (l *Ledger) RemoveWorker(name string) error {
 			return err
 		}
 		_, err := tx.Exec("DELETE FROM workers WHERE name = ?", name)
-		_, err2 := tx.Exec("DELETE FROM environments WHERE worker = ?", name)
-		return errors.Join(err, err2)
+		_, err2 := tx.Exec("DELETE FROM kept WHERE worker = ?", name)
+		_, err3 := tx.Exec("DELETE FROM freed WHERE worker = ?", name)
+		return errors.Join(err, err2, err3)
 	})
 }
 
@@ -351,10 +374,20 @@ func readTask(rows *sql.Rows) (api.Task, error) {
 // Task returns one task.
 func (l *Ledger) Task(id int64) (api.Task, error) {
 	all, err := query(l.db, "SELECT id, record FROM tasks WHERE id = ?", readTask, id)
-	if err != nil || len(all) == 0 {
-		return api.Task{}, errors.Join(err, ErrUnknown)
+	if err != nil {
+		return api.Task{}, err
 	}
-	return all[0], nil
+	if len(all) > 0 {
+		return all[0], nil
+	}
+	var last int64 // that was ever given
+	if err := l.db.QueryRow("SELECT coalesce(max(seq), 0) FROM sqlite_sequence WHERE name = 'tasks'").Scan(&last); err != nil {
+		return api.Task{}, err
+	}
+	if id > 0 && id <= last {
+		return api.Task{}, ErrDeleted
+	}
+	return api.Task{}, ErrUnknown
 }
 
 // Tasks returns the latest tasks and all that have not ended, the newest first.
@@ -506,33 +539,118 @@ func (l *Ledger) Runs(project, name string, first bool, limit int) ([]Attempt, e
 		readAttempt, project, name, first, limit)
 }
 
+// A Kept is something that stays on a worker for later steps.
+type Kept struct {
+	Worker string
+	engine.Item
+	Used time.Time
+}
+
+// Use notes that a step uses these on a worker now, in the order in which they were made. What was made from
+// another counts as used a moment before it, and so goes first.
+func (l *Ledger) Use(worker string, items []engine.Item) error {
+	now := time.Now().UnixMilli()
+	return l.transaction(func(tx *sql.Tx) error {
+		for i, one := range items {
+			if _, err := tx.Exec("INSERT INTO kept (worker, kind, id, used) VALUES (?, ?, ?, ?) ON CONFLICT DO UPDATE SET used = excluded.used", worker, one.Kind, one.ID, now-int64(i)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// Weighed records everything that a worker had at a time, with its size. What was not known counts as used then,
+// and what is not there any more is forgotten.
+func (l *Ledger) Weighed(worker string, items []engine.Item, at time.Time) error {
+	return l.transaction(func(tx *sql.Tx) error {
+		there := map[engine.Item]bool{}
+		for _, one := range items {
+			there[engine.Item{Kind: one.Kind, ID: one.ID}] = true
+			if _, err := tx.Exec("INSERT INTO kept (worker, kind, id, used, size) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET size = excluded.size", worker, one.Kind, one.ID, at.UnixMilli(), one.Size); err != nil {
+				return err
+			}
+		}
+		before, err := query(tx, keptColumns+"WHERE worker = ? AND used < ?", readKept, worker, at.UnixMilli())
+		for _, one := range before {
+			if !there[engine.Item{Kind: one.Kind, ID: one.ID}] {
+				_, gone := tx.Exec(forget, worker, one.Kind, one.ID)
+				err = errors.Join(err, gone)
+			}
+		}
+		return err
+	})
+}
+
+const (
+	keptColumns = "SELECT worker, kind, id, size, used FROM kept "
+	forget      = "DELETE FROM kept WHERE worker = ? AND kind = ? AND id = ?"
+)
+
+func readKept(rows *sql.Rows) (k Kept, err error) {
+	var used int64
+	err = rows.Scan(&k.Worker, &k.Kind, &k.ID, &k.Size, &used)
+	k.Used = time.UnixMilli(used)
+	return k, err
+}
+
+// Kept returns what stays on a worker.
+func (l *Ledger) Kept(worker string) ([]Kept, error) {
+	return query(l.db, keptColumns+"WHERE worker = ?", readKept, worker)
+}
+
 // HasEnvironment says whether an environment was made on a worker, or is being made.
 func (l *Ledger) HasEnvironment(worker, id string) (bool, error) {
-	all, err := query(l.db, "SELECT id FROM environments WHERE worker = ? AND id = ?", readID, worker, id)
+	all, err := query(l.db, keptColumns+"WHERE worker = ? AND kind = ? AND id = ?", readKept, worker, engine.KindEnvironment, id)
 	return len(all) > 0, err
 }
 
-// UseEnvironment notes that an environment on a worker was used now.
-func (l *Ledger) UseEnvironment(worker, id string) error {
-	_, err := l.db.Exec("INSERT INTO environments (worker, id, used) VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET used = excluded.used", worker, id, time.Now().Unix())
+// Forget notes that something was deleted on a worker.
+func (l *Ledger) Forget(k Kept) error {
+	_, err := l.db.Exec(forget, k.Worker, k.Kind, k.ID)
 	return err
 }
 
-// Unused returns environments of a worker that were not used since a time, and those beyond
-// the number that is kept.
-func (l *Ledger) Unused(worker string, since time.Time, keep int) ([]string, error) {
-	return query(l.db, `SELECT id FROM (SELECT id, used, row_number() OVER (ORDER BY used DESC) AS place FROM environments WHERE worker = ?)
-		WHERE used < ? OR place > ?`, readID, worker, since.Unix(), keep)
+// Free notes that so much was deleted on a worker now, and forgets what was before a time.
+func (l *Ledger) Free(worker string, size int64, since time.Time) error {
+	_, err := l.db.Exec("DELETE FROM freed WHERE at < ?", since.UnixMilli())
+	_, err2 := l.db.Exec("INSERT INTO freed (worker, at, size) VALUES (?, ?, ?)", worker, time.Now().UnixMilli(), size)
+	return errors.Join(err, err2)
 }
 
-func readID(rows *sql.Rows) (string, error) {
-	var id string
-	err := rows.Scan(&id)
-	return id, err
+// Freed is how much was deleted on a worker since a time.
+func (l *Ledger) Freed(worker string, since time.Time) (size int64, err error) {
+	err = l.db.QueryRow("SELECT coalesce(sum(size), 0) FROM freed WHERE worker = ? AND at >= ?", worker, since.UnixMilli()).Scan(&size)
+	return size, err
 }
 
-// ForgetEnvironment removes the note.
-func (l *Ledger) ForgetEnvironment(worker, id string) error {
-	_, err := l.db.Exec("DELETE FROM environments WHERE worker = ? AND id = ?", worker, id)
+// An Ended is a task that is over, and what its records take.
+type Ended struct {
+	ID   int64
+	At   time.Time
+	Size int64
+}
+
+// EndedTasks returns the tasks that are over, the oldest first.
+func (l *Ledger) EndedTasks() ([]Ended, error) {
+	return query(l.db, "SELECT id, record ->> '$.ended', octet_length(request) + octet_length(record) FROM tasks WHERE ended = 1 ORDER BY id", func(rows *sql.Rows) (e Ended, err error) {
+		var at string
+		if err := rows.Scan(&e.ID, &at, &e.Size); err != nil {
+			return e, err
+		}
+		e.At, err = time.Parse(time.RFC3339, at)
+		return e, err
+	})
+}
+
+// DeleteTask forgets a task that is over, with its attempts.
+func (l *Ledger) DeleteTask(id int64) error {
+	_, err := l.db.Exec("DELETE FROM tasks WHERE id = ? AND ended = 1", id)
 	return err
+}
+
+// Size is how much the records take. A file that was once larger has room for new ones.
+func (l *Ledger) Size() (bytes int64, err error) {
+	err = l.db.QueryRow("SELECT (page_count - freelist_count) * page_size FROM pragma_page_count, pragma_freelist_count, pragma_page_size").Scan(&bytes)
+	return bytes, err
 }

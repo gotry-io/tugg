@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -52,12 +53,15 @@ func deliver(p Places, s Step, again []string, open func(File) (io.ReadCloser, e
 		there.Close()
 		received <- err
 	}()
-	_, n, _, err := Deliver(here, s, again, open)
+	got, err := Deliver(here, s, again, open)
 	here.Close()
 	if other := <-received; other != nil {
 		err = errors.Join(err, other)
 	}
-	return n, err
+	if err == nil && (got.Free <= 0 || got.Disk < got.Free) {
+		err = fmt.Errorf("the disk is said to have %d bytes, and %d are free", got.Disk, got.Free)
+	}
+	return got.Files, err
 }
 
 func TestDeliverSendsOnlyWhatIsMissing(t *testing.T) {

@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
+	"time"
 )
 
 // A Store is a directory.
@@ -27,14 +29,53 @@ func Open(dir string) (*Store, error) {
 
 func (s *Store) path(sum string) string { return filepath.Join(s.dir, sum[:2], sum) }
 
-// Has says whether the contents are there, with the size they should have.
+// touchEvery is how exact the time is at which a file was used last.
+const touchEvery = time.Hour
+
+// Has says whether the contents are there, with the size they should have. That counts as using them.
 func (s *Store) Has(sum string, size int64) bool {
 	if !checksum.MatchString(sum) {
 		return false
 	}
 	info, err := os.Stat(s.path(sum))
-	return err == nil && info.Size() == size
+	if err != nil || info.Size() != size {
+		return false
+	}
+	if now := time.Now(); now.Sub(info.ModTime()) > touchEvery {
+		return os.Chtimes(s.path(sum), now, now) == nil // or it has just been deleted
+	}
+	return true
 }
+
+// A File is one of the contents.
+type File struct {
+	Sum  string
+	Size int64
+	Used time.Time
+}
+
+// List returns all of them, and deletes what a program that was killed has left unfinished.
+func (s *Store) List() (all []File, err error) {
+	err = filepath.WalkDir(s.dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return nil // it has just been given its name
+		}
+		if checksum.MatchString(d.Name()) {
+			all = append(all, File{Sum: d.Name(), Size: info.Size(), Used: info.ModTime()})
+		} else if time.Since(info.ModTime()) > 24*time.Hour {
+			return os.Remove(path)
+		}
+		return nil
+	})
+	return all, err
+}
+
+// Delete deletes contents.
+func (s *Store) Delete(sum string) error { return os.Remove(s.path(sum)) }
 
 // Put reads contents to their end and keeps them if they have the checksum.
 func (s *Store) Put(sum string, r io.Reader) error {

@@ -3,6 +3,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -108,6 +109,8 @@ func probe(what string, args []string) error {
 		return add(args[0], args[1])
 	case "network":
 		return network(args)
+	case "fill": // files, each with so many MB that nothing makes smaller
+		return fill(args)
 	case "limit":
 		for _, name := range []string{"memory.max", "memory/memory.limit_in_bytes"} { // of both versions of cgroups
 			if b, err := os.ReadFile("/sys/fs/cgroup/" + name); err == nil {
@@ -193,6 +196,32 @@ func leave() error {
 			return err
 		}
 		if err := os.WriteFile(name, []byte("left"), 0o640); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func fill(words []string) error {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	for pair := range slices.Chunk(words, 2) {
+		megabytes, err := strconv.ParseInt(pair[0], 10, 64)
+		if err != nil {
+			return err
+		}
+		name := pair[1]
+		if at, ok := strings.CutPrefix(name, "~/"); ok {
+			name = filepath.Join(home, at)
+		}
+		f, err := os.Create(name)
+		if err != nil {
+			return err
+		}
+		_, err = io.CopyN(f, rand.Reader, megabytes<<20)
+		if err := errors.Join(err, f.Sync(), f.Close()); err != nil {
 			return err
 		}
 	}

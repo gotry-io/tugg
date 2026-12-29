@@ -8,6 +8,7 @@ Stage 1 in detail. Where a summary elsewhere differs, these documents are right.
 | [recognition.md](recognition.md) | The environment of a project that names none |
 | [steps.md](steps.md) | What a step is, its identity, its files, its environment and its caches |
 | [attempts.md](attempts.md) | How a step is run, how it can end, and what happens after an interruption |
+| [keeping.md](keeping.md) | What stays on a machine, how much, and what is deleted first |
 | [runner.md](runner.md) | The program inside the container: files, the time limit, the ending |
 | [assignment.md](assignment.md) | Which command runs where and when: labels, resources, speed, load |
 | [engines.md](engines.md) | What tugg asks of whatever runs a step: Docker, the sandbox of a Mac, or machines with macOS |

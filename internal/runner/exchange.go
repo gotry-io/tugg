@@ -30,6 +30,16 @@ type wanted struct {
 
 type received struct {
 	Program string `json:"program"`
+	Free    int64  `json:"free"`
+	Disk    int64  `json:"disk"`
+}
+
+// Delivered is what came of sending a step.
+type Delivered struct {
+	Program string // the place of the runner, for starting the step
+	Files   int    // how many contents were sent
+	Free    int64  // on the disk of the worker's files, for this account
+	Disk    int64  // how large that is
 }
 
 // A Report is what a worker knows of an attempt.
@@ -42,19 +52,18 @@ type Report struct {
 var checksum = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // Deliver sends a step to a worker: its description, and the contents the worker lacks, which
-// open provides. The checksums in again are sent although the worker has them. It returns the
-// place of the runner, for starting the step, and how many contents and bytes were sent.
-func Deliver(conn io.ReadWriter, step Step, again []string, open func(File) (io.ReadCloser, error)) (program string, files int, bytes int64, err error) {
+// open provides. The checksums in again are sent although the worker has them.
+func Deliver(conn io.ReadWriter, step Step, again []string, open func(File) (io.ReadCloser, error)) (Delivered, error) {
 	if err := step.Validate(); err != nil {
-		return "", 0, 0, err
+		return Delivered{}, err
 	}
 	in := bufio.NewReader(conn)
 	if err := writeLine(conn, delivery{step, again}); err != nil {
-		return "", 0, 0, fmt.Errorf("sending the list of files: %w", err)
+		return Delivered{}, fmt.Errorf("sending the list of files: %w", err)
 	}
 	var want wanted
 	if err := readLine(in, &want); err != nil {
-		return "", 0, 0, fmt.Errorf("asking which files are missing: %w", err)
+		return Delivered{}, fmt.Errorf("asking which files are missing: %w", err)
 	}
 	bySum := map[string]File{}
 	for _, f := range step.Files {
@@ -64,21 +73,20 @@ func Deliver(conn io.ReadWriter, step Step, again []string, open func(File) (io.
 	for _, sum := range want.Missing {
 		f, ok := bySum[sum]
 		if !ok || f.Link != "" {
-			return "", 0, 0, fmt.Errorf("the worker asked for contents that are not in the list: %.64q", sum)
+			return Delivered{}, fmt.Errorf("the worker asked for contents that are not in the list: %.64q", sum)
 		}
 		if err := copyFile(out, f, open); err != nil {
-			return "", 0, 0, fmt.Errorf("sending %s: %w", f.Path, err)
+			return Delivered{}, fmt.Errorf("sending %s: %w", f.Path, err)
 		}
-		bytes += f.Size
 	}
 	if err := out.Flush(); err != nil {
-		return "", 0, 0, fmt.Errorf("sending files: %w", err)
+		return Delivered{}, fmt.Errorf("sending files: %w", err)
 	}
 	var done received
 	if err := readLine(in, &done); err != nil {
-		return "", 0, 0, fmt.Errorf("waiting until the files are stored: %w", err)
+		return Delivered{}, fmt.Errorf("waiting until the files are stored: %w", err)
 	}
-	return done.Program, len(want.Missing), bytes, nil
+	return Delivered{Program: done.Program, Files: len(want.Missing), Free: done.Free, Disk: done.Disk}, nil
 }
 
 func copyFile(w io.Writer, f File, open func(File) (io.ReadCloser, error)) error {
@@ -143,7 +151,11 @@ func Receive(p Places, conn io.Reader, out io.Writer) error {
 	if err := writeJSON(p.step(), d.Step); err != nil {
 		return err
 	}
-	return writeLine(out, received{Program: program})
+	free, disk, err := OnDisk(p.Store)
+	if err != nil {
+		return fmt.Errorf("looking at the disk: %w", err)
+	}
+	return writeLine(out, received{Program: program, Free: free, Disk: disk})
 }
 
 // keep stores contents in a directory under their checksum. It writes to a temporary file

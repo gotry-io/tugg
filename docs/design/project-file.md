@@ -179,6 +179,7 @@ tugg takes [most of a machine](assignment.md#side-by-side-on-one-machine), and o
 [worker.nas]
 memory = "6GB"
 cpus = 3
+disk = "60GB"
 labels = ["home"]
 
 [worker."mac.example.com"]   # a name with dots needs the quotes
@@ -189,7 +190,10 @@ memory = "12GB"
 |---|---|---|
 | `memory` | What all steps there can have together, 256 MB at least | Three quarters of what there is |
 | `cpus` | How many processors all steps there can have together | All but one |
+| `disk` | How much tugg may [keep](keeping.md) there | A fifth of the disk, at most 100 GB |
 | `labels` | [Labels](assignment.md#labels) that a command can ask for | None |
+
+`disk` under `[coordinator]` is the same for the computer of the coordinator itself, and 10 GB without it.
 
 - **The next command goes by it.** Nothing has to be started again or added again. What waits already goes by it a moment later.
 - **What runs goes on.** A step keeps the memory that it has declared or uses, and its processors. [What it was lent](assignment.md#memory-is-lent) beyond that goes back, and the next step waits until there is room.

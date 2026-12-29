@@ -20,25 +20,25 @@ func (c *Coordinator) wrong(err error) error {
 	return fmt.Errorf("%s: %w", filepath.Join(c.Dir, config.FileName), err)
 }
 
-// said is what the owner says about each worker, by their names.
-func (c *Coordinator) said() (map[string]ledger.Said, error) {
-	workers, err := config.Read(c.Dir)
+// said is what the owner says about each worker, by their names, and about the coordinator's computer.
+func (c *Coordinator) said() (map[string]ledger.Said, config.Coordinator, error) {
+	file, err := config.Read(c.Dir)
 	if err != nil {
-		return nil, err
+		return nil, file.Coordinator, err
 	}
 	all := map[string]ledger.Said{}
-	for name, w := range workers {
+	for name, w := range file.Worker {
 		if w.Memory > 0 && w.Memory < leastMemory {
-			return nil, c.wrong(fmt.Errorf("the worker %s: memory has to be %s at least", name, megabytes(leastMemory)))
+			return nil, file.Coordinator, c.wrong(fmt.Errorf("the worker %s: memory has to be %s at least", name, megabytes(leastMemory)))
 		}
 		for _, label := range w.Labels {
 			if err := checkWord(label); err != nil {
-				return nil, c.wrong(fmt.Errorf("the worker %s: %w", name, err))
+				return nil, file.Coordinator, c.wrong(fmt.Errorf("the worker %s: %w", name, err))
 			}
 		}
-		all[name] = ledger.Said{Processors: w.CPUs, Memory: int64(w.Memory), Labels: w.Labels}
+		all[name] = ledger.Said{Processors: w.CPUs, Memory: int64(w.Memory), Disk: int64(w.Disk), Labels: w.Labels}
 	}
-	return all, nil
+	return all, file.Coordinator, nil
 }
 
 // configure reads what the owner says and goes by it from now on. If any of that is wrong, everything stays
@@ -46,7 +46,7 @@ func (c *Coordinator) said() (map[string]ledger.Said, error) {
 func (c *Coordinator) configure() (strange []string, err error) {
 	c.giving.Lock()
 	defer c.giving.Unlock()
-	said, err := c.said()
+	said, itself, err := c.said()
 	if err != nil {
 		return nil, err
 	}
@@ -66,9 +66,17 @@ func (c *Coordinator) configure() (strange []string, err error) {
 		}
 		different[w] = now
 	}
+	c.own.state.Lock()
+	c.own.limit = int64(itself.Disk)
+	c.own.state.Unlock()
 	for w, now := range different {
 		if err := c.ledger.SetSaid(w.Name, now); err != nil {
 			return nil, err
+		}
+		if now.Disk != w.room.given.Load().Disk {
+			w.state.Lock()
+			w.tidied = time.Time{}
+			w.state.Unlock()
 		}
 		give(c.together(w), now)
 	}

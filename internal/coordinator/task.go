@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gotry-io/tugg/internal/api"
@@ -44,6 +46,9 @@ type task struct {
 	there  *claim           // for the worker on which an attempt goes on
 	others bool             // whether more than one worker can run it
 	unfit  map[string]error // machines that turned out not to be able to, and why
+
+	mu   sync.Mutex
+	uses map[string][]engine.Item // what it needs on each worker
 }
 
 // An unfitting error says why a command cannot run on one worker, and perhaps can on another.
@@ -175,6 +180,7 @@ func (t *task) work() (*runner.Ending, error) {
 		w.rest()
 		w.room.release(mine)
 		t.c.change(false)
+		t.c.makeRoomAfter(w)
 		if errors.Is(err, errTaken) || errors.Is(err, errLess) {
 			continue
 		}
@@ -200,6 +206,9 @@ func (t *task) workOn(w *worker, mine *claim) (*runner.Ending, error) {
 	r := t.request
 	chosen := time.Now()
 	if w.Number > 0 {
+		if err := t.use(w.host, engine.Item{Kind: kindDisk, ID: strconv.Itoa(w.Number)}); err != nil {
+			return nil, err
+		}
 		if err := t.start(w, mine); err != nil {
 			return nil, err
 		}
@@ -292,12 +301,12 @@ func (t *task) environment(p plan) (base, string, error) {
 		return base{}, "", err
 	}
 	defer done()
-	// They are noted before they are made or looked for. So none can be on the worker that tidy
-	// does not know, and tidy does not take one that this task is about to use.
+	needs := imageItem(image.Pinned)
 	for _, s := range stages[1:] {
-		if err := t.c.ledger.UseEnvironment(w.Name, s.id.Short()); err != nil {
-			return base{}, "", err
-		}
+		needs = append(needs, engine.Item{Kind: engine.KindEnvironment, ID: s.id.Short()})
+	}
+	if err := t.use(w, needs...); err != nil {
+		return base{}, "", err
 	}
 	there := map[string]bool{}
 	if err := w.do(t.ctx, t.say, func(ctx context.Context, e engine.Engine) error {
@@ -324,6 +333,14 @@ func (t *task) environment(p plan) (base, string, error) {
 		}
 	}
 	return stages[last], image.User, nil
+}
+
+// imageItem is what an image is on a worker. A Mac has none.
+func imageItem(name string) []engine.Item {
+	if id := engine.ImageID(name); id != "" {
+		return []engine.Item{{Kind: engine.KindImage, ID: id}}
+	}
+	return nil
 }
 
 // install makes a stage of the environment, the i-th of all, from the one before it.
@@ -643,9 +660,6 @@ func (t *task) clean(w *worker, attempt int64) {
 			return
 		}
 	}
-	if t.c.tidy(ctx, w, link) != nil {
-		w.drop(link)
-	}
 }
 
 // A result is the record of an ending, or, if there is none, what is known of the network.
@@ -660,6 +674,13 @@ func (t *task) carry(p plan, a ledger.Attempt, again []string) (result, error) {
 		return result{lost: true}, err
 	}
 	c := &carrier{task: t, plan: p, attempt: a, again: again, program: program, helper: helper(program)}
+	needs := append(imageItem(p.source.Image), engine.Item{Kind: engine.KindEnvironment, ID: c.helper}, engine.Item{Kind: engine.KindAttempt, ID: attemptName(a.ID)})
+	for _, m := range c.mounts(false)[1:] {
+		needs = append(needs, engine.Item{Kind: engine.KindVolume, ID: m.Volume})
+	}
+	if err := t.use(p.worker, needs...); err != nil {
+		return result{lost: true}, err
+	}
 	start := a.State == ledger.Prepared
 	var report runner.Report
 	gone := false
@@ -796,14 +817,14 @@ func (c *carrier) talk(ctx context.Context, e engine.Engine, does string, readOn
 // start sends what the step needs and has the engine start it. ErrUnknown says that the
 // environment is missing.
 func (c *carrier) start() error {
-	var path string
+	var got runner.Delivered
 	if err := c.do(func(ctx context.Context, e engine.Engine) error {
 		conn, err := c.talk(ctx, e, "receive", false)
 		if err != nil {
 			return err
 		}
 		defer conn.Close()
-		if path, _, _, err = runner.Deliver(conn, c.plan.step, c.again, c.open); err != nil {
+		if got, err = runner.Deliver(conn, c.plan.step, c.again, c.open); err != nil {
 			_, why := io.Copy(io.Discard, conn) // what the runner says is the reason
 			return errors.Join(err, why)
 		}
@@ -812,12 +833,14 @@ func (c *carrier) start() error {
 	}); err != nil {
 		return err
 	}
+	c.c.reachedDisk(c.plan.worker, got.Free, got.Disk)
+	c.makeRoom(c.plan.worker)
 	memory := c.plan.worker.room.begin(c.plan.claim)
 	if err := c.c.ledger.BeginAttempt(c.attempt.ID, memory.Limit); err != nil {
 		return err
 	}
 	return c.unlessFull(c.plan.worker, func() error {
-		return c.do(func(ctx context.Context, e engine.Engine) error { return c.begin(ctx, e, path, memory) })
+		return c.do(func(ctx context.Context, e engine.Engine) error { return c.begin(ctx, e, got.Program, memory) })
 	})
 }
 

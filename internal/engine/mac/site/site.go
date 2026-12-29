@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -38,6 +39,9 @@ type Way interface {
 
 	// Fill makes what an attempt starts from, in its new directory.
 	Fill(dir string, a Begun) error
+	// Base is the directory with what an attempt gets a copy of when it starts from an image. It is empty if
+	// that is nothing.
+	Base(image string) (string, error)
 	// Run runs an attempt to its end. Begin waits until it calls begun, and says why if it fails before.
 	Run(id string, stop <-chan os.Signal, log *Logbook, begun func() error) error
 	// Settle does what Run does at its end, if the process was killed before.
@@ -47,6 +51,8 @@ type Way interface {
 	// Keep makes an environment in a new directory of what an ended attempt has left.
 	Keep(id, to string) error
 
+	// Where is the place of a volume at the moment.
+	Where(volume string) string
 	// Others are items that are not at a usual place: volumes that an attempt has at the moment, or an image.
 	Others() ([]engine.Item, error)
 	// Drop deletes an image that is one of these.
@@ -58,6 +64,7 @@ type Way interface {
 // A Site is what one installation of tugg has in a directory of its own on this Mac:
 //
 //	environments/<name>/image     the image under it; what else is there is up to the way
+//	environments/<name>/size      what it takes beyond that from which it was made
 //	environments/<name>/program   the runner, if it was made to bring that
 //	volumes/<name>
 //	attempts/<name>/attempt.json
@@ -77,6 +84,7 @@ const (
 	Attempts     = "attempts"
 
 	Program = "program" // the runner in an environment that has only that
+	own     = "size"    // in every other one
 
 	trash      = ".trash-" // before a name: it is being deleted
 	Unfinished = ".new-"   // before a name: it is being made
@@ -205,6 +213,8 @@ func (s *Site) answer(operation string, r Request) (a Answer, err error) {
 		err = s.end(r.ID)
 	case List:
 		a.Items, err = s.list()
+	case Weigh:
+		a.Items, err = s.weigh()
 	case Remove:
 		if r.Item == nil {
 			return a, errors.New("there is no item in the request")
@@ -393,6 +403,12 @@ func (s *Site) keep(id, environment string) error {
 	if err != nil {
 		return err
 	}
+	from := s.Environment(a.From.Environment)
+	if a.From.Environment == "" || Exists(filepath.Join(from, Program)) { // which does not come along
+		if from, err = s.Base(a.Image); err != nil {
+			return err
+		}
+	}
 	return Make(s.Environment(environment), func(to string) error {
 		if err := s.Keep(id, to); err != nil {
 			return err
@@ -401,7 +417,20 @@ func (s *Site) keep(id, environment string) error {
 		if err := os.WriteFile(image, []byte(a.Image), 0o600); err != nil {
 			return err
 		}
-		return macos.Flush(image)
+		if err := macos.Flush(image); err != nil { // before that, macOS does not count everything
+			return err
+		}
+		// macOS does not say how much of a copy is its own. That is what has come to it, as far as it was not
+		// written over something else.
+		size := macos.Size(to)
+		if from != "" {
+			size = max(0, size-macos.Size(from))
+		}
+		note := filepath.Join(to, own)
+		if err := os.WriteFile(note, strconv.AppendInt(nil, size, 10), 0o600); err != nil {
+			return err
+		}
+		return macos.Flush(note)
 	})
 }
 
@@ -469,6 +498,31 @@ func (s *Site) list() ([]engine.Item, error) {
 		items = append(items, engine.Item{Kind: engine.KindEnvironment, ID: id, Useless: useless})
 	}
 	return items, nil
+}
+
+// weigh lists what can be made again, with its size.
+func (s *Site) weigh() ([]engine.Item, error) {
+	all, err := s.list()
+	if err != nil {
+		return nil, err
+	}
+	kept := []engine.Item{}
+	for _, one := range all {
+		switch one.Kind {
+		case engine.KindVolume:
+			one.Size = macos.Size(s.Where(one.ID))
+		case engine.KindEnvironment:
+			dir := s.Environment(one.ID)
+			text, _ := os.ReadFile(filepath.Join(dir, own))
+			if one.Size, err = strconv.ParseInt(string(text), 10, 64); err != nil {
+				one.Size = macos.Size(dir)
+			}
+		default:
+			continue
+		}
+		kept = append(kept, one)
+	}
+	return kept, nil
 }
 
 // ImageOf is the image under an environment. One that only brings a program has none.

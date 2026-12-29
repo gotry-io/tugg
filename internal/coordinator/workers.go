@@ -150,7 +150,7 @@ func (c *Coordinator) at(w *worker) string { return cmp.Or(w.Host, w.Address) }
 // addWorker connects to everything on the machine that runs steps, and records it. The first of
 // what it returns stands for the machine.
 func (c *Coordinator) addWorker(ctx context.Context, w api.NewWorker) (added []*worker, err error) {
-	owner, err := c.said()
+	owner, _, err := c.said()
 	if err != nil {
 		return nil, err
 	}
@@ -436,11 +436,14 @@ func (c *Coordinator) describe(w *worker) api.Worker {
 		NoContainers: w.OnMac(),
 	}
 	a.Load, _, _ = w.seen(time.Time{})
+	a.MayKeep = w.mayKeep()
 	for _, one := range c.together(w) {
 		if one.Number > 0 {
 			a.Virtual = a.Virtual || one.virtual()
 			continue
 		}
+		kept, _ := c.ledger.Kept(one.Name) // for people
+		a.Kept += sum(kept)
 		a.HasMemory = max(a.HasMemory, one.HasMemory)
 		one.state.Lock()
 		switch {

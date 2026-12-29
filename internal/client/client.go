@@ -368,12 +368,11 @@ func (c *Client) Workers(ctx context.Context, now bool) (all []api.Worker, err e
 	return all, err
 }
 
-// ConfigProblem says what is wrong with the file in which the owner says how much of each machine tugg may
-// use, if anything is.
-func (c *Client) ConfigProblem(ctx context.Context) (string, error) {
-	var config api.Config
-	err := c.ask(ctx, http.MethodGet, api.PathConfig, nil, &config)
-	return config.Problem, err
+// Config asks about the file in which the owner says how much of each machine tugg may use, and how much is
+// kept on the coordinator's computer.
+func (c *Client) Config(ctx context.Context) (config api.Config, err error) {
+	err = c.ask(ctx, http.MethodGet, api.PathConfig, nil, &config)
+	return config, err
 }
 
 // AddWorker adds one, or looks at it anew.

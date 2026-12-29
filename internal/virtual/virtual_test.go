@@ -168,6 +168,13 @@ func TestWhatTheMacAnswers(t *testing.T) {
 	if all, err := one.Running(ctx); !maps.Equal(all, map[int]string{1: "mine", 13: "yours"}) || err != nil {
 		t.Errorf("%v run, %v", all, err)
 	}
+	one.answers("sizes", "echo 1 4096; echo 13 0")
+	if all, err := one.Sizes(ctx); !maps.Equal(all, map[int]int64{1: 4096, 13: 0}) || err != nil {
+		t.Errorf("they take %v, %v", all, err)
+	}
+	if err := one.Delete(ctx, 13); err != nil || !strings.HasSuffix(one.read("asked"), "delete 13\n") {
+		t.Errorf("deleting one, it was asked %q, %v", one.read("asked"), err)
+	}
 	for _, answer := range []string{"what is that", "1"} {
 		one.answers("running", "echo "+answer)
 		if _, err := one.Running(ctx); err == nil {

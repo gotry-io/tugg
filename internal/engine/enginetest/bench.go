@@ -160,7 +160,7 @@ func (c *trial) begin(again ...string) {
 		c.t.Fatal(err)
 	}
 	defer conn.Close()
-	path, sent, _, err := runner.Deliver(conn, c.step, again, func(f runner.File) (io.ReadCloser, error) {
+	got, err := runner.Deliver(conn, c.step, again, func(f runner.File) (io.ReadCloser, error) {
 		return io.NopCloser(bytes.NewReader(c.files[f.Sum])), nil
 	})
 	if err != nil {
@@ -169,8 +169,8 @@ func (c *trial) begin(again ...string) {
 	if rest, err := io.ReadAll(conn); err != nil || len(rest) > 0 {
 		c.t.Fatalf("after receiving, the runner said %q, %v", rest, err)
 	}
-	c.sent = sent
-	c.start(path)
+	c.sent = got.Files
+	c.start(got.Program)
 }
 
 // start starts the attempt without sending anything.

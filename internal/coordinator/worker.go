@@ -58,6 +58,14 @@ type worker struct {
 	note    string               // for its owner, from the same moment
 	slots   map[string]time.Time // when files can be placed in one again, if that is not long ago
 
+	// For all workers on a machine, the one that stands for it has these.
+	disk   disk
+	tidied time.Time // when somebody last began with that
+	over   bool      // after that, there was still too much
+
+	tidying sync.Mutex // held while what is too much is deleted
+	keeping sync.Mutex // held while something is deleted, and while a task says what it needs
+
 	measuring sync.Mutex // held while this version of the runner finds out what the machine can
 	measured  bool
 }
@@ -303,6 +311,7 @@ func (w *worker) look() {
 		} else {
 			w.setHere()
 			w.endStrays()
+			w.c.sawDisk(w, now)
 		}
 		w.state.Lock()
 		failed := w.pause

@@ -126,7 +126,10 @@ func (s *sandbox) rules(step Step, self string) (string, error) {
 
 func (s *sandbox) end() error { return s.own.EndAll() }
 
-func (*sandbox) free(p Places) (int64, error) { return onDisk(p.Attempt) }
+func (*sandbox) free(p Places) (int64, error) {
+	free, _, err := OnDisk(p.Attempt)
+	return free, err
+}
 
 // watch cannot see what a process sends. What is closed is not used.
 func (s *sandbox) watch(step Step, first func(Network)) func() Network {

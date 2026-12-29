@@ -75,7 +75,7 @@ A step starts when the memory and processors it needs are free within what the w
 
 ## What is kept
 
-Records, logs and output files have a common size limit; the ones unused for longest go first, and a result goes together with its files. When the [limit of a log](assignment.md#limits-of-one-step) is reached, the log says what is left out.
+Records, logs and outputs stay until [their limit](keeping.md) is reached. When the [limit of a log](assignment.md#limits-of-one-step) is reached, the log says what is left out.
 
 ## Tested at random
 

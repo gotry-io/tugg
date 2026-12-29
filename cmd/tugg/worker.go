@@ -33,6 +33,8 @@ type picture struct {
 	Workers []api.Worker `json:"workers"`
 	Tasks   []api.Task   `json:"tasks,omitempty"`          // the oldest first
 	Config  string       `json:"config_problem,omitempty"` // for people
+	Kept    int64        `json:"kept,omitempty"`           // on the coordinator's computer
+	MayKeep int64        `json:"may_keep,omitempty"`
 }
 
 // status shows the workers, their steps, and the tasks.
@@ -83,9 +85,11 @@ func (c *command) show(ctx context.Context, args []string, tasks bool) error {
 }
 
 func look(ctx context.Context, from *client.Client, tasks bool) (p picture, err error) {
-	if p.Config, err = from.ConfigProblem(ctx); err != nil {
+	config, err := from.Config(ctx)
+	if err != nil {
 		return p, err
 	}
+	p.Config, p.Kept, p.MayKeep = config.Problem, config.Kept, config.MayKeep
 	if p.Workers, err = from.Workers(ctx, true); err != nil || !tasks {
 		return p, err
 	}
@@ -105,6 +109,9 @@ func (p picture) write(out io.Writer) {
 		fmt.Fprintln(out, "There is no worker. Add one with: tugg worker add <address>, or this computer with: tugg worker add local")
 	} else {
 		writeWorkers(out, p.Workers)
+	}
+	if p.Kept > 0 {
+		fmt.Fprintf(out, "The coordinator keeps %.1f of %.1f GB: files, outputs, logs and records.\n", gigabytes(p.Kept), gigabytes(p.MayKeep))
 	}
 	if p.Config != "" {
 		fmt.Fprintln(out, p.Config)
@@ -129,10 +136,10 @@ func (p picture) write(out io.Writer) {
 	}
 }
 
-// writeWorkers says of each worker how much of what tugg may use is set aside for steps, and how
-// much of the whole machine is free, whoever uses the rest.
+// writeWorkers says of each worker how much of what tugg may use is set aside for steps, how much of the
+// whole machine is free, whoever uses the rest, and how much tugg keeps on its disk.
 func writeWorkers(out io.Writer, all []api.Worker) {
-	w := table(out, "WORKER\tRUNS\tPROCESSORS\tMEMORY\tMACHINE FREE\tLABELS\tSTATE")
+	w := table(out, "WORKER\tRUNS\tPROCESSORS\tMEMORY\tMACHINE FREE\tKEEPS\tLABELS\tSTATE")
 	steps := 0
 	for _, one := range all {
 		steps += len(one.Steps)
@@ -147,12 +154,16 @@ func writeWorkers(out io.Writer, all []api.Worker) {
 				free += fmt.Sprintf(", %.1f GB", gigabytes(l.Available))
 			}
 		}
+		keeps := fmt.Sprintf("up to %.1f GB", gigabytes(one.MayKeep)) // which is not weighed yet
+		if one.Kept > 0 {
+			keeps = fmt.Sprintf("%.1f of %.1f GB", gigabytes(one.Kept), gigabytes(one.MayKeep))
+		}
 		state := "ok"
 		if !one.AwaySince.IsZero() {
 			state = fmt.Sprintf("has not answered since %s: %s", one.AwaySince.Local().Format("Jan 2 15:04"), one.Problem)
 		}
-		fmt.Fprintf(w, "%s\t%s\t%d of %d\t%.1f of %.1f GB\t%s\t%s\t%s\n", one.Name, runs(one), processors, one.Processors,
-			gigabytes(memory), gigabytes(one.Memory), free, strings.Join(append([]string{one.Architecture}, one.Labels...), " "), state)
+		fmt.Fprintf(w, "%s\t%s\t%d of %d\t%.1f of %.1f GB\t%s\t%s\t%s\t%s\n", one.Name, runs(one), processors, one.Processors,
+			gigabytes(memory), gigabytes(one.Memory), free, keeps, strings.Join(append([]string{one.Architecture}, one.Labels...), " "), state)
 	}
 	w.Flush()
 	for _, one := range all {

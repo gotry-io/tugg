@@ -37,7 +37,7 @@ Built in this order:
 9. [x] More than [one environment](design/project-file.md#several-environments) in a project
 10. [x] Steps that change macOS, [in machines with macOS](design/macos-machines.md)
 11. [ ] Steps that start containers on Linux, with KVM
-12. [ ] A size limit for what is kept: files, logs and outputs on the coordinator, files and caches on a worker
+12. [x] A size limit for what is kept: files, logs and outputs on the coordinator, files and caches on a worker
 13. [ ] A coordinator on a machine that stays on, used from the computers you work on
 
 Done when:

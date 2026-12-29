@@ -1,30 +1,38 @@
 // Package load reads how much of a machine is free at this moment, whoever uses the rest
-// (docs/design/assignment.md).
+// (docs/design/assignment.md, docs/design/keeping.md).
 package load
 
 import (
 	"context"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 )
 
 // A Load is what is free on a machine. On a Mac, containers run in a virtual machine with
-// memory of its own, so for them Available is not known there.
+// memory of its own, so for them Available is not known there. Elsewhere, the disk that tugg uses is not known,
+// because an engine has its files where it wants.
 type Load struct {
 	Processors int     `json:"processors,omitempty"` // that the machine has; zero if nothing is known
 	Idle       float64 `json:"idle,omitempty"`       // of them
 	Available  int64   `json:"available,omitempty"`  // memory; zero if it is not known
+	Free       int64   `json:"free,omitempty"`       // on the disk of a Mac
+	Disk       int64   `json:"disk,omitempty"`       // how large that is; zero if it is not known
+	Snapshots  bool    `json:"snapshots,omitempty"`  // what is deleted there takes its space for a day, for Time Machine
 }
 
 // Script writes one line for Parse. It has no single quotes, because it travels inside them.
 const Script = `if [ -r /proc/stat ]; then a=$(head -n 1 /proc/stat); sleep 0.5; ` +
 	`echo linux $(grep -c ^processor /proc/cpuinfo) $(grep MemAvailable /proc/meminfo) $a $(head -n 1 /proc/stat); ` +
-	`else echo mac $(sysctl -n hw.ncpu) $(top -l 2 -s 0 -n 0 | grep "CPU usage" | tail -n 1); fi`
+	`else echo mac $(sysctl -n hw.ncpu) ` + usage + `; fi`
+
+// usage writes what the processors of a Mac do, what is on the disk, and how many snapshots of it there are.
+const usage = `$(top -l 2 -s 0 -n 0 | grep "CPU usage" | tail -n 1) $(df -Pk "$HOME" | tail -n 1) $(tmutil listlocalsnapshots / 2>/dev/null | grep -c TimeMachine)`
 
 // MacScript is for steps that run on a Mac itself. The kernel says how much of the memory it could
 // give to programs, in percent.
-const MacScript = `echo mac-itself $(sysctl -n hw.ncpu kern.memorystatus_level hw.memsize) $(top -l 2 -s 0 -n 0 | grep "CPU usage" | tail -n 1)`
+const MacScript = `echo mac-itself $(sysctl -n hw.ncpu kern.memorystatus_level hw.memsize) ` + usage
 
 // Here reads the load of this machine.
 func Here(ctx context.Context) (Load, error) {
@@ -71,15 +79,23 @@ func Parse(line string) Load {
 		l.Available = memory / 100 * percent
 		fallthrough
 	case "mac":
-		// CPU usage: 3.44% user, 5.12% sys, 91.42% idle
-		if f[len(f)-1] != "idle" {
+		// CPU usage: 3.44% user, 5.12% sys, 91.42% idle /dev/disk3s5 4000 1000 3000 25% /System/Volumes/Data 17
+		idle := slices.Index(f, "idle")
+		if idle < 0 {
 			return Load{}
 		}
-		percent, err := strconv.ParseFloat(strings.TrimSuffix(f[len(f)-2], "%"), 64)
+		percent, err := strconv.ParseFloat(strings.TrimSuffix(f[idle-1], "%"), 64)
 		if err != nil {
 			return Load{}
 		}
 		l.Idle = percent / 100 * float64(n)
+		if disk := f[idle+1:]; len(disk) > 5 {
+			all, err1 := strconv.ParseInt(disk[1], 10, 64)
+			free, err2 := strconv.ParseInt(disk[3], 10, 64)
+			if err1 == nil && err2 == nil {
+				l.Disk, l.Free, l.Snapshots = all<<10, free<<10, disk[len(disk)-1] != "0"
+			}
+		}
 	default:
 		return Load{}
 	}

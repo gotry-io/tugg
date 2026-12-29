@@ -6,6 +6,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"errors"
 	"maps"
 	"os"
 	"os/exec"
@@ -101,24 +102,29 @@ func TestMachinesThatDoNotRun(t *testing.T) {
 	if err := one.Dial(strings.NewReader(""), new(bytes.Buffer)); err == nil {
 		t.Error("something answers")
 	}
-	for name, age := range map[string]time.Duration{"1": time.Hour, "2": 2 * unused} {
-		if err := os.MkdirAll(p.at(name), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		at := time.Now().Add(-age)
-		if err := os.WriteFile(p.at(name, "data"), nil, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chtimes(p.at(name, "data"), at, at); err != nil {
+	for _, name := range []string{"1", "2", "3"} {
+		if err := errors.Join(os.MkdirAll(p.at(name), 0o700), os.WriteFile(p.at(name, "data"), make([]byte, 2<<20), 0o600)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if all, err := p.Running(); len(all) > 0 || err != nil {
 		t.Errorf("%v run, %v", all, err)
 	}
-	p.tidy()
-	if all, err := p.machines(); !slices.Equal(all, []int{1}) || err != nil {
-		t.Errorf("after tidying, there are %v, %v", all, err)
+	if sizes, err := p.Sizes(); len(sizes) != 3 || sizes[2] < 2<<20 || sizes[2] > 3<<20 || err != nil {
+		t.Errorf("they take %v, %v", sizes, err)
+	}
+	runs, ok, err := p.Machine(1).take()
+	if err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	if err := p.Machine(1).Delete(); err == nil {
+		t.Error("one that runs is deleted")
+	}
+	if err := errors.Join(runs.Close(), p.Machine(2).Delete(), p.Machine(4).Delete()); err != nil {
+		t.Errorf("deleting one, and one that is not there: %v", err)
+	}
+	if all, err := p.machines(); !slices.Equal(all, []int{1, 3}) || err != nil {
+		t.Errorf("after deleting one, there are %v, %v", all, err)
 	}
 	if err := p.Remove(); err != nil {
 		t.Error(err)

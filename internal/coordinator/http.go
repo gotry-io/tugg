@@ -56,7 +56,8 @@ func (c *Coordinator) Handler() http.Handler {
 	mux.HandleFunc("GET "+api.PathFiles, func(w http.ResponseWriter, r *http.Request) {
 		f, err := c.store.Open(r.URL.Query().Get("sum"))
 		if err != nil {
-			http.Error(w, "not here", http.StatusNotFound)
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(api.Failure{Error: "the files were deleted to make room for newer ones"})
 			return
 		}
 		defer f.Close()
@@ -101,7 +102,9 @@ func (c *Coordinator) Handler() http.Handler {
 		return struct{}{}, c.RemoveWorker(r.Context(), r.URL.Query().Get("name"), r.URL.Query().Has("lost"))
 	})
 	handle("GET "+api.PathConfig, func(http.ResponseWriter, *http.Request) (any, error) {
-		return api.Config{Problem: c.configProblem()}, nil
+		problem := c.configProblem()
+		kept, may := c.ownDisk()
+		return api.Config{Problem: problem, Kept: kept, MayKeep: may}, nil
 	})
 	return mux
 }

@@ -224,6 +224,22 @@ func (m Machine) End(turn string) error {
 	}
 }
 
+// Delete deletes the machine with its disk. All that it has can be made again. One that runs stays.
+func (m Machine) Delete() error {
+	if _, err := os.Stat(m.dir); err != nil {
+		return nil
+	}
+	lock, ok, err := m.take()
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errors.New("the virtual machine runs")
+	}
+	defer lock.Close()
+	return os.RemoveAll(m.dir)
+}
+
 // Run starts the machine for the first turn and stays until it has ended. If it runs already, there is
 // nothing to do.
 func (m Machine) Run(turn, disk string, size Size) (err error) {
@@ -242,7 +258,6 @@ func (m Machine) Run(turn, disk string, size Size) (err error) {
 			fmt.Fprintln(problem, err)
 		}
 	}()
-	m.tidy()
 	// vfkit answers to the network from a socket that it names as seen from its own directory.
 	if err := os.Chdir(m.dir); err != nil {
 		return err
@@ -352,7 +367,7 @@ func (m Machine) data() error {
 			return err
 		}
 	}
-	return os.Chtimes(m.at("data"), time.Now(), time.Now()) // for tidy
+	return nil
 }
 
 // running is a machine that runs, as its own process sees it.

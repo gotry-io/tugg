@@ -49,6 +49,12 @@ func do(args []string) error {
 			fmt.Println(n, turn)
 		}
 		return err
+	case what == "sizes" && len(args) == 1:
+		all, err := place.Sizes()
+		for n, size := range all {
+			fmt.Println(n, size)
+		}
+		return err
 	case what == "remove" && len(args) == 1:
 		return place.Remove()
 	case len(args) < 2:
@@ -64,6 +70,8 @@ func do(args []string) error {
 		bytes, err := one.Use()
 		fmt.Println(bytes)
 		return err
+	case args[0] == "delete" && len(args) == 2:
+		return one.Delete()
 	case args[0] == "end" && len(args) == 3:
 		return one.End(args[2])
 	case args[0] == "dial" && len(args) == 2:

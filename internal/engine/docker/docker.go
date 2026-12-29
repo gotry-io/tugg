@@ -393,9 +393,9 @@ func (e *Engine) Begin(ctx context.Context, a engine.Attempt) error {
 		return err
 	}
 	err = begin(image)
-	if _, checksum, ok := strings.Cut(a.From.Image, "@sha256:"); ok && errdefs.IsNotFound(err) {
+	if id := engine.ImageID(a.From.Image); id != "" && errdefs.IsNotFound(err) {
 		// Whoever removes an image of the same origin can take away the name by which it was fetched.
-		err = begin(e.image(engine.KindImage, checksum))
+		err = begin(e.image(engine.KindImage, id))
 	}
 	switch {
 	case errdefs.IsNotFound(err):
@@ -568,17 +568,7 @@ func (e *Engine) List(ctx context.Context) ([]engine.Item, error) {
 		return nil, fmt.Errorf("listing images: %w", err)
 	}
 	for _, i := range images.Items {
-		if i.Labels[labelOwner] == e.owner {
-			// An image whose name was taken away while it was in use stays without one.
-			id := i.Labels[labelID]
-			named := slices.Contains(i.RepoTags, e.image(engine.KindEnvironment, id))
-			all = append(all, engine.Item{Kind: engine.KindEnvironment, ID: id, Useless: !named})
-		}
-		for _, tag := range i.RepoTags {
-			if id, ok := strings.CutPrefix(tag, e.image(engine.KindImage, "")); ok {
-				all = append(all, engine.Item{Kind: engine.KindImage, ID: id})
-			}
-		}
+		all = append(all, e.itemsOf(i.Labels, i.RepoTags)...)
 	}
 	volumes, err := e.api.VolumeList(ctx, client.VolumeListOptions{Filters: e.mine()})
 	if err != nil {
@@ -588,6 +578,79 @@ func (e *Engine) List(ctx context.Context) ([]engine.Item, error) {
 		all = append(all, engine.Item{Kind: engine.KindVolume, ID: v.Labels[labelID]})
 	}
 	return all, nil
+}
+
+// Weigh asks for the sizes of all volumes, which Docker adds up at that moment. The size of an image includes that
+// of the one under it, which is the largest one whose layers it begins with.
+func (e *Engine) Weigh(ctx context.Context) ([]engine.Item, error) {
+	volumes, err := e.api.DiskUsage(ctx, client.DiskUsageOptions{Volumes: true, Verbose: true})
+	if err != nil {
+		return nil, fmt.Errorf("weighing volumes: %w", err)
+	}
+	var all []engine.Item
+	for _, v := range volumes.Volumes.Items {
+		if v.Labels[labelOwner] == e.owner && v.UsageData != nil {
+			all = append(all, engine.Item{Kind: engine.KindVolume, ID: v.Labels[labelID], Size: max(0, v.UsageData.Size)})
+		}
+	}
+	listed, err := e.api.ImageList(ctx, client.ImageListOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("listing images: %w", err)
+	}
+	type image struct {
+		items  []engine.Item
+		size   int64
+		layers []string
+		theirs bool // others have named it, and it stays when tugg gives it up
+	}
+	var images []image
+	for _, i := range listed.Items {
+		one := image{items: e.itemsOf(i.Labels, i.RepoTags)}
+		if len(one.items) == 0 {
+			continue
+		}
+		has, err := e.api.ImageInspect(ctx, i.ID)
+		if errdefs.IsNotFound(err) {
+			continue // it has just been removed
+		}
+		if err != nil {
+			return nil, fmt.Errorf("weighing an image: %w", err)
+		}
+		one.size, one.layers = has.Size, has.RootFS.Layers
+		one.theirs = slices.ContainsFunc(i.RepoTags, func(tag string) bool { return !strings.HasPrefix(tag, "tugg-"+e.owner+"/") })
+		images = append(images, one)
+	}
+	for _, one := range images {
+		var under int64
+		for _, other := range images {
+			if n := len(other.layers); n < len(one.layers) && slices.Equal(other.layers, one.layers[:n]) {
+				under = max(under, other.size)
+			}
+		}
+		for _, item := range one.items {
+			if !one.theirs {
+				item.Size = max(0, one.size-under)
+			}
+			all = append(all, item)
+		}
+	}
+	return all, nil
+}
+
+// itemsOf says what an image is to tugg, by its labels and names.
+func (e *Engine) itemsOf(labels map[string]string, tags []string) (all []engine.Item) {
+	if labels[labelOwner] == e.owner {
+		// An image whose name was taken away while it was in use stays without one.
+		id := labels[labelID]
+		named := slices.Contains(tags, e.image(engine.KindEnvironment, id))
+		all = append(all, engine.Item{Kind: engine.KindEnvironment, ID: id, Useless: !named})
+	}
+	for _, tag := range tags {
+		if id, ok := strings.CutPrefix(tag, e.image(engine.KindImage, "")); ok {
+			all = append(all, engine.Item{Kind: engine.KindImage, ID: id})
+		}
+	}
+	return all
 }
 
 // Remove deletes an item.

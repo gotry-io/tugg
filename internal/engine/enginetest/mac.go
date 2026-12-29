@@ -310,19 +310,19 @@ func TestAlone(t *testing.T, e engine.Engine, m Mac) {
 			t.Fatal(err)
 		}
 		defer conn.Close()
-		path, _, _, err := runner.Deliver(conn, third.step, nil, func(f runner.File) (io.ReadCloser, error) {
+		got, err := runner.Deliver(conn, third.step, nil, func(f runner.File) (io.ReadCloser, error) {
 			return io.NopCloser(bytes.NewReader(third.files[f.Sum])), nil
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := b.engine.Begin(ctx, third.attempt(path)); !errors.Is(err, engine.ErrFull) {
+		if err := b.engine.Begin(ctx, third.attempt(got.Program)); !errors.Is(err, engine.ErrFull) {
 			t.Errorf("a third machine: %v", err)
 		}
 		if err := b.engine.End(ctx, first.id); err != nil {
 			t.Error(err)
 		}
-		third.start(path)
+		third.start(got.Program)
 		log := third.log()
 		if end, _, _ := third.ending(); end == nil || !end.Succeeded() {
 			t.Errorf("when there was room again: %+v\n%s", end, log)

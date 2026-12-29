@@ -140,8 +140,10 @@ type Worker struct {
 	Memory        int64     `json:"memory,omitempty"`     // that tugg may use
 	HasProcessors int       `json:"has_processors,omitempty"`
 	HasMemory     int64     `json:"has_memory,omitempty"`
-	Steps         []Step    `json:"steps"`         // that run there, the oldest first
-	Load          load.Load `json:"load,omitzero"` // of the machine, whoever uses it
+	Kept          int64     `json:"kept,omitempty"`     // on its disk, when that was last weighed
+	MayKeep       int64     `json:"may_keep,omitempty"` // that tugg may
+	Steps         []Step    `json:"steps"`              // that run there, the oldest first
+	Load          load.Load `json:"load,omitzero"`      // of the machine, whoever uses it
 	AwaySince     time.Time `json:"away_since,omitzero"`
 	Problem       string    `json:"problem,omitempty"`
 
@@ -161,9 +163,11 @@ type NewWorker struct {
 	Macs     bool     `json:"macs,omitempty"`     // machines with macOS have been prepared there. A worker keeps them
 }
 
-// Config is what the coordinator says about the owner's file.
+// Config is what the coordinator says about the owner's file, and about its own computer.
 type Config struct {
 	Problem string `json:"problem,omitempty"` // for people
+	Kept    int64  `json:"kept,omitempty"`    // on the disk there: files, outputs, logs and records
+	MayKeep int64  `json:"may_keep,omitempty"`
 }
 
 // A Step is a part of a task that runs on a worker.
