@@ -53,10 +53,25 @@ func (w *worker) tidyAgain() {
 	w.tidied = time.Time{}
 }
 
+// isTidy says that nobody is at it.
+func (w *worker) isTidy() bool {
+	free := w.tidying.TryLock()
+	if free {
+		w.tidying.Unlock()
+	}
+	return free
+}
+
 func (w *worker) isOver() bool {
 	w.state.Lock()
 	defer w.state.Unlock()
-	return w.over && w.tidying.TryLock() && func() bool { w.tidying.Unlock(); return true }()
+	return w.over && w.isTidy()
+}
+
+func (m *machine) timesWeighed() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.weighed
 }
 
 func TestHowMuchIsKept(t *testing.T) {
@@ -122,6 +137,7 @@ func TestWhatGoesFirst(t *testing.T) {
 	}
 	for i, id := range []int64{first, second} {
 		eventually(t, "the steps run", func() bool { return one.runs() == 2-i })
+		before := one.timesWeighed()
 		host.tidyAgain()
 		one.mu.Lock()
 		close(one.ended[fmt.Sprint("a", id)])
@@ -130,11 +146,11 @@ func TestWhatGoesFirst(t *testing.T) {
 		if end, said := outcome(t, c, id); end.State != api.Succeeded || strings.Contains(said, "disk") {
 			t.Errorf("a step ended as %+v: %s", end, said)
 		}
-		if i == 0 && slices.Contains(one.gone(), mine) {
-			t.Error("the files of a step that runs were deleted")
+		eventually(t, "it is tidied after a step", func() bool { return one.timesWeighed() > before && host.isTidy() })
+		if gone := slices.Contains(one.gone(), mine); gone != (i == 1) {
+			t.Errorf("after %d of 2 steps with these files, it is %v that they were deleted", i+1, gone)
 		}
 	}
-	eventually(t, "it goes after the last step", func() bool { return slices.Contains(one.gone(), mine) })
 }
 
 // What nobody has used for a month goes, even if there is room for it.
@@ -229,8 +245,9 @@ func TestADiskThatIsSlow(t *testing.T) {
 	one.set(func() { one.hangs = true })
 	id := submit(t, c, "1", api.Settings{})
 	eventually(t, "it runs", func() bool { return one.runs() == 1 })
-	if host := c.worker("one"); len(one.gone()) > 0 || host.tidying.TryLock() {
-		t.Error("the disk is not being tidied beside it")
+	eventually(t, "the disk is being tidied beside it", func() bool { return !c.worker("one").isTidy() })
+	if got := one.gone(); len(got) > 0 {
+		t.Errorf("%q were deleted without being weighed", got)
 	}
 	one.end()
 	if end, _ := outcome(t, c, id); end.State != api.Succeeded {
@@ -298,13 +315,7 @@ func TestWhatIsBeingMadeStaysKnown(t *testing.T) {
 	}
 	eventually(t, "the environment is being made", func() bool { return one.runs() == 1 })
 	host := c.worker("one")
-	eventually(t, "what the step itself has begun is over", func() bool {
-		over := host.tidying.TryLock()
-		if over {
-			host.tidying.Unlock()
-		}
-		return over
-	})
+	eventually(t, "what the step itself has begun is over", host.isTidy)
 	time.Sleep(1100 * time.Millisecond) // it was noted long before
 	if err := c.tidy(t.Context(), host); err != nil {
 		t.Fatal(err)
