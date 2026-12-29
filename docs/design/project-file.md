@@ -71,6 +71,29 @@ A command runs in the directory in which you typed it. An unknown key is an erro
 
 **The network.** Nothing has to be set. A step that did not use the network is repeated by itself after an interruption. One that did is not, and tugg says what it asked for ([why](../adr/0006-the-network-is-watched.md)). `network = false` makes sure that a step does not use it. Installing an environment may use the network, since dependencies come from there.
 
+### Several environments
+
+Planned. A project whose checks have to pass on Linux and on macOS needs both, often for the same command:
+
+```toml
+[environment]              # for each command that does not say otherwise
+image = "rust:1.99.1"
+
+[environments.mac]
+system = "macos"
+changes-system = true
+
+[command."make install-check"]
+in = "mac"
+```
+
+- `tugg --in mac cargo test` runs a command in the environment with this name. `in` says it for a command that always belongs there.
+- Each has all keys of `[environment]`, and takes none from it, so everything about it is in one place.
+- The same command in two environments is two commands to tugg: each has its own caches, and what is known of its earlier runs.
+- A name consists of small letters, digits and hyphens. A name that the file does not have is an error, and tugg lists those that it has.
+
+[pixi](https://pixi.prefix.dev/latest/tutorials/multi_environment/) has the same, read in December 2026: `[environments]`, the option `--environment`, and an environment that a task has by itself.
+
 ## Commands
 
 | Command | What it does |
