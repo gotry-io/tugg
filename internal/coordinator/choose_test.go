@@ -1031,11 +1031,8 @@ func TestAWorkerThatIsTakenMeanwhile(t *testing.T) {
 	time.Sleep(lookEvery)
 	one.set(func() { one.load.Available, one.load.Idle = 100<<20, 0 })
 	one.end()
-	eventually(t, "both wait for memory", func() bool {
-		return !slices.ContainsFunc([]int64{record.ID, second}, func(id int64) bool {
-			task, err := c.ledger.Task(id)
-			return err != nil || task.Waits != "Waiting for one, which is busy with other programs."
-		})
+	eventually(t, "the first waits for memory, and the second for the first", func() bool {
+		return waitsFor(c, record.ID) == "Waiting for one, which is busy with other programs." && waitsFor(c, second) == "Waiting for other steps on one."
 	})
 	if one.runs() != 0 {
 		t.Error("a command runs all the same")
