@@ -7,7 +7,7 @@ The sandbox is built, and virtual machines with macOS [are not](virtual-machines
 | A command that | Runs in |
 |---|---|
 | makes programs for macOS without Apple's tools, such as Go without cgo | A Linux container, as always |
-| starts containers itself, such as `docker compose` | [A virtual machine with Linux](virtual-machines.md) |
+| starts containers itself, such as `docker compose`, or needs all rights over a Linux | [A virtual machine with Linux](virtual-machines.md) |
 | needs Xcode or Apple's SDK: building, unit tests, linters | The sandbox on the Mac |
 | changes the system: needs `root`, sets routes, installs a service, tests an installer | A virtual machine with macOS, which tugg does not have yet |
 | starts a program that uses the sandbox itself, such as the system's SSH server | The sandbox, with [that program outside](#programs-outside-the-sandbox) |

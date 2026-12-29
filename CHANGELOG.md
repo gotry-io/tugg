@@ -4,6 +4,7 @@ User-visible changes by version. Versions follow [Semantic Versioning](https://s
 
 ## [Unreleased]
 
+- Commands with `containers = true` have all rights over their virtual machine, also when they start no containers: tests that set up networks, `ping` in a network namespace, `tcpdump`, and WireGuard with raw packets work. They always count as having used the network, so an interrupted one runs again by itself only if `tugg.toml` says `repeatable = true`.
 - With `containers = true`, one process can open 524,288 files instead of 4,096.
 
 ## [0.4.1] - 2026-12-29

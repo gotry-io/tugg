@@ -33,5 +33,5 @@ A step has the network unless its project turns it off. The [runner](../design/r
 ## Consequences
 
 - A tool that asks the network every time keeps its step from being skipped. tugg names it, and the project can prepare the tool or set `network = false`.
-- The runner needs the right to watch the network card. The step's command does not get it.
+- The runner needs the right to watch the network card. The step's command does not get it, except [in a virtual machine of its own](../design/virtual-machines.md#what-a-project-says), and then it counts as having used the network.
 - A step can reach what the worker can reach, also in the owner's own network, as it could when run on that machine directly.

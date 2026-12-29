@@ -1042,13 +1042,20 @@ func (b *bench) containers(t *testing.T) {
 		return
 	}
 	for name, c := range map[string]struct {
-		args  []string
-		user  string
-		limit int64
-		check func(t *testing.T, end *runner.Ending, log string, outputs map[string]string) bool
+		args    []string
+		user    string
+		limit   int64
+		offline bool
+		check   func(t *testing.T, end *runner.Ending, log string, outputs map[string]string) bool
 	}{
 		"files, ports and a clean start": {args: []string{"use"}, user: "1234:5678", check: func(_ *testing.T, end *runner.Ending, _ string, outputs map[string]string) bool {
-			return end.Succeeded() && !end.Network.Used() && outputs["out/inside"] == "written by a container"
+			return end.Succeeded() && end.Network.Packets == 0 && end.Network.Used() && outputs["out/inside"] == "written by a container"
+		}},
+		"all rights": {args: []string{"rights"}, check: func(_ *testing.T, end *runner.Ending, _ string, _ map[string]string) bool {
+			return end.Succeeded()
+		}},
+		"without a network": {args: []string{"rights"}, offline: true, check: func(_ *testing.T, end *runner.Ending, _ string, _ map[string]string) bool {
+			return end.Succeeded() && !end.Network.Used()
 		}},
 		"one that goes on": {args: []string{"leave"}, check: func(_ *testing.T, end *runner.Ending, _ string, _ map[string]string) bool {
 			return end.Succeeded() && end.Usage.Duration < 20*time.Second
@@ -1069,7 +1076,7 @@ func (b *bench) containers(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			a := try(t, c.args...)
-			a.step.User = c.user
+			a.step.User, a.offline = c.user, c.offline
 			if c.args[0] == "use" {
 				a.step.Outputs = []string{"out/**"}
 			}

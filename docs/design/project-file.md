@@ -32,7 +32,7 @@ The file above is enough for `tugg make check`: the command runs as one step tha
 | `caches` | Below the project's directory, like `.mypy_cache`, or a full path in the container (on macOS, one in the home directory, like `~/Library/Caches/x`) | The project. All worktrees of its repository have the same ones |
 | `shared-caches` | A full path in the container, or one in the home directory | Every project that names the same path |
 
-**Commands that start containers,** such as `docker compose up` or tests with a database in a container, say `containers = true` under `[environment]`. Each gets [a Docker of its own](virtual-machines.md), which takes a worker that is a Mac with Apple silicon.
+**Commands that start containers,** such as `docker compose up` or tests with a database in a container, say `containers = true` under `[environment]`. So do commands that need all rights over a Linux, for example to set up networks. Each gets [a virtual machine with a Docker of its own](virtual-machines.md), which takes a worker that is a Mac with Apple silicon.
 
 **Commands that need macOS** run on a Mac instead of in a container. `system = "macos"` says so, and has [two keys of its own](macos.md#what-a-project-says).
 
@@ -58,7 +58,7 @@ memory = "4GB"
 | `memory` | What it has for itself from its beginning to its end; more is a failure | What earlier runs used, and 1 GB for the first. It may use more as long as [nobody else needs it](assignment.md#memory-is-lent) |
 | `cpus` | The most processors it gets | What is free, as far as it can use them |
 | `timeout` | The longest it may run | 1 hour |
-| `network` | Whether it may use the network | Yes, and tugg watches whether it does. On macOS: no |
+| `network` | Whether it may use the network | Yes, and tugg watches whether it does. On macOS: no. With `containers = true`: yes, and it counts as having used it |
 | `repeatable` | Whether an interrupted step may be run again by itself although it used the network | No |
 | `on` | The labels a worker needs, instead of those at the top | Those at the top |
 | `git` | Whether the files are put in a new Git index first, for commands such as `git diff` or `git ls-files` | Yes, if the image has Git |

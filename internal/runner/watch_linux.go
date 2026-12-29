@@ -16,7 +16,7 @@ const maxNames = 100
 
 // watch looks at the network cards. What a step sends to itself does not pass them. A Docker of its own
 // has one for its containers. What they send to others passes that of the step as well.
-func (*container) watch(_ Step, first func(Network)) func() Network {
+func (*container) watch(step Step, first func(Network)) func() Network {
 	w := &watcher{first: first}
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -34,6 +34,9 @@ func (*container) watch(_ Step, first func(Network)) func() Network {
 			continue
 		}
 		go w.read(fd)
+		if step.Containers {
+			w.seen.Unwatched = "it had all rights, also that to send without being noticed"
+		}
 	}
 	if w.seen.Unwatched != "" {
 		first(w.seen)

@@ -47,14 +47,14 @@ These are tests in `internal/engine/enginetest`. An engine that does not pass th
 4. An attempt goes on without a connection. Afterwards its log is complete, without gaps or repeats.
 5. The runner starts in every image, also in one without a shell, and can read how often the memory limit ended a process.
 6. Files arrive with their contents and executable bits, and are newer than everything in the environment.
-7. The runner can see every packet that leaves the container, and none that stays inside. Where it cannot, as on a Mac, a step that has the network counts as having used it. With the network turned off, nothing leaves.
+7. The runner can see every packet that leaves the container, and none that stays inside. Where it cannot, as on a Mac, or where the command has all rights, a step that has the network counts as having used it. With the network turned off, nothing leaves.
 8. The attempt sees no files of the machine, and not the engine's socket. The project's store is read-only for it.
 9. What `Keep` makes contains all files the attempt left, and starting from it twice gives two separate copies.
 10. `List` finds everything tugg has placed, and after `Remove` it is gone. It says so of an environment from which nothing can begin any more, such as an image whose name somebody took away. An environment can be removed before those that were made from it, and they still work.
 11. The limit of memory can be changed while an attempt runs. A smaller one takes away files that the kernel keeps in memory, and swaps out what the attempt may swap; a larger one can be used at once. An attempt that exceeds the limit and its swap space is ended. Files that are not on the disk yet cannot be taken away, so `Measure` counts them, and nobody sets a limit below what it says.
 12. A program finds the limit of memory where the system tells it, unless `Begin` says that it is hidden. Then it finds what the machine has. Everything else that the engine keeps from an attempt stays hidden as well.
 13. A step finds nothing that another one has left, neither files nor processes, but for its caches. These are the same for each step of the project that comes later, also after one that was ended by force.
-14. In a machine that is tugg's alone, a step can start containers. They see its files, its ports and nothing of another step, count for its limit of memory and for its use of the network, and end with it.
+14. In a machine that is tugg's alone, a step can start containers, and it has all rights if it runs as root. The containers see its files, its ports and nothing of another step, count for its limit of memory, and end with it. The runner sees what they send.
 
 ## What does not cross the boundary
 

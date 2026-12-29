@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"runtime"
 	"strings"
 	"syscall"
@@ -39,4 +40,26 @@ func look() error {
 	fmt.Println("processors", runtime.NumCPU())
 	fmt.Println("account", os.Getuid(), os.Getgid(), os.Getenv("HOME"))
 	return files()
+}
+
+// rights does what takes all rights over a Linux.
+func rights() error {
+	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_RAW, syscall.IPPROTO_ICMP)
+	if err != nil {
+		return fmt.Errorf("raw packets: %w", err)
+	}
+	syscall.Close(fd)
+	c := exec.Command(self(), "exit", "0")
+	c.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWNET | syscall.CLONE_NEWPID | syscall.CLONE_NEWNS}
+	if err := c.Run(); err != nil {
+		return fmt.Errorf("namespaces: %w", err)
+	}
+	var files syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &files); err != nil {
+		return err
+	}
+	if files.Max < 1<<19 {
+		return fmt.Errorf("one process can open only %d files", files.Max)
+	}
+	return nil
 }

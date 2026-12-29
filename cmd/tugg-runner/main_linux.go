@@ -22,9 +22,9 @@ func main() {
 		err = runner.Send(runner.Inside, os.Stdout)
 	case len(args) == 1 && args[0] == "speed":
 		_, err = fmt.Printf("%.1f\n", runner.Speed())
-	case len(args) > 2 && args[0] == "start":
+	case len(args) > 2 && (args[0] == "start" || args[0] == runner.WithAllRights):
 		var code int
-		code, err = runner.Start(args[1], args[2:])
+		code, err = runner.Start(args[1], args[0] == runner.WithAllRights, args[2:])
 		fmt.Fprintln(os.Stderr, "tugg:", err)
 		os.Exit(code)
 	case len(args) == 1 && args[0] == "machine": // it is the first program of a virtual machine

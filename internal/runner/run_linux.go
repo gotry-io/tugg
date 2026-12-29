@@ -39,10 +39,17 @@ func (*container) account(name string, volumes []string) (account, error) {
 	return who, nil
 }
 
-func (*container) start(_ Step, command []string, who account) ([]string, error) {
+func (*container) start(step Step, command []string, who account) ([]string, error) {
 	self, err := os.Executable()
-	return append([]string{self, "start", who.String()}, command...), err
+	how := "start"
+	if step.Containers {
+		how = WithAllRights
+	}
+	return append([]string{self, how, who.String()}, command...), err
 }
+
+// WithAllRights is how a command starts that has a virtual machine of its own.
+const WithAllRights = "start-with-all-rights"
 
 // reaches is true, because a container has nothing that is not the step's.
 func (*container) reaches(string) bool { return true }
@@ -59,10 +66,10 @@ const (
 	claimWhenNoSpace = "500"
 )
 
-// Start turns this process into the step's command, for the account and without the right to
-// watch the network, which the command could also use to send without being noticed. It returns
-// only if it fails.
-func Start(who string, command []string) (code int, err error) {
+// Start turns this process into the step's command, for the account. Unless it is to have all rights,
+// it loses that to watch the network, which it could also use to send without being noticed. Start
+// returns only if it fails.
+func Start(who string, all bool, command []string) (code int, err error) {
 	account, err := parseAccount(who)
 	if err != nil {
 		return exitProblem, err
@@ -74,8 +81,10 @@ func Start(who string, command []string) (code int, err error) {
 	if err := os.WriteFile("/proc/self/oom_score_adj", []byte(claimWhenNoSpace), 0); err != nil {
 		return exitProblem, err
 	}
-	if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, prCapBsetDrop, capNetRaw, 0); errno != 0 {
-		return exitProblem, fmt.Errorf("giving up the right to watch the network: %w", errno)
+	if !all {
+		if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, prCapBsetDrop, capNetRaw, 0); errno != 0 {
+			return exitProblem, fmt.Errorf("giving up the right to watch the network: %w", errno)
+		}
 	}
 	groups := account.groups
 	var first unsafe.Pointer

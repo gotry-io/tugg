@@ -73,7 +73,7 @@ An interrupted step leaves no record, so there is a note besides it. It is on di
 
 A Mac offers nothing that could be watched. There a step without `network = true` has no network, and any other one counts as having used it.
 
-Watching needs a right that the runner has and the command does not get. If the runner cannot watch, it says so, and the step counts as having used the network.
+Watching needs a right that the runner has and the command does not get, since with it a command could also send something without being noticed. A command with [a virtual machine of its own](virtual-machines.md) has all rights, this one too. There, and where the runner cannot watch, it says so, and the step counts as having used the network.
 
 The tests of the engine boundary repeat the main cases. A prototype was tried in 13 situations, among them: 500 MB inside the container over IPv4, IPv6 and its own address; the tests of a project that start web servers; one name lookup after 500 MB inside; an address that never answers; one ping; the right to watch taken away. All were told apart correctly. [Why this matters](../adr/0006-the-network-is-watched.md).
 

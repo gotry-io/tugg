@@ -4,20 +4,24 @@ Built for Macs with Apple silicon. [Other workers](#other-workers) come later. T
 
 Some steps start containers themselves: tests with a database in a container, `docker compose`, the tests of tugg. The Docker that such a step uses must not be the one of the machine's owner. So it gets one of its own, inside a virtual machine on the worker.
 
+Others start none, but need all rights over a Linux: they set up networks, use WireGuard, mount something or make namespaces. No container on the owner's Docker gets these rights. The same virtual machine gives them.
+
 ## What a project says
 
 A project says what it needs, not which engine gives it.
 
 ```toml
 [environment]
-containers = true          # its commands start containers
+containers = true          # its commands start containers, or need all rights over a Linux
 ```
 
 Nobody can see this in the files of a project, so it has to say it. The rest of the environment is [recognized](recognition.md) as always, unless the project names an `image`.
 
 - **Docker is at the usual place,** `/var/run/docker.sock`, and it is empty each time. The commands `docker` and `docker compose` are there too, unless the image has its own.
 - **It sees the step's files.** `docker run -v $PWD:/data` works, and so does a port on `localhost`, as on one's own computer.
-- **Images are fetched each time,** because it is empty. An image needs its registry then, and the step counts as having used the network.
+- **Images are fetched each time,** because it is empty. An image needs its registry then.
+- **A command that runs as root has all rights,** over the machine and not over the worker. It can send raw packets, which a step in a container cannot. The kernel has WireGuard, nftables and what `tc` needs to slow a network down.
+- **It counts as having used the network,** unless `network = false`. With all rights, a command could send something without being [noticed](runner.md#watching-the-network). So one that was interrupted runs again by itself only if it is declared `repeatable`.
 - **One process can open 524,288 files,** as many as systemd allows a service.
 - **All other keys mean what they always mean.** Installing, caches, limits, logs and records are the same.
 
@@ -37,7 +41,7 @@ A step with `containers = true` runs there in a container that has all rights, b
 |---|---|
 | Its data are in a volume of the attempt | It is empty each time, and is deleted with the attempt |
 | It sees the files of the step's container | Paths mean the same for the command and for its containers |
-| It uses the network of the step's container | The runner [watches](runner.md#watching-the-network) what its containers send, too. Fetching an image counts as using the network |
+| It uses the network of the step's container | The runner [sees](runner.md#watching-the-network) what its containers send, too, and which names they look up |
 | It is under the memory limit of the step's container | The limit holds for the step and its containers together |
 | It is a process of the step's container | It ends with the step, however that ends |
 

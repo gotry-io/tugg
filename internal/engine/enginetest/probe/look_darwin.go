@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -46,3 +47,5 @@ func look() error {
 	}
 	return files()
 }
+
+func rights() error { return errors.New("no step on a Mac has all rights") }

@@ -61,6 +61,8 @@ func containers(args []string) error {
 		return err
 	case "limit":
 		return probe("limit", nil)
+	case "rights":
+		return rights()
 	}
 	return fmt.Errorf("unknown: %s", args[0])
 }
