@@ -4,6 +4,8 @@ User-visible changes by version. Versions follow [Semantic Versioning](https://s
 
 ## [Unreleased]
 
+## [0.4.4] - 2026-12-29
+
 - What tugg keeps has a size limit: images, environments, caches, the files of projects and the disks of virtual machines take a fifth of a machine's disk at most, and never more than 100 GB. `disk = "60GB"` under `[worker.<name>]` in `~/.tugg/config.toml` says something else. A tenth of the disk stays free, or 20 GB on a large one, even if tugg then keeps nothing. What was unused for longest goes first, nothing that a step uses goes, and what no step has used for 30 days always does. The coordinator keeps 10 GB of files, outputs, logs and records, which `disk` under `[coordinator]` changes. `tugg status` shows how much is kept. **The first task after the upgrade can delete much,** if there is more than that: everything can be made again, but logs and outputs of old tasks are gone then.
 - Projects in Swift need no `tugg.toml`: `tugg swift test` runs on a Mac, with the Xcode that `.xcode-version` names or the newest one there, and with the packages that `Package.resolved` names. `/usr/bin/sandbox-exec` may run outside tugg's sandbox then, because SwiftPM opens one itself.
 - A `tugg.toml` that only you have: `tugg init --local` writes it to `.git/tugg.toml`, for a project that is not to have one, for example because it belongs to others. All worktrees of the clone use it.
