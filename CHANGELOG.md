@@ -4,6 +4,8 @@ User-visible changes by version. Versions follow [Semantic Versioning](https://s
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-29
+
 - After the coordinator had started again, for example with `tugg upgrade`, tasks could wait for each other without end if an environment had to be made at that moment. Canceling one of them helped. This was so since 0.3.0.
 - How much of a machine tugg may use, and its labels, are in a file now: `~/.tugg/config.toml`, with `memory`, `cpus` and `labels` under `[worker.<name>]`. The next command goes by a change; nothing has to be added or started again, and what runs goes on. `--memory`, `--cpus` and `--label` of `tugg worker add` are gone. **After the upgrade,** write your labels into the file, since those of an older version do not count any more, and your limits too: they hold for now, but `tugg worker add` would work them out anew.
 - `tugg worker add` for a Mac that is a worker already keeps its accounts for macOS, also without `--macos`, and says what has changed.
