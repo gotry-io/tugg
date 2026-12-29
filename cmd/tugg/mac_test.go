@@ -82,7 +82,8 @@ run = "cat .build/x ~/Library/Caches/tool/x"
 			t.Errorf("removing the worker: %s", out)
 		}
 	}()
-	p.expect(0, []string{"macOS", "steps at once on macOS: 1"}, "worker", "add", mac, "--macos", "1", "--memory", "2GB", "--cpus", "2")
+	p.say(mac, `memory = "2GB"`, "cpus = 2")
+	p.expect(0, []string{"macOS", "steps at once on macOS: 1"}, "worker", "add", mac, "--macos", "1")
 	p.expect(0, []string{"Making the environment, 1 of 1", "hello from a Mac", "version 1", "Files brought back: 1.", "make hello succeeded on " + mac}, "make", "hello")
 	if _, err := os.Stat(filepath.Join(p.project, "hello")); err != nil {
 		t.Error(err)

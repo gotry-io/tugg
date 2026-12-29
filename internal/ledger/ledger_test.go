@@ -23,8 +23,8 @@ func TestRecordsOutliveTheProgram(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "with space?and#signs.db")
 	l, err := Open(path)
 	must(t, err)
-	must(t, l.SetWorker(Worker{Name: "a.example.com", Memory: 5, Processors: 2}))
-	must(t, l.SetWorker(Worker{Name: "a.example.com", Memory: 6, Processors: 2}))
+	must(t, l.SetWorker(Worker{Name: "a.example.com", UsualMemory: 5, UsualProcessors: 2}))
+	must(t, l.SetWorker(Worker{Name: "a.example.com", UsualMemory: 6, UsualProcessors: 2}))
 	must(t, l.SetImage("x:1", "arm64", Image{"x@1", "app"}))
 	request := api.Request{Key: "one", Command: "make check", Name: "project"}
 	task, first, err := l.NewTask(request)
@@ -37,7 +37,7 @@ func TestRecordsOutliveTheProgram(t *testing.T) {
 	l, err = Open(path)
 	must(t, err)
 	defer l.Close()
-	if w, err := l.Workers(); err != nil || len(w) != 1 || w[0].Name != "a.example.com" || w[0].Memory != 6 {
+	if w, err := l.Workers(); err != nil || len(w) != 1 || w[0].Name != "a.example.com" || w[0].UsualMemory != 6 {
 		t.Errorf("workers: %+v, %v", w, err)
 	}
 	if i, err := l.Image("x:1", "arm64"); err != nil || i.User != "app" {
@@ -209,13 +209,13 @@ func TestSetMeasured(t *testing.T) {
 	l, err := Open(filepath.Join(t.TempDir(), "db"))
 	must(t, err)
 	defer l.Close()
-	w := Worker{Name: "a", Engine: "one", Labels: []string{"home"}, Speed: 1}
+	w := Worker{Name: "a", Engine: "one", Speed: 1, Said: Said{Labels: []string{"home"}}}
 	must(t, l.SetWorker(w))
 	w.Speed, w.MeasuredBy, w.Virtual = 2.5, "runner-2", 3<<30
 	must(t, l.SetMeasured(w))
 	must(t, l.SetMeasured(Worker{Name: "a", Engine: "another", Speed: 9}))
 	must(t, l.SetMeasured(Worker{Name: "b", Engine: "one", Speed: 9}))
-	if all, err := l.Workers(); err != nil || len(all) != 1 || all[0].Speed != 2.5 || all[0].MeasuredBy != "runner-2" || all[0].Virtual != 3<<30 || !slices.Equal(all[0].Labels, w.Labels) {
+	if all, err := l.Workers(); err != nil || len(all) != 1 || all[0].Speed != 2.5 || all[0].MeasuredBy != "runner-2" || all[0].Virtual != 3<<30 || !all[0].Said.Equal(w.Said) {
 		t.Errorf("the workers are %+v, %v", all, err)
 	}
 }

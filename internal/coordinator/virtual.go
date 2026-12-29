@@ -61,22 +61,22 @@ const (
 // because it has its own files and environments, and runs one step at a time. As long as no step has chosen
 // one, it is nothing but a name.
 func (c *Coordinator) machines(host *worker, memory int64) (all []*worker) {
-	if memory < leastForMachines {
+	if memory == 0 {
 		return nil
 	}
 	for n := 1; n <= maxSteps; n++ {
 		record := host.Worker
 		record.Name, record.Beside, record.Number = fmt.Sprintf("%s#%02d", host.Name, n), host.Name, n
-		record.Engine, record.Memory = "", memory-ownMemory
+		record.Engine, record.Virtual = "", memory
 		one := newWorker(c, record)
 		one.host, one.room = host, host.room
 		all = append(all, one)
 	}
-	host.room.mu.Lock()
-	host.room.memory = max(host.room.memory, memory) // containers can have only a part of what the Mac has
-	host.room.mu.Unlock()
 	return all
 }
+
+// virtual says whether a worker is a virtual machine to which its owner gives enough.
+func (w *worker) virtual() bool { return w.Number > 0 && w.memory()+ownMemory >= leastForMachines }
 
 // own is the memory that a worker takes beside its step.
 func (w *worker) own() int64 {
@@ -124,7 +124,7 @@ func (w *worker) open(ctx context.Context) (*link, error) {
 		return nil, err
 	}
 	w.turn = strings.ToLower(rand.Text())
-	m, err := v.Start(ctx, w.Number, w.turn, w.Processors, w.Memory+ownMemory+spareMemory)
+	m, err := v.Start(ctx, w.Number, w.turn, w.processors(), w.memory()+ownMemory+spareMemory)
 	if err != nil {
 		return nil, errors.Join(err, v.Close())
 	}
@@ -305,12 +305,9 @@ func (t *task) disk(host *worker) (runner.File, error) {
 }
 
 // withoutMachines says why no worker runs steps that start containers.
-func withoutMachines(workers []*worker) error {
+func withoutMachines(hosts []*worker) error {
 	var names []string
-	for _, w := range workers {
-		if w.Beside != "" {
-			continue
-		}
+	for _, w := range hosts {
 		if names = append(names, w.Name); !w.isMeasured() {
 			names[len(names)-1] += ", which does not answer"
 		}

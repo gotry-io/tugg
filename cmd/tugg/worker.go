@@ -21,8 +21,8 @@ import (
 
 	"github.com/gotry-io/tugg/internal/api"
 	"github.com/gotry-io/tugg/internal/client"
+	"github.com/gotry-io/tugg/internal/config"
 	"github.com/gotry-io/tugg/internal/engine"
-	"github.com/gotry-io/tugg/internal/project"
 	"github.com/gotry-io/tugg/internal/ssh"
 )
 
@@ -31,7 +31,8 @@ const again = 2 * time.Second // between two pictures with --watch
 // A picture is what tugg knows at one moment.
 type picture struct {
 	Workers []api.Worker `json:"workers"`
-	Tasks   []api.Task   `json:"tasks,omitempty"` // the oldest first
+	Tasks   []api.Task   `json:"tasks,omitempty"`          // the oldest first
+	Config  string       `json:"config_problem,omitempty"` // for people
 }
 
 // status shows the workers, their steps, and the tasks.
@@ -82,6 +83,9 @@ func (c *command) show(ctx context.Context, args []string, tasks bool) error {
 }
 
 func look(ctx context.Context, from *client.Client, tasks bool) (p picture, err error) {
+	if p.Config, err = from.ConfigProblem(ctx); err != nil {
+		return p, err
+	}
 	if p.Workers, err = from.Workers(ctx, true); err != nil || !tasks {
 		return p, err
 	}
@@ -101,6 +105,9 @@ func (p picture) write(out io.Writer) {
 		fmt.Fprintln(out, "There is no worker. Add one with: tugg worker add <address>, or this computer with: tugg worker add local")
 	} else {
 		writeWorkers(out, p.Workers)
+	}
+	if p.Config != "" {
+		fmt.Fprintln(out, p.Config)
 	}
 	if len(p.Tasks) == 0 {
 		return
@@ -221,7 +228,7 @@ func gigabytes(n int64) float64 { return float64(n) / (1 << 30) }
 
 func (c *command) worker(ctx context.Context, args []string) error {
 	const how = `tugg worker list, or
-  tugg worker add <address> [--name <name>] [--label <label>] [--memory 8GB] [--cpus 6] [--macos [4]], or
+  tugg worker add <address> [--name <name>] [--macos [4]], or
   tugg worker remove <name> [--lost]`
 	if len(args) == 0 {
 		return mistake(how)
@@ -239,11 +246,20 @@ func (c *command) worker(ctx context.Context, args []string) error {
 		if w.Address == "" {
 			return mistake("which machine?\n  " + how)
 		}
-		add := func() (api.Worker, error) {
+		before, err := from.Workers(ctx, false)
+		if err != nil {
+			return help(err)
+		}
+		if w.Name == "" { // the one that it has already
+			w.Name = ssh.Host(w.Address)
+			if i := slices.IndexFunc(before, func(one api.Worker) bool { return one.Address == w.Address }); i >= 0 {
+				w.Name = before[i].Name
+			}
+		}
+		add := func() (added api.Worker, err error) {
 			if accounts > 0 {
-				var err error
 				if w.Accounts, err = c.accounts(ctx, w.Address, accounts); err != nil {
-					return w, err
+					return added, err
 				}
 			}
 			return from.AddWorker(ctx, w)
@@ -264,6 +280,15 @@ func (c *command) worker(ctx context.Context, args []string) error {
 			return help(err)
 		}
 		writeWorkers(c.out, []api.Worker{added})
+		if i := slices.IndexFunc(before, func(one api.Worker) bool { return one.Name == added.Name }); i >= 0 {
+			if all := changes(before[i], added); len(all) > 0 {
+				fmt.Fprintf(c.out, "%s was a worker already. Changed: %s.\n", added.Name, strings.Join(all, ", "))
+			} else {
+				fmt.Fprintf(c.out, "%s was a worker already, and nothing has changed.\n", added.Name)
+			}
+		} else {
+			fmt.Fprintf(c.out, "How much of it tugg may use can be changed in %s\n", filepath.Join(c.dir, config.FileName))
+		}
 		return nil
 	case "remove":
 		at := slices.Index(rest, "--lost")
@@ -333,9 +358,27 @@ func (c *command) introduce(ctx context.Context, address string) (bool, error) {
 	return true, nil
 }
 
+// changes says what is different about a worker that was added again.
+func changes(before, now api.Worker) (all []string) {
+	for _, one := range []struct {
+		what string
+		of   func(api.Worker) string
+	}{
+		{"what it runs", runs},
+		{"processors", func(w api.Worker) string { return strconv.Itoa(w.Processors) }},
+		{"memory", func(w api.Worker) string { return fmt.Sprintf("%.1f GB", gigabytes(w.Memory)) }},
+		{"steps at once on macOS", func(w api.Worker) string { return strconv.Itoa(len(w.Accounts)) }},
+	} {
+		if was, is := one.of(before), one.of(now); was != is {
+			all = append(all, fmt.Sprintf("%s from %s to %s", one.what, was, is))
+		}
+	}
+	return all
+}
+
 // newWorker reads what tugg worker add is given: the worker, and how many accounts for macOS it is
 // to have.
-func newWorker(args []string) (w api.Worker, accounts int, err error) {
+func newWorker(args []string) (w api.NewWorker, accounts int, err error) {
 	for len(args) > 0 {
 		one := args[0]
 		args = args[1:]
@@ -360,30 +403,13 @@ func newWorker(args []string) (w api.Worker, accounts int, err error) {
 		switch name {
 		case "--name":
 			w.Name = value
-		case "--label":
-			w.Labels = append(w.Labels, strings.Split(value, ",")...)
-		case "--memory":
-			var size project.Size
-			if err := size.UnmarshalText([]byte(value)); err != nil {
-				return w, 0, err
-			}
-			w.Memory = int64(size)
-		case "--cpus":
-			n, err := strconv.Atoi(value)
-			if err != nil || n < 1 {
-				return w, 0, mistake(value + " is not a number of processors")
-			}
-			w.Processors = n
 		case "--macos":
 			if accounts, err = strconv.Atoi(value); err != nil || accounts < 1 || accounts > mostAccounts {
 				return w, 0, mistake(fmt.Sprintf("--macos is the number of steps that run on macOS at once, from 1 to %d, not %s", mostAccounts, value))
 			}
 		default:
-			return w, 0, mistake("the options are --name, --label, --memory, --cpus and --macos, not " + name)
+			return w, 0, mistake("the options are --name and --macos, not " + name + ". How much tugg may use there, and the worker's labels, are in ~/.tugg/" + config.FileName)
 		}
-	}
-	if w.Name == "" {
-		w.Name = ssh.Host(w.Address)
 	}
 	return w, accounts, nil
 }

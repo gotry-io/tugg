@@ -82,7 +82,7 @@ A command runs in the directory in which you typed it. An unknown key is an erro
 | `tugg log <task>` | The log, followed while the task runs |
 | `tugg fetch <task> <directory>` | Brings its outputs into a new directory |
 | `tugg cancel <task>` | Ends a task |
-| `tugg worker add <address>` | Adds a machine, or sets everything of it anew |
+| `tugg worker add <address>` | [Adds a machine](#adding-a-worker), or looks at it anew |
 | `tugg worker list` | The workers, and the steps on them |
 | `tugg worker remove <name>` | Removes everything of tugg from it |
 | `tugg upgrade` | [Gets the latest version](release.md#installing) and starts the coordinator with it |
@@ -116,14 +116,41 @@ What the settings of `ssh` say about a name, such as a port or a key, holds for 
 | Option | Meaning | Without it |
 |---|---|---|
 | `--name nas` | What the worker is called | The host in the address |
-| `--label fast` | A [label](assignment.md#labels); several are separated by commas | None |
-| `--memory 8GB`, `--cpus 6` | What tugg may use | [Most of it](assignment.md#side-by-side-on-one-machine) |
-| `--macos` | Four steps can run on macOS at once, on a Mac; `--macos 2` makes it two. Each has [an account of its own](macos.md#what-a-worker-offers), which tugg makes there with your consent | None |
+| `--macos` | Four steps can run on macOS at once, on a Mac; `--macos 2` makes it two. Each has [an account of its own](macos.md#what-a-worker-offers), which tugg makes there with your consent | None. A worker keeps those that it has |
 
 The coordinator connects again by itself after each interruption, so it cannot answer questions. When ssh asks for a password, or whether an unknown machine is the right one, `tugg worker add` offers to run `ssh-copy-id` in your terminal, which puts your public key there. You answer ssh itself, and tugg does not see the password. If you have no key, `ssh-keygen` makes one first. Without a terminal, tugg only says what is wrong. The same machine cannot be added twice under two names.
+
+**The same command looks at a worker anew,** for example when it has Docker or more memory by now. It says what has changed, and keeps the environments and caches there. While a step runs there, it has to wait.
 
 `tugg worker remove` needs the machine to answer, since it deletes there what tugg has placed. For one that will never answer again there is `--lost`: nothing is deleted there, and its steps count as interrupted. If it comes back all the same, adding it deletes what was left.
 
 `tugg uninstall` shows what it will remove and asks. Tasks that have not ended are canceled. If a worker does not answer, nothing on this computer is deleted, so that nothing is forgotten.
 
 A worker that does not answer is not replaced by the computer you work on. The task waits, and tugg says since when the worker has not answered.
+
+### What tugg may use
+
+tugg takes [most of a machine](assignment.md#side-by-side-on-one-machine), and other programs come first. To give it less or more, write that into `~/.tugg/config.toml` on the computer of the coordinator:
+
+```toml
+[worker.nas]
+memory = "6GB"
+cpus = 3
+labels = ["home"]
+
+[worker."mac.example.com"]   # a name with dots needs the quotes
+memory = "12GB"
+```
+
+| Key | Meaning | Without it |
+|---|---|---|
+| `memory` | What all steps there can have together, 256 MB at least | Three quarters of what there is |
+| `cpus` | How many processors all steps there can have together | All but one |
+| `labels` | [Labels](assignment.md#labels) that a command can ask for | None |
+
+- **The next command goes by it.** Nothing has to be started again or added again. What waits already goes by it a moment later.
+- **What runs goes on.** A step keeps the memory that it has declared or uses, and its processors. [What it was lent](assignment.md#memory-is-lent) beyond that goes back, and the next step waits until there is room.
+- **Without the line,** it is the usual again.
+- **A mistake is said, not guessed at.** While the file cannot be read, has an unknown key, or gives more than the machine has, each new command ends with 125 and says what is wrong. `tugg status` says it too. What was said last holds for all that runs or waits. A part for a name that is no worker does no harm, so it can be written before the worker is added; `tugg status` mentions it.
+
+What a command needs is in the project's `tugg.toml`, and what a machine gives is here, because all projects share the machine ([ADR 0010](../adr/0010-the-owner-writes-the-limits-into-a-file.md)).

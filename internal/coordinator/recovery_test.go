@@ -277,7 +277,7 @@ func TestTheEnvironmentIsMadeDuringARestart(t *testing.T) {
 			one := h.add(t, "one", 8, 16)
 			c := h.open(t, dir)
 			defer func() { c.Close() }()
-			added(t, c, api.Worker{Name: "one", Address: "one"})
+			added(t, c, api.NewWorker{Name: "one", Address: "one"})
 			give := func(key string) int64 {
 				t.Helper()
 				r := ask(key)

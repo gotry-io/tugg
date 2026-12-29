@@ -37,7 +37,7 @@ func TestAtRandom(t *testing.T) {
 	p := newPlaceOn(t, "worker.example.com", commands, env...)
 	p.write("work.sh", workScript)
 	if n, err := strconv.Atoi(strings.Join(askDocker("info", "--format", "{{.NCPU}}"), "")); err == nil && n > 4 {
-		p.expect(0, nil, "worker", "add", "worker.example.com", "--memory", "1GB", "--cpus", strconv.Itoa(n-2))
+		p.say("worker.example.com", `memory = "1GB"`, "cpus = "+strconv.Itoa(n-2))
 	}
 	p.expect(0, nil, "true") // makes the environment
 	h := &harm{place: p, pids: pids, chance: chance, hurt: map[int64]bool{}, times: map[string]int{}}

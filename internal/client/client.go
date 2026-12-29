@@ -368,8 +368,16 @@ func (c *Client) Workers(ctx context.Context, now bool) (all []api.Worker, err e
 	return all, err
 }
 
-// AddWorker adds one, or sets everything of it anew.
-func (c *Client) AddWorker(ctx context.Context, w api.Worker) (added api.Worker, err error) {
+// ConfigProblem says what is wrong with the file in which the owner says how much of each machine tugg may
+// use, if anything is.
+func (c *Client) ConfigProblem(ctx context.Context) (string, error) {
+	var config api.Config
+	err := c.ask(ctx, http.MethodGet, api.PathConfig, nil, &config)
+	return config.Problem, err
+}
+
+// AddWorker adds one, or looks at it anew.
+func (c *Client) AddWorker(ctx context.Context, w api.NewWorker) (added api.Worker, err error) {
 	err = c.ask(ctx, http.MethodPost, api.PathWorkers, w, &added)
 	return added, err
 }

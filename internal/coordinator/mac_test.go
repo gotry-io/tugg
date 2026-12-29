@@ -42,7 +42,8 @@ func TestAMacWithAccounts(t *testing.T) {
 	mac, first, second := h.add(t, "mac", 8, 16), h.addAccount(t, "tugg@mac"), h.addAccount(t, "tugg2@mac")
 	c := h.open(t, dir)
 	defer func() { c.Close() }()
-	asked := api.Worker{Name: "mac", Address: "mac", Labels: []string{"home"}, Memory: 7 << 29, Accounts: []string{"tugg@mac", "tugg2@mac"}}
+	say(t, dir, "[worker.mac]\nmemory = \"3.5GB\"\nlabels = [\"home\"]")
+	asked := api.NewWorker{Name: "mac", Address: "mac", Accounts: []string{"tugg@mac", "tugg2@mac"}}
 	w := added(t, c, asked)
 	if w.Name != "mac" || w.Address != "mac" || w.NoContainers || !slices.Equal(w.Accounts, asked.Accounts) || !slices.Equal(w.Images, first.is.Images) || w.Memory != 7<<29 {
 		t.Errorf("it was added as %+v", w)
@@ -144,6 +145,43 @@ func TestAMacWithAccounts(t *testing.T) {
 	}
 }
 
+// A Mac that is added again keeps its accounts. What its owner says holds for all of it, and without a word
+// about that, it is the usual part of the whole Mac.
+func TestAMacIsAddedAgain(t *testing.T) {
+	t.Parallel()
+	const gb = 1 << 30
+	h := house{}
+	h.add(t, "mac", 8, 8) // its Docker has a part
+	for _, one := range []string{"tugg@mac", "tugg2@mac"} {
+		h.addAccount(t, one)
+	}
+	dir := t.TempDir()
+	c := h.open(t, dir)
+	defer c.Close()
+	both := []string{"tugg@mac", "tugg2@mac"}
+	for _, step := range []struct {
+		accounts   []string
+		says       string
+		memory     int64
+		containers int64 // of which they can have so much
+		has        []string
+	}{
+		{nil, "", 6 * gb, 6 * gb, nil},
+		{both, "", 12 * gb, 6 * gb, both},
+		{nil, "", 12 * gb, 6 * gb, both},
+		{nil, "10GB", 10 * gb, 6 * gb, both},
+		{both[:1], "5GB", 5 * gb, 5 * gb, both[:1]},
+	} {
+		if step.says != "" {
+			say(t, dir, "[worker.mac]\nmemory = \""+step.says+"\"")
+		}
+		w := added(t, c, api.NewWorker{Name: "mac", Address: "mac", Accounts: step.accounts})
+		if w.Memory != step.memory || c.worker("mac").memory() != step.containers || !slices.Equal(w.Accounts, step.has) || w.NoContainers {
+			t.Errorf("with %+v, it is %+v, and containers have %s", step, w, megabytes(c.worker("mac").memory()))
+		}
+	}
+}
+
 // Steps on a Mac and its containers take their memory from one room, in the order in which they came.
 // One that waits for an account keeps no container waiting.
 func TestTheRoomOfAMac(t *testing.T) {
@@ -166,10 +204,11 @@ func TestTheRoomOfAMac(t *testing.T) {
 		"on macOS, a container before it":      {1, "c", "m", false},
 		"on macOS, without a free account":     {2, "", "m", false},
 	} {
-		mac := newWorker(c, ledger.Worker{Name: "mac", Processors: 8, Memory: 16 * gb})
-		accounts := []*worker{newWorker(c, ledger.Worker{Name: "mac/tugg", Beside: "mac", System: engine.MacOS, Processors: 8, Memory: 16 * gb}), newWorker(c, ledger.Worker{Name: "mac/tugg2", Beside: "mac", System: engine.MacOS, Processors: 8, Memory: 16 * gb})}
+		mac := newWorker(c, ledger.Worker{Name: "mac", UsualProcessors: 8, UsualMemory: 16 * gb})
+		accounts := []*worker{newWorker(c, ledger.Worker{Name: "mac/tugg", Beside: "mac", System: engine.MacOS, UsualProcessors: 8, UsualMemory: 16 * gb}), newWorker(c, ledger.Worker{Name: "mac/tugg2", Beside: "mac", System: engine.MacOS, UsualProcessors: 8, UsualMemory: 16 * gb})}
 		for i, w := range accounts {
 			w.share(mac)
+			give([]*worker{mac, accounts[0], accounts[1]}, ledger.Said{})
 			if i < one.busy {
 				w.room.occupy(&claim{wants: w}, need{memory: gb}, time.Hour, gb, false)
 			}
@@ -212,7 +251,7 @@ func TestAMacWithoutDocker(t *testing.T) {
 	mac.bare = true
 	c := h.open(t, dir)
 	defer func() { c.Close() }()
-	asked := api.Worker{Name: "mac", Address: "mac"}
+	asked := api.NewWorker{Name: "mac", Address: "mac"}
 	if _, err := c.AddWorker(t.Context(), asked); err == nil || !strings.Contains(err.Error(), "no Docker") {
 		t.Errorf("one that runs nothing was added: %v", err)
 	}
@@ -236,6 +275,9 @@ func TestAMacWithoutDocker(t *testing.T) {
 	}
 	if err := c.RemoveWorker(t.Context(), "mac/tugg", false); err == nil {
 		t.Error("an account was removed as if it were a worker")
+	}
+	if err := c.RemoveWorker(t.Context(), "mac", false); err != nil {
+		t.Error(err)
 	}
 	asked.Accounts = nil
 	added(t, c, asked)
@@ -276,7 +318,7 @@ func TestAStepThatBeginsAgainKeepsItsPlace(t *testing.T) {
 		c := h.open(t, t.TempDir())
 		defer c.Close()
 		defer again()
-		added(t, c, api.Worker{Name: "mac", Address: "mac", Accounts: []string{"tugg@mac"}})
+		added(t, c, api.NewWorker{Name: "mac", Address: "mac", Accounts: []string{"tugg@mac"}})
 		one := submitFor(t, c, "1", engine.MacOS, "macos")
 		eventually(t, "the environment has disappeared", lost(account))
 		two := submitFor(t, c, "2", engine.MacOS, "macos")
@@ -300,7 +342,7 @@ func TestAStepThatBeginsAgainKeepsItsPlace(t *testing.T) {
 		c := h.open(t, t.TempDir())
 		defer c.Close()
 		defer again()
-		added(t, c, api.Worker{Name: "mac", Address: "mac"})
+		added(t, c, api.NewWorker{Name: "mac", Address: "mac"})
 		one := submitWith(t, c, "1", api.Settings{})
 		eventually(t, "the environment has disappeared", lost(first))
 		two := submitWith(t, c, "2", api.Settings{})

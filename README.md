@@ -64,7 +64,7 @@ files = ["pyproject.toml", "uv.lock"]     # made again when one of these changes
 **4. If a command needs a Mac,** such as one that uses Xcode, it runs on the Mac itself, in the sandbox of macOS and under an account that cannot read your files:
 
 ```bash
-tugg worker add laptop --macos   # makes accounts for that, and shows how before it does
+tugg worker add laptop --macos   # makes accounts for that, once you agree
 ```
 
 ```toml
@@ -80,6 +80,15 @@ xcode = "27.2"
 ```toml
 [environment]
 containers = true
+```
+
+**6. If tugg takes too much of a machine,** or could take more, say so in `~/.tugg/config.toml`. The next command goes by it. Without that, tugg takes three quarters of the memory and all processors but one:
+
+```toml
+[worker.laptop]
+memory = "6GB"
+cpus = 4
+labels = ["fast"]   # for commands that ask for it with --on fast
 ```
 
 **Further commands:**

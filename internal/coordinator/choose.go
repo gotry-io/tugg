@@ -212,14 +212,14 @@ func waitingFor(w *worker) string { return fmt.Sprintf("Waiting for other steps 
 // gives to tugg. Processors that are always busy do not keep a step waiting for good, because it
 // only gets slower. Without memory, it would harm the others.
 func taken(now load.Load, n need, w *worker, waited time.Duration) bool {
-	return now.Processors > 0 && now.Idle < n.wants(w.Worker)/4 && waited < busyPatience ||
-		now.Available > 0 && now.Available < min(n.memory, w.Memory)+w.own()
+	return now.Processors > 0 && now.Idle < n.wants(w)/4 && waited < busyPatience ||
+		now.Available > 0 && now.Available < min(n.memory, w.memory())+w.own()
 }
 
 // wants is how many processors a step can keep busy on a worker.
-func (n need) wants(w ledger.Worker) float64 {
-	if n.processors == 0 || n.processors > w.Processors {
-		return float64(w.Processors)
+func (n need) wants(w *worker) float64 {
+	if all := w.processors(); n.processors == 0 || n.processors > all {
+		return float64(all)
 	}
 	return float64(n.processors)
 }
@@ -232,17 +232,18 @@ func (t *task) options() ([]option, error) {
 		return nil, unable{errors.New("there is no worker; add one with: tugg worker add")}
 	}
 	if r.Step.Containers {
-		isVirtual := func(w *worker) bool { return w.Number > 0 }
-		if !slices.ContainsFunc(workers, isVirtual) { // since an upgrade, perhaps nobody has asked them
+		if !slices.ContainsFunc(workers, (*worker).virtual) { // since an upgrade, perhaps nobody has asked them
 			t.c.examine(t.ctx)
 			workers = t.c.list()
 		}
-		if !slices.ContainsFunc(workers, isVirtual) {
-			return nil, withoutMachines(workers)
+		if !slices.ContainsFunc(workers, (*worker).virtual) {
+			return nil, withoutMachines(t.c.hosts())
 		}
 	}
 	onMac := r.Environment.System == engine.MacOS
-	if workers = slices.DeleteFunc(workers, func(w *worker) bool { return w.OnMac() != onMac || w.Number > 0 != r.Step.Containers }); len(workers) == 0 {
+	if workers = slices.DeleteFunc(workers, func(w *worker) bool {
+		return w.OnMac() != onMac || w.Number > 0 != r.Step.Containers || w.Number > 0 && !w.virtual()
+	}); len(workers) == 0 {
 		if onMac {
 			return nil, unable{errors.New("no worker is a Mac that runs steps on itself; make one with: tugg worker add <address of the Mac> --macos")}
 		}
@@ -251,10 +252,10 @@ func (t *task) options() ([]option, error) {
 	var fit []*worker
 	var there []string
 	for _, w := range workers {
-		if !slices.ContainsFunc(r.Settings.On, func(label string) bool { return !slices.Contains(labels(w.Worker), label) }) {
+		if !slices.ContainsFunc(r.Settings.On, func(label string) bool { return !slices.Contains(w.labels(), label) }) {
 			fit = append(fit, w)
 		}
-		if one := fmt.Sprintf("%s (%s)", labels(w.Worker)[0], strings.Join(labels(w.Worker)[1:], ", ")); !slices.Contains(there, one) {
+		if one := fmt.Sprintf("%s (%s)", w.labels()[0], strings.Join(w.labels()[1:], ", ")); !slices.Contains(there, one) {
 			there = append(there, one)
 		}
 	}
@@ -264,9 +265,9 @@ func (t *task) options() ([]option, error) {
 	if fit = slices.DeleteFunc(fit, func(w *worker) bool { return t.unfit[w.Machine()] != nil }); len(fit) == 0 {
 		return nil, unable{errors.Join(slices.Collect(maps.Values(t.unfit))...)}
 	}
-	largest := slices.MaxFunc(fit, func(a, b *worker) int { return cmp.Compare(a.Memory, b.Memory) })
-	if r.Settings.Memory > largest.Memory {
-		return nil, unable{fmt.Errorf("it needs %s of memory, and %s can give it %s", megabytes(r.Settings.Memory), largest.Machine(), megabytes(largest.Memory))}
+	largest := slices.MaxFunc(fit, func(a, b *worker) int { return cmp.Compare(a.memory(), b.memory()) })
+	if most := largest.memory(); r.Settings.Memory > most {
+		return nil, unable{fmt.Errorf("it needs %s of memory, and %s can give it %s", megabytes(r.Settings.Memory), largest.Machine(), megabytes(most))}
 	}
 	var strongest float64
 	for _, w := range fit {
@@ -280,7 +281,7 @@ func (t *task) options() ([]option, error) {
 		}
 		o := option{w: w, need: expect(runs, r.Settings), warm: warm}
 		// One that is too small is left out, if there is one that is not.
-		if o.need.memory > w.Memory && largest.Memory > w.Memory {
+		if o.need.memory > w.memory() && largest.memory() > w.memory() {
 			continue
 		}
 		var known bool
@@ -288,7 +289,7 @@ func (t *task) options() ([]option, error) {
 			return nil, err
 		}
 		if !known {
-			o.effort = effort{work: usualRun.Seconds() * strongest, processors: need{processors: r.Settings.CPUs}.wants(w.Worker)}
+			o.effort = effort{work: usualRun.Seconds() * strongest, processors: need{processors: r.Settings.CPUs}.wants(w)}
 			o.guessed = true
 		}
 		if o.prepare, err = t.preparing(w); err != nil {
@@ -306,8 +307,8 @@ func (t *task) options() ([]option, error) {
 
 // labels are what a task can ask for: the worker's name, its architecture, and what its owner
 // has given to it.
-func labels(w ledger.Worker) []string {
-	return append([]string{w.Machine(), w.Architecture}, w.Labels...)
+func (w *worker) labels() []string {
+	return append([]string{w.Machine(), w.Architecture}, w.room.given.Load().Labels...)
 }
 
 // measured returns earlier runs of a step: those on this worker, or if there are none, those on
@@ -382,7 +383,7 @@ func middle[T cmp.Ordered](all []T) T {
 // makes it up to four times as long, since they do not go on for ever. Differences below a second
 // are no reason to prefer one worker.
 func (e effort) on(w *worker, now load.Load) time.Duration {
-	n := min(e.processors, float64(w.Processors))
+	n := min(e.processors, float64(w.processors()))
 	if now.Processors > 0 {
 		n = min(n, max(now.Idle, n/4))
 	}

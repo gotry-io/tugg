@@ -10,6 +10,8 @@ import (
 	"io"
 	"maps"
 	"net"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -17,6 +19,7 @@ import (
 	"time"
 
 	"github.com/gotry-io/tugg/internal/api"
+	"github.com/gotry-io/tugg/internal/config"
 	"github.com/gotry-io/tugg/internal/engine"
 	"github.com/gotry-io/tugg/internal/ledger"
 	"github.com/gotry-io/tugg/internal/load"
@@ -344,13 +347,21 @@ func waitsFor(c *Coordinator, id int64) string {
 	return task.Waits
 }
 
-func added(t *testing.T, c *Coordinator, w api.Worker) api.Worker {
+func added(t *testing.T, c *Coordinator, w api.NewWorker) api.Worker {
 	t.Helper()
-	w, err := c.AddWorker(t.Context(), w)
+	is, err := c.AddWorker(t.Context(), w)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return w
+	return is
+}
+
+// say writes what the owner says about the workers.
+func say(t *testing.T, dir, text string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, config.FileName), []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestTasksOnSeveralWorkers(t *testing.T) {
@@ -359,8 +370,9 @@ func TestTasksOnSeveralWorkers(t *testing.T) {
 	small, large := h.add(t, "small", 4, 8), h.add(t, "large", 8, 16)
 	c := h.open(t, dir)
 	defer func() { c.Close() }()
-	added(t, c, api.Worker{Name: "small", Address: "small"})
-	added(t, c, api.Worker{Name: "large", Address: "large", Labels: []string{"fast"}})
+	added(t, c, api.NewWorker{Name: "small", Address: "small"})
+	say(t, dir, "[worker.large]\nlabels = [\"fast\"]")
+	added(t, c, api.NewWorker{Name: "large", Address: "large"})
 
 	// Two fit on the large one, one on the small one, and the fourth waits.
 	need := api.Settings{Memory: 5 << 30, CPUs: 3}
@@ -424,7 +436,7 @@ func TestStoppingRemovesNoWorker(t *testing.T) {
 	h := house{}
 	h.add(t, "one", 8, 16)
 	c := h.open(t, t.TempDir())
-	added(t, c, api.Worker{Name: "one", Address: "one"})
+	added(t, c, api.NewWorker{Name: "one", Address: "one"})
 	w := c.worker("one")
 	if err := c.Close(); err != nil {
 		t.Fatal(err)
@@ -442,10 +454,10 @@ func TestStoppingMakesNoRoom(t *testing.T) {
 	h.add(t, "one", 8, 16)
 	c := h.open(t, t.TempDir())
 	defer c.Close()
-	added(t, c, api.Worker{Name: "one", Address: "one"})
+	added(t, c, api.NewWorker{Name: "one", Address: "one"})
 	w := c.worker("one")
 	first, second := &claim{wants: w}, &task{c: c, ctx: t.Context(), request: ask("a")} // which is not told
-	all := need{memory: w.Memory, processors: 1}
+	all := need{memory: w.memory(), processors: 1}
 	if err := w.room.claim(t.Context(), first, all, time.Minute, func() {}); err != nil {
 		t.Fatal(err)
 	}
@@ -465,7 +477,7 @@ func TestMemoryIsLent(t *testing.T) {
 	one := h.add(t, "one", 8, 16)
 	c := h.open(t, dir)
 	defer func() { c.Close() }()
-	added(t, c, api.Worker{Name: "one", Address: "one"})
+	added(t, c, api.NewWorker{Name: "one", Address: "one"})
 	// limits are those of the steps that run, by their number, in GB.
 	limits := func() map[int]float64 {
 		one.mu.Lock()
@@ -542,8 +554,8 @@ func TestAWorkerThatIsBusyOrAway(t *testing.T) {
 	one, other := h.add(t, "one", 8, 16), h.add(t, "other", 8, 16)
 	c := h.open(t, t.TempDir())
 	defer func() { c.Close() }()
-	added(t, c, api.Worker{Name: "one", Address: "one"})
-	added(t, c, api.Worker{Name: "other", Address: "other"})
+	added(t, c, api.NewWorker{Name: "one", Address: "one"})
+	added(t, c, api.NewWorker{Name: "other", Address: "other"})
 	small := api.Settings{Memory: 1 << 30, CPUs: 2}
 
 	// Nobody has looked at them for a while, and meanwhile one has become busy and the other has gone.
@@ -608,7 +620,7 @@ func TestAWorkerThatIsLost(t *testing.T) {
 	one, other := h.add(t, "one", 8, 16), h.add(t, "other", 8, 16)
 	c := h.open(t, t.TempDir())
 	defer func() { c.Close() }()
-	added(t, c, api.Worker{Name: "one", Address: "one"})
+	added(t, c, api.NewWorker{Name: "one", Address: "one"})
 	need := api.Settings{Memory: 4 << 30, CPUs: 2}
 	unknown := submit(t, c, "a", need)
 	need.Repeatable = true
@@ -617,7 +629,7 @@ func TestAWorkerThatIsLost(t *testing.T) {
 	need.Memory = 5 << 30
 	waits := submit(t, c, "c", need)
 	eventually(t, "the third waits", func() bool { task, err := c.ledger.Task(waits); return err == nil && task.Waits != "" })
-	added(t, c, api.Worker{Name: "other", Address: "other"})
+	added(t, c, api.NewWorker{Name: "other", Address: "other"})
 	eventually(t, "the third runs on the new one", func() bool { return other.runs() == 1 })
 
 	if err := c.RemoveWorker(t.Context(), "one", false); err == nil || !strings.Contains(err.Error(), "runs a step") {
@@ -646,7 +658,7 @@ func TestAWorkerThatIsLost(t *testing.T) {
 	// It comes back all the same. What was left there goes when it is added again.
 	old := []engine.Item{{Kind: engine.KindVolume, ID: "cache-1"}, {Kind: engine.KindAttempt, ID: "a1", Running: true}}
 	one.set(func() { one.away, one.items, one.removed = nil, slices.Clone(old), nil })
-	added(t, c, api.Worker{Name: "one", Address: "one"})
+	added(t, c, api.NewWorker{Name: "one", Address: "one"})
 	if !slices.Equal(one.removed, []engine.Item{old[1], old[0]}) {
 		t.Errorf("what it removed is %+v", one.removed)
 	}
@@ -661,28 +673,32 @@ func TestAddWorker(t *testing.T) {
 	full.load.Available = 100 << 20
 	mac := h.add(t, "mac", 8, 16)
 	mac.load.Available = 0 // not known there
-	c := h.open(t, t.TempDir())
+	dir := t.TempDir()
+	c := h.open(t, dir)
 	defer c.Close()
 	one.load.Available = 10 << 30
-	w := added(t, c, api.Worker{Name: "one", Address: "one"})
+	w := added(t, c, api.NewWorker{Name: "one", Address: "one"})
 	if w.Processors != 7 || w.Memory != (10<<30)/10*9 || w.Speed != 50.5 || w.Architecture != "arm64" || w.HasMemory != 16<<30 {
 		t.Errorf("it was added as %+v", w)
 	}
-	if w := added(t, c, api.Worker{Name: "mac", Address: "mac"}); w.Memory != 12<<30 {
+	if w := added(t, c, api.NewWorker{Name: "mac", Address: "mac"}); w.Memory != 12<<30 {
 		t.Errorf("it was added as %+v", w)
 	}
 	for name, one := range map[string]struct {
-		w    api.Worker
-		says string
+		w     api.NewWorker
+		owner string
+		says  string
 	}{
-		"the same machine":       {api.Worker{Name: "other", Address: "same"}, "is the same machine as the worker one"},
-		"the same name":          {api.Worker{Name: "one", Address: "mac"}, "is the name of the worker at one"},
-		"more than there is":     {api.Worker{Name: "full", Address: "full", Memory: 9 << 30}, "8 GB"},
-		"without memory":         {api.Worker{Name: "full", Address: "full"}, "--memory"},
-		"no such machine":        {api.Worker{Name: "x", Address: "x"}, "no such machine"},
-		"a label that is a list": {api.Worker{Name: "full", Address: "full", Labels: []string{"a b"}}, `"a b"`},
-		"a name like an option":  {api.Worker{Name: "-x", Address: "full"}, `"-x"`},
+		"the same machine":        {api.NewWorker{Name: "other", Address: "same"}, "", "is the same machine as the worker one"},
+		"the same name":           {api.NewWorker{Name: "one", Address: "mac"}, "", "is the name of the worker at one"},
+		"more memory than it has": {api.NewWorker{Name: "full", Address: "full"}, "[worker.full]\nmemory = \"9GB\"", "4 processors and 8 GB"},
+		"more processors":         {api.NewWorker{Name: "full", Address: "full"}, "[worker.full]\ncpus = 5\nmemory = \"1GB\"", "4 processors and 8 GB"},
+		"without memory":          {api.NewWorker{Name: "full", Address: "full"}, "", config.FileName + " can say"},
+		"no such machine":         {api.NewWorker{Name: "x", Address: "x"}, "", "no such machine"},
+		"a config that is wrong":  {api.NewWorker{Name: "full", Address: "full"}, "x", config.FileName + ": toml: line 1"},
+		"a name like an option":   {api.NewWorker{Name: "-x", Address: "full"}, "", `"-x"`},
 	} {
+		say(t, dir, one.owner)
 		if _, err := c.AddWorker(t.Context(), one.w); err == nil || !strings.Contains(err.Error(), one.says) {
 			t.Errorf("%s: %v", name, err)
 		}
@@ -690,9 +706,14 @@ func TestAddWorker(t *testing.T) {
 	if left := c.list(); len(left) != 2 {
 		t.Errorf("there are %d workers", len(left))
 	}
-	// Added again, it has the new settings and no others.
-	if w := added(t, c, api.Worker{Name: "one", Address: "one", Labels: []string{"new"}, Processors: 3, Memory: 1 << 30}); w.Processors != 3 || !slices.Equal(w.Labels, []string{"new"}) {
-		t.Errorf("it was changed to %+v", w)
+	// What its owner says holds from the beginning, and what tugg uses without that is worked out anew each time.
+	say(t, dir, "[worker.full]\nmemory = \"1GB\"\ncpus = 4\nlabels = [\"new\", \"fast\"]")
+	if w := added(t, c, api.NewWorker{Name: "full", Address: "full"}); w.Processors != 4 || w.Memory != 1<<30 || !slices.Equal(w.Labels, []string{"new", "fast"}) {
+		t.Errorf("it was added as %+v", w)
+	}
+	one.set(func() { one.load.Available = 16 << 30 })
+	if w := added(t, c, api.NewWorker{Name: "one", Address: "one"}); w.Processors != 7 || w.Memory != 12<<30 || w.Labels != nil {
+		t.Errorf("it was added again as %+v", w)
 	}
 	if err := c.RemoveWorker(t.Context(), "one", false); err != nil {
 		t.Error(err)
@@ -708,7 +729,8 @@ func TestSpeedAfterAnUpgrade(t *testing.T) {
 	h, dir := house{}, t.TempDir()
 	one := h.add(t, "one", 8, 16)
 	c := h.open(t, dir)
-	added(t, c, api.Worker{Name: "one", Address: "one", Labels: []string{"home"}, Memory: 3 << 30})
+	say(t, dir, "[worker.one]\nlabels = [\"home\"]\nmemory = \"3GB\"")
+	added(t, c, api.NewWorker{Name: "one", Address: "one"})
 	is := func(program string, speed float64, measured int) {
 		t.Helper()
 		if err := c.Close(); err != nil {
@@ -786,7 +808,7 @@ func TestPick(t *testing.T) {
 		var options []option
 		for _, at := range slices.Sorted(maps.Keys(c1.all)) {
 			one := c1.all[at]
-			w := newWorker(c, ledger.Worker{Name: at, Processors: 8, Memory: 16 << 30})
+			w := newWorker(c, ledger.Worker{Name: at, UsualProcessors: 8, UsualMemory: 16 << 30})
 			w.load, w.unseen, w.looked = one.load, one.problem, time.Now()
 			if one.before > 0 {
 				w.looked = w.looked.Add(-c1.waited - one.before)
@@ -818,8 +840,8 @@ func TestOptions(t *testing.T) {
 	c := h.open(t, t.TempDir())
 	defer c.Close()
 	for _, w := range []ledger.Worker{
-		{Name: "fast", Speed: 100, Processors: 8, Memory: 16 << 30, Architecture: "arm64"},
-		{Name: "slow", Speed: 25, Processors: 2, Memory: 4 << 30, Architecture: "amd64", Labels: []string{"home"}},
+		{Name: "fast", Speed: 100, UsualProcessors: 8, UsualMemory: 16 << 30, Architecture: "arm64"},
+		{Name: "slow", Speed: 25, UsualProcessors: 2, UsualMemory: 4 << 30, Architecture: "amd64", Said: ledger.Said{Labels: []string{"home"}}},
 	} {
 		c.workers[w.Name] = newWorker(c, w)
 	}
@@ -899,11 +921,11 @@ func TestOptions(t *testing.T) {
 	}
 	// One that never ran does not go where it gets less than usual.
 	one.request.Command = "new"
-	c.workers["slow"].Memory = 1 << 29
+	give([]*worker{c.workers["slow"]}, ledger.Said{Memory: 1 << 29})
 	if o := get(); len(o) != 1 || o["fast"].w == nil {
 		t.Errorf("with a worker that has little memory: %+v", o)
 	}
-	c.workers["slow"].Memory = 4 << 30
+	give([]*worker{c.workers["slow"]}, ledger.Said{Labels: []string{"home"}})
 	one.request.Settings.On = []string{"home", "amd64"}
 	if o := get(); len(o) != 1 || o["slow"].w == nil {
 		t.Errorf("with labels: %+v", o)
@@ -927,7 +949,7 @@ func TestEffort(t *testing.T) {
 		took, processor time.Duration
 		network         bool
 	}
-	fast, slow := ledger.Worker{Name: "fast", Speed: 100, Processors: 8}, ledger.Worker{Name: "slow", Speed: 25, Processors: 2}
+	fast, slow := ledger.Worker{Name: "fast", Speed: 100, UsualProcessors: 8}, ledger.Worker{Name: "slow", Speed: 25, UsualProcessors: 2}
 	for name, c1 := range map[string]struct {
 		runs       []run
 		cpus       int
@@ -997,7 +1019,7 @@ func TestAWorkerThatIsTakenMeanwhile(t *testing.T) {
 	one := h.add(t, "one", 8, 16)
 	c := h.open(t, t.TempDir())
 	defer c.Close()
-	added(t, c, api.Worker{Name: "one", Address: "one"})
+	added(t, c, api.NewWorker{Name: "one", Address: "one"})
 	r := ask("a")
 	r.Environment.Install = []api.Install{{Run: "install"}}
 	record, err := c.Submit(r)
@@ -1041,7 +1063,7 @@ func TestAWorkerThatIsBusyMeanwhile(t *testing.T) {
 	one := h.add(t, "one", 8, 16)
 	c := h.open(t, t.TempDir())
 	defer c.Close()
-	added(t, c, api.Worker{Name: "one", Address: "one"})
+	added(t, c, api.NewWorker{Name: "one", Address: "one"})
 	r := ask("a")
 	r.Environment.Install = []api.Install{{Run: "install"}}
 	if _, err := c.Submit(r); err != nil {
@@ -1065,7 +1087,7 @@ func TestAnImageThatDisappears(t *testing.T) {
 		one.taken = times
 		c := h.open(t, t.TempDir())
 		defer c.Close()
-		added(t, c, api.Worker{Name: "one", Address: "one"})
+		added(t, c, api.NewWorker{Name: "one", Address: "one"})
 		r := ask("a")
 		r.Environment.Install = []api.Install{{Run: "install"}}
 		task, err := c.Submit(r)
@@ -1100,8 +1122,8 @@ func TestAWorkerWithoutTheImage(t *testing.T) {
 	c := h.open(t, t.TempDir())
 	c.pause = 10 * time.Millisecond
 	defer func() { c.Close() }()
-	added(t, c, api.Worker{Name: "one", Address: "one"})
-	added(t, c, api.Worker{Name: "other", Address: "other"})
+	added(t, c, api.NewWorker{Name: "one", Address: "one"})
+	added(t, c, api.NewWorker{Name: "other", Address: "other"})
 	for i, asked := range []int{quickTries, quickTries} { // the second time, it is known
 		id := submit(t, c, fmt.Sprint(i), api.Settings{})
 		eventually(t, "it runs on the other one", func() bool { return other.runs() == 1 })

@@ -137,7 +137,7 @@ exec "$@"`,
 
 func TestHowManyAccounts(t *testing.T) {
 	for line, want := range map[string]int{
-		"mac": 0, "mac --macos": usualAccounts, "--macos mac": usualAccounts, "mac --macos --memory 9GB": usualAccounts,
+		"mac": 0, "mac --macos": usualAccounts, "--macos mac": usualAccounts, "mac --macos --name x": usualAccounts,
 		"mac --macos 2": 2, "--macos 2 mac": 2, "mac --macos=3": 3,
 	} {
 		if w, n, err := newWorker(strings.Fields(line)); err != nil || n != want || w.Address != "mac" {

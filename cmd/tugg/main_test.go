@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/gotry-io/tugg/internal/api"
+	"github.com/gotry-io/tugg/internal/config"
 	"github.com/gotry-io/tugg/internal/ledger"
 	"github.com/gotry-io/tugg/internal/ssh"
 )
@@ -94,6 +95,7 @@ files = ["lock"]
 		t.Fatalf("%v: %s", err, text)
 	}
 	p.start()
+	p.say(worker, `memory = "1GB"`, "cpus = 2")
 	t.Cleanup(func() {
 		p.t = t
 		if _, err := os.Stat(p.dir); err != nil {
@@ -114,7 +116,7 @@ files = ["lock"]
 			}
 		}
 	})
-	if out, code := p.tugg("worker", "add", address, "--memory", "1GB", "--cpus", "2"); code != 0 {
+	if out, code := p.tugg("worker", "add", address); code != 0 {
 		t.Fatalf("adding a worker: %s", out)
 	}
 	return p
@@ -156,6 +158,15 @@ func (p *place) write(name, text string) {
 	p.t.Helper()
 	full := filepath.Join(p.project, name)
 	if err := errors.Join(os.MkdirAll(filepath.Dir(full), 0o755), os.WriteFile(full, []byte(text), 0o644)); err != nil {
+		p.t.Fatal(err)
+	}
+}
+
+// say writes what the owner says about a worker.
+func (p *place) say(worker string, lines ...string) {
+	p.t.Helper()
+	text := "[worker.\"" + worker + "\"]\n" + strings.Join(lines, "\n")
+	if err := os.WriteFile(filepath.Join(p.dir, config.FileName), []byte(text), 0o600); err != nil {
 		p.t.Fatal(err)
 	}
 }
@@ -499,7 +510,7 @@ func TestMemoryIsLent(t *testing.T) {
 		commands += "[command.\"" + one + "\"]\nmemory = \"64MB\"\n"
 	}
 	p := newPlace(t, commands)
-	p.expect(0, nil, "worker", "add", "local", "--memory", "1GB", "--cpus", "3")
+	p.say("local", `memory = "1GB"`, "cpus = 3")
 	p.write("sees", "cat /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory/memory.limit_in_bytes 2>/dev/null; true")
 	p.expect(0, []string{"67108864\n"}, "sh", "sees")
 	if out := p.expect(0, nil, "sh", "./sees"); regexp.MustCompile(`(?m)^\d+$`).MatchString(out) {
@@ -556,12 +567,18 @@ func TestMemoryIsLent(t *testing.T) {
 func TestLabelsAndStatus(t *testing.T) {
 	t.Parallel()
 	p := newPlace(t, "[command.\"echo there\"]\non = [\"fast\"]\n")
-	p.expect(0, []string{"home fast", "local"}, "worker", "add", "local", "--label", "home,fast", "--cpus", "2", "--memory", "1GB")
+	p.say("local", `memory = "1GB"`, "cpus = 1", `labels = ["home", "fast"]`)
+	p.expect(0, []string{"home fast", "0 of 1", "local was a worker already, and nothing has changed."}, "worker", "add", "local")
+	p.say("local", `memory = "1GB"`, "cpus = 2", `labels = ["home", "a b"]`)
+	p.expect(0, []string{"home fast", "0 of 1", filepath.Join(p.dir, config.FileName) + `: the worker local: "a b" cannot be the name or a label`}, "worker", "list")
+	p.expect(unfinished, []string{`the worker local: "a b" cannot be`}, "echo", "there")
+	p.say("local", `memory = "1GB"`, "cpus = 2", `labels = ["home", "fast"]`)
+	p.expect(0, []string{"home fast", "0 of 2"}, "status")
 	p.expect(0, []string{"there"}, "echo", "there")
 	p.expect(0, []string{"here"}, "--on", "home", "echo", "here")
 	p.expect(0, []string{"here"}, "--on", "local,"+runtime.GOARCH, "echo", "here")
 	p.expect(unfinished, []string{"no worker is labeled gpu", "local (" + runtime.GOARCH + ", home, fast)"}, "run", "--on", "gpu", "--", "echo", "nowhere")
-	p.expect(unfinished, []string{"cannot be the name or a label"}, "worker", "add", "local", "--label", "a b")
+	p.expect(unfinished, []string{"not --memory", config.FileName}, "worker", "add", "local", "--memory", "1GB")
 	p.expect(unfinished, []string{"is the name of the worker at local"}, "worker", "add", "worker.example.com", "--name", "local")
 
 	// All the memory is taken, so the second one waits, and says for what.

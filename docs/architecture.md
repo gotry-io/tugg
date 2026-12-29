@@ -44,11 +44,12 @@ tugg uses Docker, and the sandbox of macOS for what needs a Mac. It depends on e
 
 | Package | Contents | May use |
 |---|---|---|
-| `cmd/tugg` | The command line. It puts the parts together | `api`, `client`, `coordinator`, `engine`, `engine/docker`, `engine/sandbox`, `ledger`, `load`, `login`, `payload`, `project`, `runner`, `ssh`, `virtual` |
+| `cmd/tugg` | The command line. It puts the parts together | `api`, `client`, `config`, `coordinator`, `engine`, `engine/docker`, `engine/sandbox`, `ledger`, `load`, `login`, `payload`, `project`, `runner`, `ssh`, `virtual` |
 | `internal/project` | `tugg.toml`, the project's files, and the environment they ask for | `engine`, `pattern`, `runner` |
+| `internal/config` | What the owner says about the machines: `config.toml` | `project` |
 | `internal/client` | Talks to the coordinator | `api`, `runner` |
 | `internal/api` | The requests and answers | `load`, `runner` |
-| `internal/coordinator` | Choosing a worker, queue, attempts, recovery | `api`, `step`, `ledger`, `load`, `store`, `engine`, `runner`, `virtual` |
+| `internal/coordinator` | Choosing a worker, queue, attempts, recovery | `api`, `config`, `step`, `ledger`, `load`, `store`, `engine`, `runner`, `virtual` |
 | `internal/load` | How busy a machine is | |
 | `internal/step` | Identities | `runner` |
 | `internal/ledger` | Records, in SQLite | `api`, `engine`, `runner` |
@@ -87,7 +88,7 @@ A test checks this table. Only `internal/engine/docker` imports Docker's package
 | Inside containers | The runner, a static executable from the same source, contained in tugg's ([why](adr/0005-a-program-inside-the-container.md)) |
 | Records | SQLite, through `modernc.org/sqlite` |
 | API | HTTP and JSON on a Unix socket |
-| Project file | TOML, through `github.com/BurntSushi/toml` |
+| Project file, and the owner's file | TOML, through `github.com/BurntSushi/toml` |
 | Whether a person is at the terminal | `github.com/mattn/go-isatty` (MIT), which SQLite's module brings along anyway. The standard library cannot tell a terminal from `/dev/null` |
 
 A dependency beyond this table needs a reason, a permissive license compatible with Apache-2.0 (MIT, BSD, ISC, Apache-2.0 or MPL-2.0), and a line here.
@@ -98,7 +99,7 @@ This is the only list.
 
 | Machine | What | Removed by |
 |---|---|---|
-| Coordinator | The directory `~/.tugg` (settings, records, files, socket); one service of the user, a launch agent on macOS or a systemd user unit on Linux; while it runs, a directory for sockets among the temporary files | `tugg uninstall` |
+| Coordinator | The directory `~/.tugg` ([your settings](design/project-file.md#what-tugg-may-use), records, files, socket); one service of the user, a launch agent on macOS or a systemd user unit on Linux; while it runs, a directory for sockets among the temporary files | `tugg uninstall` |
 | Worker | Containers, images and volumes in the container engine, all labeled `tugg` | `tugg worker remove`, or `tugg uninstall` for all workers |
 | A Mac that runs steps on itself | The accounts `tugg`, `tugg2` and so on with their home directories, and a group `tugg`, which `--macos` makes with your consent | Their contents by `tugg worker remove`; the accounts by their owner, as tugg says then |
 | A Mac that starts virtual machines | The directory `~/.tugg/<installation>` in the account that tugg uses, with [a program, vfkit and the disks](design/virtual-machines.md#what-tugg-places-on-the-mac) | `tugg worker remove`, or `tugg uninstall` for all workers |

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"time"
 
 	_ "modernc.org/sqlite" // the database
@@ -125,21 +126,24 @@ func encode(v any) string {
 	return string(b)
 }
 
-// A Worker is a machine and what its owner gives to tugg.
+// A Worker is a machine and what tugg knows of it.
 type Worker struct {
 	Name          string   `json:"-"`
 	Address       string   `json:"address"`           // for ssh, or that of the coordinator's own machine
 	Socket        string   `json:"socket,omitempty"`  // of its engine
 	Command       []string `json:"command,omitempty"` // or how the engine is reached without it
 	Engine        string   `json:"engine"`            // which one it is
-	Labels        []string `json:"labels,omitempty"`  // that its owner has given to it
 	Architecture  string   `json:"architecture"`
 	Speed         float64  `json:"speed"`                 // of one processor, compared with others
 	MeasuredBy    string   `json:"measured_by,omitempty"` // the runner that has measured the speed
-	Processors    int      `json:"processors"`
-	Memory        int64    `json:"memory"`
 	HasProcessors int      `json:"has_processors"`
 	HasMemory     int64    `json:"has_memory"`
+
+	// What tugg uses there, unless the owner says something else. For the whole machine, Said has what the
+	// owner said last.
+	UsualProcessors int   `json:"processors"`
+	UsualMemory     int64 `json:"memory"`
+	Said            Said  `json:"said,omitzero"`
 
 	// A Mac offers its own system under accounts that tugg has there. Each of them is a worker of its
 	// own here, because it has its own files and runs one step at a time.
@@ -148,10 +152,23 @@ type Worker struct {
 	Host   string   `json:"host,omitempty"`   // the address that the owner has given, where Address names the account
 	Images []string `json:"images,omitempty"` // that are a part of the machine
 
-	// Virtual is the memory that virtual machines can have there, zero if the machine cannot start any.
-	// Number tells them apart. They are made from the record of their machine, and have none of their own.
+	// Virtual is the memory that virtual machines have there, unless the owner says something else. It is zero
+	// if the machine cannot start any. Number tells them apart. They are made from the record of their machine,
+	// and have none of their own.
 	Virtual int64 `json:"virtual,omitempty"`
 	Number  int   `json:"-"`
+}
+
+// Said is what an owner says about a machine. What is zero was not said.
+type Said struct {
+	Processors int      `json:"processors,omitempty"` // that tugg may use
+	Memory     int64    `json:"memory,omitempty"`     // that tugg may use
+	Labels     []string `json:"labels,omitempty"`
+}
+
+// Equal says whether two say the same.
+func (s Said) Equal(other Said) bool {
+	return s.Processors == other.Processors && s.Memory == other.Memory && slices.Equal(s.Labels, other.Labels)
 }
 
 // OnMac says whether steps run on the Mac itself.
@@ -170,6 +187,12 @@ func (l *Ledger) SetWorker(w Worker) error {
 // another machine by now.
 func (l *Ledger) SetMeasured(w Worker) error {
 	_, err := l.db.Exec("UPDATE workers SET record = json_set(record, '$.speed', ?, '$.measured_by', ?, '$.virtual', ?) WHERE name = ? AND record ->> '$.engine' = ?", w.Speed, w.MeasuredBy, w.Virtual, w.Name, w.Engine)
+	return err
+}
+
+// SetSaid records what the owner of a machine says now.
+func (l *Ledger) SetSaid(name string, said Said) error {
+	_, err := l.db.Exec("UPDATE workers SET record = json_set(record, '$.said', json(?)) WHERE name = ?", encode(said), name)
 	return err
 }
 

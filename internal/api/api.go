@@ -14,7 +14,8 @@ const (
 	PathMissing = "/v1/files/missing" // POST Contents, answered with the Contents that are not there
 	PathFiles   = "/v1/files"         // POST: for each file a line with its Content, then its bytes; GET with ?sum=
 	PathTasks   = "/v1/tasks"         // POST a Request, answered with a Task; GET the latest Tasks
-	PathWorkers = "/v1/workers"       // GET, with ?now=1 for what is used at this moment; POST a Worker; DELETE with ?name=, and &lost=1 if it will not answer again
+	PathWorkers = "/v1/workers"       // GET, with ?now=1 for what is used at this moment; POST a NewWorker, answered with a Worker; DELETE with ?name=, and &lost=1 if it will not answer again
+	PathConfig  = "/v1/config"        // GET a Config
 	// PathTasks/{id}: GET a Task. PathTasks/{id}/events: GET Events, one per line, until the
 	// task has ended. PathTasks/{id}/cancel: POST.
 )
@@ -138,6 +139,18 @@ type Worker struct {
 	Images       []string `json:"images,omitempty"`        // macOS and each Xcode, if it runs steps on itself
 	Accounts     []string `json:"accounts,omitempty"`      // under which it does, as ssh reaches them
 	Virtual      bool     `json:"virtual,omitempty"`       // it starts virtual machines for steps that start containers
+}
+
+// A NewWorker is a machine that is to become a worker, or is to be looked at anew.
+type NewWorker struct {
+	Name     string   `json:"name"`
+	Address  string   `json:"address"`
+	Accounts []string `json:"accounts,omitempty"` // for steps on macOS. Without any, a worker keeps those that it has
+}
+
+// Config is what the coordinator says about the owner's file.
+type Config struct {
+	Problem string `json:"problem,omitempty"` // for people
 }
 
 // A Step is a part of a task that runs on a worker.

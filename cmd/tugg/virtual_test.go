@@ -31,7 +31,8 @@ func TestVirtualMachines(t *testing.T) {
 		t.Fatalf("%v: %s", err, text)
 	}
 	p.write("tugg.toml", "") // what the first command says is not there yet
-	p.expect(0, []string{"containers, VMs"}, "worker", "add", at, "--memory", "4GB")
+	p.say(ssh.Host(at), `memory = "4GB"`)
+	p.expect(0, []string{"containers, VMs"}, "worker", "add", at)
 	home, err := os.UserHomeDir()
 	if err != nil {
 		t.Fatal(err)

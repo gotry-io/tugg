@@ -8,7 +8,7 @@ The aim is that the person waiting has the result as early as possible. A cluste
 
 What a command needs to run at all, containers, a Docker of its own or macOS with a certain Xcode, is no label: tugg [finds out](macos.md#what-a-worker-offers) which workers have it, and considers no others.
 
-A worker has a name, an architecture (`arm64`, `amd64`) and the labels its owner gives to it, which are plain words. A command can ask for any of them, in `tugg.toml` or with `--on`, and runs only on a worker that has all of them.
+A worker has a name, an architecture (`arm64`, `amd64`) and the labels [its owner gives to it](project-file.md#what-tugg-may-use), which are plain words. A command can ask for any of them, in `tugg.toml` or with `--on`, and runs only on a worker that has all of them.
 
 - If no worker has them, the task ends at once and names the workers and their labels. Waiting would be in vain.
 - If one has them and is busy or away, the task waits for it.
@@ -21,7 +21,7 @@ A worker has a name, an architecture (`arm64`, `amd64`) and the labels its owner
 
 | Known | From |
 |---|---|
-| Processors and memory its owner gives to tugg | `tugg worker add` |
+| Processors and memory its owner gives to tugg | [`config.toml`](project-file.md#what-tugg-may-use), or most of what it has |
 | What tugg's own steps have there | The coordinator |
 | What everything else uses there now | A look at the machine |
 | How fast one processor is | A calculation by the runner when the worker is added, and once after each upgrade of tugg |
@@ -86,7 +86,7 @@ One worker runs several steps at once when they fit. There is no fixed number of
 
 On a Mac there is a fourth for steps on macOS: [each account](macos.md#what-a-worker-offers) runs one at a time. A step that waits for an account keeps nobody from the memory meanwhile. One that runs again after an interruption keeps its account, also while its environment is made once more. [Virtual machines](virtual-machines.md#machines-on-demand) are made as they are needed, and take 512 MB each beside their step.
 
-`tugg worker add` takes three quarters of the memory and all processors but one, counted from what the container engine has, unless `--memory` and `--cpus` say something else. Where the owner's programs leave less than that, it takes nine tenths of the memory that is available. For a Mac that also runs steps on macOS or can start virtual machines, it takes three quarters of what the Mac has, or what `--memory` says, and all steps share that. Its containers together get at most three quarters of what their engine has.
+Unless [the owner says something else](project-file.md#what-tugg-may-use), tugg takes three quarters of the memory and all processors but one, counted from what the container engine has when the worker is added. Where the owner's programs leave less than that, it takes nine tenths of the memory that is available. For a Mac that also runs steps on macOS or can start virtual machines, it takes three quarters of what the Mac has, and all steps share that. Its containers together get at most three quarters of what their engine has.
 
 What the parts of a check weigh, measured with the checks of a Go project of 3,658 files on a laptop with 8 processors:
 
@@ -114,6 +114,7 @@ What a command needs is a guess, and a guess for a command that never ran. Setti
 - **Set aside** for a step is the most it held in earlier runs, plus a fifth, and 256 MB at least. One that never ran has 1 GB.
 - **What nobody keeps is lent,** in equal parts, to the steps that run. One that is alone has all there is, or in a virtual machine [up to 2 GB more than it needs](virtual-machines.md#machines-on-demand).
 - **It is taken back** when the next step comes. Each keeps what is set aside for it, or what it uses now plus 256 MB if that is more, and what is free after that is divided anew. Files that the kernel keeps in memory only to have them at hand give way. This is done every 2 seconds as long as several steps run, so one that grows gets more.
+- **When the owner gives less than before,** those that run keep what is set aside for them or what they use, even if it is more than there is now. One that has declared more than its worker gives now, and has not begun, looks for another worker.
 - **When there is not enough,** the next step waits, and those that run are left alone. What a step needs beyond its limit is swapped out or compressed, up to half as much again, so it gets slower.
 - **When that is full as well,** the system ends the step. tugg says that it ran out of memory and ends with 125, as for every task that it could not finish: the limit was tugg's, so this says nothing about the command. The next time, more than it had is set aside.
 - **`memory` in `tugg.toml`** is for a command that must not depend on any of this, such as a release. It has that much from its beginning to its end. Nothing of it is lent, nothing is swapped, and one that needs more has failed.

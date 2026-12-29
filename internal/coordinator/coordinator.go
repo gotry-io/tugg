@@ -64,6 +64,7 @@ type Coordinator struct {
 	making  map[string]chan struct{}
 
 	changing sync.Mutex // held while a worker is added or removed
+	giving   sync.Mutex // held while workers get what the owner says
 	waiting  waiting
 }
 
@@ -105,6 +106,7 @@ func Open(o Options) (*Coordinator, error) {
 	if err := c.resume(); err != nil {
 		return nil, errors.Join(err, c.Close())
 	}
+	c.all.Go(c.keepConfigured)
 	return c, nil
 }
 
@@ -120,6 +122,12 @@ func (c *Coordinator) resume() error {
 	for _, w := range known {
 		c.know(c.machines(c.workers[w.Name], w.Virtual))
 	}
+	for _, w := range known {
+		if w.Beside == "" {
+			give(c.together(c.workers[w.Name]), w.Said)
+		}
+	}
+	_, _ = c.configure() // if that is wrong, what was said last counts
 	open, err := c.ledger.Open()
 	if err != nil {
 		return err
@@ -173,6 +181,9 @@ func (c *Coordinator) journalPath(task int64) string {
 // a second time, because the answer to the first one was lost, does not make another task.
 func (c *Coordinator) Submit(r api.Request) (api.Task, error) {
 	if err := c.check(r); err != nil {
+		return api.Task{}, err
+	}
+	if _, err := c.configure(); err != nil {
 		return api.Task{}, err
 	}
 	record, first, err := c.ledger.NewTask(r)
@@ -245,6 +256,11 @@ func (c *Coordinator) list() []*worker {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return slices.SortedFunc(maps.Values(c.workers), func(a, b *worker) int { return strings.Compare(a.Name, b.Name) })
+}
+
+// hosts returns the workers that stand for a machine, without the accounts and virtual machines there.
+func (c *Coordinator) hosts() []*worker {
+	return slices.DeleteFunc(c.list(), func(w *worker) bool { return w.Beside != "" })
 }
 
 func (c *Coordinator) task(id int64) *task {

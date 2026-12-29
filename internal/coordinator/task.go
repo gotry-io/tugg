@@ -154,7 +154,7 @@ func (t *task) work() (*runner.Ending, error) {
 		if err != nil {
 			return nil, err
 		}
-		if len(t.c.list()) > 1 {
+		if len(t.c.hosts()) > 1 {
 			t.say("It runs on %s.", w.Machine())
 		}
 		t.record.Worker = w.Machine()
@@ -165,7 +165,7 @@ func (t *task) work() (*runner.Ending, error) {
 		w.rest()
 		w.room.release(mine)
 		t.c.change(false)
-		if errors.Is(err, errTaken) {
+		if errors.Is(err, errTaken) || errors.Is(err, errLess) {
 			continue
 		}
 		var why unfitting
@@ -475,7 +475,7 @@ func (p plan) noMemory(had int64) error {
 	if p.keep != "" {
 		what, how = "the environment cannot be made: "+p.name, ""
 	}
-	if had+slight >= p.worker.Memory {
+	if had+slight >= p.worker.memory() {
 		return fmt.Errorf("%s ran out of memory with %s, which is all that %s can give it", what, megabytes(had), p.worker.Machine())
 	}
 	return fmt.Errorf("%s ran out of memory with %s, because other steps had the rest%s", what, megabytes(had), how)
@@ -824,7 +824,7 @@ func (c *carrier) processors() []int {
 	if s := c.plan.claim.share; len(s.processors) > 0 {
 		return slices.Concat(s.processors, s.spare)
 	}
-	all := make([]int, c.plan.worker.Processors)
+	all := make([]int, c.plan.worker.processors())
 	for i := range all {
 		all[i] = i
 	}

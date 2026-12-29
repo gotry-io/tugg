@@ -58,7 +58,7 @@ func TestJudgeAttempts(t *testing.T) {
 		"environment made and disappeared": {[]ledger.Attempt{done(runner.Ending{})}, func(p *plan) { p.keep = "e" }, "again"},
 		"environment that cannot be made":  {[]ledger.Attempt{done(runner.Ending{Exit: 1})}, func(p *plan) { p.keep = "e" }, "result"},
 	} {
-		p := plan{worker: &worker{Worker: ledger.Worker{Name: "w", Memory: all}}}
+		p := plan{worker: alone(t, all, 1)}
 		if c.change != nil {
 			c.change(&p)
 		}
@@ -155,7 +155,7 @@ func TestExpect(t *testing.T) {
 // alone is a worker whose engine nobody asks anything.
 func alone(t *testing.T, memory int64, processors int) *worker {
 	c := &Coordinator{ctx: t.Context()}
-	return newWorker(c, ledger.Worker{Name: "w", Memory: memory, Processors: processors})
+	return newWorker(c, ledger.Worker{Name: "w", UsualMemory: memory, UsualProcessors: processors})
 }
 
 func TestRoom(t *testing.T) {
@@ -211,8 +211,7 @@ func TestRoom(t *testing.T) {
 		t.Fatal(got)
 	}
 	r.release(large)
-	// More than there is becomes all there is.
-	r.release(get(declared(99, 99)))
+	r.release(get(declared(10, 99))) // more processors than there are become all there are
 	before := &claim{wants: w}
 	r.occupy(before, need{memory: 9 * gb}, 0, 9*gb, false)
 	if err := r.claim(ctx, &claim{wants: w}, declared(2, 1), 0, nobody); err == nil {
@@ -251,6 +250,7 @@ func TestShares(t *testing.T) {
 	account, other := alone(t, 18*gb, 8), alone(t, 18*gb, 8)
 	account.share(mac)
 	other.share(mac)
+	give([]*worker{mac, account, other}, ledger.Said{})
 	step := func(w *worker, keeps, held int64, declared bool) *claim {
 		return &claim{wants: w, need: need{keeps * gb, declared, 1}, held: held * gb}
 	}
@@ -414,7 +414,7 @@ func withWorker(t *testing.T) (dir string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := errors.Join(l.SetWorker(ledger.Worker{Name: "w", Memory: 1 << 30, Processors: 1}), l.Close()); err != nil {
+	if err := errors.Join(l.SetWorker(ledger.Worker{Name: "w", UsualMemory: 1 << 30, UsualProcessors: 1}), l.Close()); err != nil {
 		t.Fatal(err)
 	}
 	return dir

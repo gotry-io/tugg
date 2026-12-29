@@ -165,10 +165,11 @@ var errOff = errors.New("the virtual machine is not in use")
 func newWorker(c *Coordinator, w ledger.Worker) *worker {
 	one := &worker{Worker: w, c: c, pace: w.Speed, images: w.Images, stray: true}
 	one.host = one
-	one.room = newRoom(w.Memory, w.Processors, func(do func(context.Context)) { c.all.Go(func() { do(c.ctx) }) })
+	one.room = newRoom(func(do func(context.Context)) { c.all.Go(func() { do(c.ctx) }) })
 	if w.OnMac() {
 		one.room.accounts = 1
 	}
+	give([]*worker{one}, w.Said)
 	one.gone, one.leave = context.WithCancelCause(context.Background()) // not of the coordinator, whose end is another matter
 	return one
 }
@@ -188,8 +189,8 @@ func (w *worker) speed() float64 {
 }
 
 // remeasure measures the speed again after an upgrade of tugg, since what two versions measure
-// cannot be compared. It also finds out whether the machine can start virtual ones, which get what its owner
-// has given to tugg already. If that fails, what was known counts until the coordinator starts again.
+// cannot be compared. It also finds out whether the machine can start virtual ones, which get what tugg uses
+// there already. If that fails, what was known counts until the coordinator starts again.
 func (w *worker) remeasure(ctx context.Context, link *link) {
 	w.measuring.Lock()
 	defer w.measuring.Unlock()
@@ -207,7 +208,9 @@ func (w *worker) remeasure(ctx context.Context, link *link) {
 			return
 		}
 		if has > 0 {
-			record.Virtual = w.room.all()
+			for _, one := range w.c.together(w) {
+				record.Virtual = max(record.Virtual, one.UsualMemory)
+			}
 		}
 	}
 	if w.c.ledger.SetMeasured(record) != nil {
@@ -219,11 +222,17 @@ func (w *worker) remeasure(ctx context.Context, link *link) {
 	if w.Virtual > 0 || record.Virtual == 0 {
 		return
 	}
+	w.c.giving.Lock()
+	defer w.c.giving.Unlock()
 	w.c.mu.Lock()
-	if w.c.workers[w.Name] == w { // and nobody has removed it meanwhile
+	there := w.c.workers[w.Name] == w // and nobody has removed it meanwhile
+	if there {
 		w.c.know(w.c.machines(w, record.Virtual))
 	}
 	w.c.mu.Unlock()
+	if there {
+		give(w.c.together(w), w.room.given.Load().Said)
+	}
 	w.c.change(true)
 }
 
@@ -238,10 +247,7 @@ func (c *Coordinator) examine(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, answerTime)
 	defer cancel()
 	var asking sync.WaitGroup
-	for _, w := range c.list() {
-		if w.Beside != "" {
-			continue
-		}
+	for _, w := range c.hosts() {
 		asking.Go(func() {
 			if link, release, err := w.connected(ctx); err == nil {
 				w.remeasure(ctx, link)
@@ -254,8 +260,8 @@ func (c *Coordinator) examine(ctx context.Context) {
 
 // strength is what so many of the processors do together, zero standing for all.
 func (w *worker) strength(processors int) float64 {
-	if processors == 0 || processors > w.Processors {
-		processors = w.Processors
+	if all := w.processors(); processors == 0 || processors > all {
+		processors = all
 	}
 	return w.speed() * float64(processors)
 }

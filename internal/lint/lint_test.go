@@ -24,6 +24,7 @@ var root = filepath.Join("..", "..")
 // foreign are the modules outside the standard library, and the only packages that use them.
 var foreign = map[string][]string{
 	"cmd/tugg":                    {"github.com/mattn/go-isatty"},
+	"internal/config":             {"github.com/BurntSushi/toml"},
 	"internal/engine/docker":      {"github.com/moby/moby/", "github.com/containerd/errdefs", "github.com/distribution/reference"},
 	"internal/engine/sandbox/mac": {"golang.org/x/sys/unix"},
 	"internal/ledger":             {"modernc.org/sqlite"},

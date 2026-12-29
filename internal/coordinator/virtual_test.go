@@ -175,7 +175,7 @@ func TestStepsThatStartContainers(t *testing.T) {
 	mac.lacks, host.brings = []string{virtual.MissingDisk, virtual.MissingProgram}, []byte("a disk")
 	c := h.open(t, dir)
 	defer func() { c.Close() }()
-	if w := added(t, c, api.Worker{Name: "mac", Address: "mac"}); !w.Virtual || w.Memory != 12<<30 {
+	if w := added(t, c, api.NewWorker{Name: "mac", Address: "mac"}); !w.Virtual || w.Memory != 12<<30 {
 		t.Errorf("it was added as %+v", w)
 	}
 
@@ -236,7 +236,7 @@ func TestAMachineThatWasLeft(t *testing.T) {
 	h, dir := house{}, t.TempDir()
 	_, mac := h.addMac(t, "mac", 8, 16)
 	c := h.open(t, dir)
-	added(t, c, api.Worker{Name: "mac", Address: "mac"})
+	added(t, c, api.NewWorker{Name: "mac", Address: "mac"})
 	going := submitWith(t, c, "1", api.Settings{})
 	eventually(t, "it runs", func() bool { return slices.Equal(mac.steps(), []int{1}) })
 	if err := c.Close(); err != nil {
@@ -266,12 +266,15 @@ func TestMemoryOfVirtualMachines(t *testing.T) {
 	t.Parallel()
 	h := house{}
 	host, mac := h.addMac(t, "mac", 8, 16)
-	c := h.open(t, t.TempDir())
+	dir := t.TempDir()
+	c := h.open(t, dir)
 	defer c.Close()
-	if _, err := c.AddWorker(t.Context(), api.Worker{Name: "mac", Address: "mac", Memory: 17 << 30}); err == nil || !strings.Contains(err.Error(), "16 GB") {
+	say(t, dir, "[worker.mac]\nmemory = \"17GB\"")
+	if _, err := c.AddWorker(t.Context(), api.NewWorker{Name: "mac", Address: "mac"}); err == nil || !strings.Contains(err.Error(), "16 GB") {
 		t.Errorf("it was given more than it has: %v", err)
 	}
-	if w := added(t, c, api.Worker{Name: "mac", Address: "mac", Memory: 6 << 30}); w.Memory != 6<<30 {
+	say(t, dir, "[worker.mac]\nmemory = \"6GB\"")
+	if w := added(t, c, api.NewWorker{Name: "mac", Address: "mac"}); w.Memory != 6<<30 {
 		t.Errorf("it was added with %+v", w)
 	}
 	limit := func(m *machine) (limit int64) {
@@ -330,15 +333,15 @@ func TestWhereNoMachineStarts(t *testing.T) {
 	linux := h.add(t, "linux", 8, 16)
 	c := h.open(t, t.TempDir())
 	defer c.Close()
-	added(t, c, api.Worker{Name: "linux", Address: "linux"})
+	added(t, c, api.NewWorker{Name: "linux", Address: "linux"})
 	if end, _ := outcome(t, c, submitWith(t, c, "1", api.Settings{})); end.State != api.Unable || !strings.Contains(end.Reason, "no worker offers that (linux). It takes a Mac") {
 		t.Errorf("without a Mac, it ended as %+v", end)
 	}
 	host, broken := h.addMac(t, "broken", 16, 32)
 	_, whole := h.addMac(t, "whole", 4, 8)
 	broken.fails = fmt.Errorf("%w: the framework says no", virtual.ErrFailed)
-	added(t, c, api.Worker{Name: "broken", Address: "broken"})
-	added(t, c, api.Worker{Name: "whole", Address: "whole"})
+	added(t, c, api.NewWorker{Name: "broken", Address: "broken"})
+	added(t, c, api.NewWorker{Name: "whole", Address: "whole"})
 	two := submitWith(t, c, "2", api.Settings{})
 	eventually(t, "it runs on the other one", func() bool { return len(whole.steps()) == 1 })
 	whole.at(1).end()
@@ -367,7 +370,7 @@ func TestAMachineThatNeedsANewDisk(t *testing.T) {
 	host.brings, host.load.Available = []byte("a disk"), 16<<30
 	c := h.open(t, dir)
 	defer func() { c.Close() }()
-	added(t, c, api.Worker{Name: "mac", Address: "mac"})
+	added(t, c, api.NewWorker{Name: "mac", Address: "mac"})
 	id := submitWith(t, c, "1", api.Settings{Memory: 11 << 30})
 	eventually(t, "it runs", func() bool { return slices.Equal(mac.steps(), []int{1}) })
 	if err := c.Close(); err != nil {
@@ -380,7 +383,7 @@ func TestAMachineThatNeedsANewDisk(t *testing.T) {
 	host.end()
 	eventually(t, "it runs again", func() bool { return slices.Equal(mac.steps(), []int{1}) })
 	mac.at(1).end()
-	if end, said := outcome(t, c, id); end.State != api.Succeeded || !strings.Contains(said, "It was interrupted and runs again.") {
+	if end, said := outcome(t, c, id); end.State != api.Succeeded || !strings.Contains(said, "It was interrupted and runs again.") || strings.Contains(said, "It runs on") {
 		t.Errorf("it ended as %+v: %s", end, said)
 	}
 }
@@ -392,10 +395,12 @@ func TestMachinesAfterAnUpgrade(t *testing.T) {
 	_, mac := h.addMac(t, "mac", 8, 16)
 	h["mac"].mac = nil // which an older version does not see
 	c := h.open(t, dir)
-	if w := added(t, c, api.Worker{Name: "mac", Address: "mac", Memory: 5 << 30}); w.Virtual || w.Memory != 5<<30 {
+	if w := added(t, c, api.NewWorker{Name: "mac", Address: "mac"}); w.Virtual {
 		t.Errorf("it was added as %+v", w)
 	}
-	if err := c.Close(); err != nil {
+	record := c.worker("mac").Worker
+	record.UsualMemory = 5 << 30 // which its owner had said to that version
+	if err := errors.Join(c.ledger.SetWorker(record), c.Close()); err != nil {
 		t.Fatal(err)
 	}
 	h["mac"].mac = mac

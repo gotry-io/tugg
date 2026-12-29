@@ -87,10 +87,11 @@ func (c *Coordinator) Handler() http.Handler {
 	})
 	mux.HandleFunc("GET "+api.PathTasks+"/{id}/events", c.events)
 	handle("GET "+api.PathWorkers, func(_ http.ResponseWriter, r *http.Request) (any, error) {
+		_, _ = c.configure() // what is wrong with that is asked for separately
 		return c.Workers(r.Context(), r.URL.Query().Has("now")), nil
 	})
 	handle("POST "+api.PathWorkers, func(w http.ResponseWriter, r *http.Request) (any, error) {
-		var worker api.Worker
+		var worker api.NewWorker
 		if err := read(w, r, &worker); err != nil {
 			return nil, err
 		}
@@ -98,6 +99,9 @@ func (c *Coordinator) Handler() http.Handler {
 	})
 	handle("DELETE "+api.PathWorkers, func(_ http.ResponseWriter, r *http.Request) (any, error) {
 		return struct{}{}, c.RemoveWorker(r.Context(), r.URL.Query().Get("name"), r.URL.Query().Has("lost"))
+	})
+	handle("GET "+api.PathConfig, func(http.ResponseWriter, *http.Request) (any, error) {
+		return api.Config{Problem: c.configProblem()}, nil
 	})
 	return mux
 }
