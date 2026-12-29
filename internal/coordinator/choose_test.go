@@ -789,6 +789,7 @@ func TestPick(t *testing.T) {
 		before       time.Duration // the task came, the machine was looked at
 		used         int64         // memory
 		guessed      bool
+		beside       string // the machine it is on
 	}
 	const m = time.Minute
 	for name, c1 := range map[string]struct {
@@ -818,11 +819,12 @@ func TestPick(t *testing.T) {
 		"one was away before that":             {map[string]is{"a": {run: 2 * m, problem: errors.New("x"), before: lookEvery + time.Second}, "b": {run: 9 * m, load: idle}}, 0, "b"},
 		"one is away":                          {map[string]is{"a": {run: 2 * m, problem: errors.New("x")}, "b": {run: 9 * m, load: idle}}, 0, "b"},
 		"all are away":                         {map[string]is{"a": {problem: errors.New("x")}, "b": {unknown: true}}, lookPatience, "a does not answer: x; b has not answered yet. The task waits."},
+		"one that is several workers is away":  {map[string]is{"a": {unknown: true}, "a#01": {unknown: true, beside: "a"}, "a#02": {unknown: true, beside: "a"}}, lookPatience, "a has not answered yet. The task waits."},
 	} {
 		var options []option
 		for _, at := range slices.Sorted(maps.Keys(c1.all)) {
 			one := c1.all[at]
-			w := newWorker(c, ledger.Worker{Name: at, UsualProcessors: 8, UsualMemory: 16 << 30})
+			w := newWorker(c, ledger.Worker{Name: at, Beside: one.beside, UsualProcessors: 8, UsualMemory: 16 << 30})
 			w.load, w.unseen, w.looked = one.load, one.problem, time.Now()
 			if one.before > 0 {
 				w.looked = w.looked.Add(-c1.waited - one.before)

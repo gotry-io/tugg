@@ -135,7 +135,7 @@ func (c *Coordinator) pick(mine *claim, options []option, waited time.Duration) 
 		free             int64
 	}
 	var best *candidate
-	var silent []string
+	var silent []string // each machine once, however many workers it is
 	c.waiting.mu.Lock()
 	defer c.waiting.mu.Unlock()
 	mine.wants = nil
@@ -192,7 +192,7 @@ func (c *Coordinator) pick(mine *claim, options []option, waited time.Duration) 
 		if len(silent) == 0 {
 			return nil, ""
 		}
-		return nil, strings.Join(silent, "; ") + ". The task waits."
+		return nil, strings.Join(slices.Compact(silent), "; ") + ". The task waits."
 	}
 	mine.need, mine.takes, mine.wants = best.need, best.prepare+best.run, best.w
 	switch {

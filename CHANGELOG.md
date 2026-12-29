@@ -8,6 +8,7 @@ User-visible changes by version. Versions follow [Semantic Versioning](https://s
 - A `tugg.toml` that only you have: `tugg init --local` writes it to `.git/tugg.toml`, for a project that is not to have one, for example because it belongs to others. All worktrees of the clone use it.
 - `xcode = "newest"` takes the newest Xcode that a Mac has.
 - The programs in `outside-sandbox` may run outside the sandbox while an environment is made, too. Before, `swift package resolve` under `install` failed.
+- While a machine has not answered yet, tugg names it once. Before, it could repeat the name of a Mac more than ten times.
 - When a command needs an Xcode in a machine with macOS for the first time, tugg says that it starts this Xcode. Before, it spoke of an image that it fetches, and of a registry if that failed.
 
 ## [0.4.3] - 2026-12-29
