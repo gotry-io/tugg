@@ -84,7 +84,7 @@ One worker runs several steps at once when they fit. There is no fixed number of
 | Processors for all steps | The owner, per worker | The next step waits |
 | Number of steps | 16 | The next step waits. It guards against a flood of tiny ones |
 
-On a Mac there is a fourth for steps on macOS: [each account](macos.md#what-a-worker-offers) runs one at a time. A step that waits for an account keeps nobody from the memory meanwhile. One that runs again after an interruption keeps its account, also while its environment is made once more. [Virtual machines](virtual-machines.md#machines-on-demand) are made as they are needed, and take 512 MB each beside their step.
+On a Mac there is a fourth for steps on macOS: [each account](macos.md#what-a-worker-offers) runs one at a time. A step that waits for an account keeps nobody from the memory meanwhile. One that runs again after an interruption keeps its account, also while its environment is made once more. [Virtual machines](virtual-machines.md#machines-on-demand) are made as they are needed, and take 512 MB each beside their step. Those [with macOS](macos-machines.md#memory) take 1 GB each beside theirs, and two can run at once.
 
 Unless [the owner says something else](project-file.md#what-tugg-may-use), tugg takes three quarters of the memory and all processors but one, counted from what the container engine has when the worker is added. Where the owner's programs leave less than that, it takes nine tenths of the memory that is available. For a Mac that also runs steps on macOS or can start virtual machines, it takes three quarters of what the Mac has, and all steps share that. Its containers together get at most three quarters of what their engine has.
 
@@ -112,7 +112,7 @@ What the parts of a check weigh, measured with the checks of a Go project of 3,6
 What a command needs is a guess, and a guess for a command that never ran. Setting aside too much keeps others waiting while the memory lies idle. So a step gets little for sure, and may use what nobody else needs.
 
 - **Set aside** for a step is the most it held in earlier runs, plus a fifth, and 256 MB at least. One that never ran has 1 GB.
-- **What nobody keeps is lent,** in equal parts, to the steps that run. One that is alone has all there is, or in a virtual machine [up to 2 GB more than it needs](virtual-machines.md#machines-on-demand).
+- **What nobody keeps is lent,** in equal parts, to the steps that run, except to [machines with macOS](macos-machines.md#memory), whose memory is fixed. One that is alone has all there is, or in a virtual machine [up to 2 GB more than it needs](virtual-machines.md#machines-on-demand).
 - **It is taken back** when the next step comes. Each keeps what is set aside for it, or what it uses now plus 256 MB if that is more, and what is free after that is divided anew. Files that the kernel keeps in memory only to have them at hand give way. This is done every 2 seconds as long as several steps run, so one that grows gets more.
 - **When the owner gives less than before,** those that run keep what is set aside for them or what they use, even if it is more than there is now. One that has declared more than its worker gives now, and has not begun, looks for another worker.
 - **When there is not enough,** the next step waits, and those that run are left alone. What a step needs beyond its limit is swapped out or compressed, up to half as much again, so it gets slower.

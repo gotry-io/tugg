@@ -45,6 +45,7 @@ type machine struct {
 	asked   int           // for an image
 	taken   int           // how often somebody removes the image before an attempt begins
 	missed  bool          // an attempt has not found it
+	full    int           // how often it can start no more
 	again   chan struct{} // if there is one, the image comes again when it is closed
 	speed   float64
 	paced   int              // how often that was measured
@@ -77,6 +78,9 @@ func (h house) openWith(t *testing.T, dir, program string) *Coordinator {
 		Dir: dir,
 		Connect: func(_ context.Context, w ledger.Worker) (Machine, error) {
 			m := h[w.Address]
+			if w.HasMacs() {
+				m = h[macsOf(w.Address)]
+			}
 			m.mu.Lock()
 			defer m.mu.Unlock()
 			return m, m.away
@@ -256,6 +260,10 @@ func (m *machine) Begin(_ context.Context, a engine.Attempt) error {
 		m.taken--
 		m.missed = true
 		return engine.ErrUnknown
+	}
+	if m.full > 0 {
+		m.full--
+		return engine.ErrFull
 	}
 	if m.ended[a.ID] == nil {
 		if a.Machine != "" {

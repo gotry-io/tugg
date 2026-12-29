@@ -41,7 +41,7 @@ type Request struct {
 // An Environment is an image and what is installed on it.
 type Environment struct {
 	Name    string    `json:"name,omitempty"`   // that the project gives to it, if it has more than one
-	System  string    `json:"system,omitempty"` // engine.MacOS, or empty for a container
+	System  string    `json:"system,omitempty"` // engine.MacOS or engine.MacOSMachine, or empty for a container
 	Image   string    `json:"image"`
 	Install []Install `json:"install,omitempty"`
 	Shared  []string  `json:"shared,omitempty"` // those of the step's caches that all projects have in common
@@ -149,6 +149,8 @@ type Worker struct {
 	Images       []string `json:"images,omitempty"`        // macOS and each Xcode, if it runs steps on itself
 	Accounts     []string `json:"accounts,omitempty"`      // under which it does, as ssh reaches them
 	Virtual      bool     `json:"virtual,omitempty"`       // it starts virtual machines for steps that start containers
+	Macs         []string `json:"macs,omitempty"`          // macOS and each Xcode in its machines for steps that change macOS, if it has some
+	Note         string   `json:"note,omitempty"`          // for its owner, about these machines
 }
 
 // A NewWorker is a machine that is to become a worker, or is to be looked at anew.
@@ -156,6 +158,7 @@ type NewWorker struct {
 	Name     string   `json:"name"`
 	Address  string   `json:"address"`
 	Accounts []string `json:"accounts,omitempty"` // for steps on macOS. Without any, a worker keeps those that it has
+	Macs     bool     `json:"macs,omitempty"`     // machines with macOS have been prepared there. A worker keeps them
 }
 
 // Config is what the coordinator says about the owner's file.

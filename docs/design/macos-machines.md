@@ -1,6 +1,6 @@
 # Machines with macOS
 
-The [engine](#in-the-terms-of-an-engine) and the preparation of its systems are built. What a project says is not. The decision is [ADR 0011](../adr/0011-steps-that-change-macos-get-a-mac-of-their-own.md).
+For commands that change the system, on a Mac with Apple silicon. The decision is [ADR 0011](../adr/0011-steps-that-change-macos-get-a-mac-of-their-own.md).
 
 Some commands change the system they run on. They need `root`, set routes, load a service with `launchctl`, or try an installer. [The sandbox](macos.md) keeps a step from all of this, because it runs on the owner's Mac. So such a step gets a Mac of its own: a virtual machine with macOS, which is deleted when the step has ended.
 

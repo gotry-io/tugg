@@ -83,6 +83,9 @@ type Environment struct {
 	Shared  []string  `toml:"shared-caches,omitempty"`
 	Install []Install `toml:"install,omitempty"`
 
+	ChangesSystem bool `toml:"changes-system,omitempty"` // commands change macOS, so each gets one for itself
+	Protected     bool `toml:"sip,omitempty"`            // and that one has System Integrity Protection
+
 	Containers bool `toml:"containers,omitempty"` // commands start containers
 }
 
@@ -277,10 +280,16 @@ func (e *Environment) settleMac() error {
 		return errors.New("xcode needs system = \"macos\"")
 	case !e.OnMac() && len(e.Outside) > 0:
 		return errors.New("outside-sandbox needs system = \"macos\"; a container has no sandbox inside")
+	case !e.OnMac() && e.ChangesSystem:
+		return errors.New("changes-system needs system = \"macos\"; a container is the command's own anyway")
+	case e.Protected && !e.ChangesSystem:
+		return errors.New("sip is about the macOS that a command gets with changes-system = true")
+	case e.ChangesSystem && len(e.Outside) > 0:
+		return errors.New("with changes-system = true there is no sandbox, so outside-sandbox has no meaning")
 	case e.OnMac() && e.Containers:
 		return errors.New("a command on macOS cannot start containers; containers = true needs an image, or an environment that tugg recognizes")
 	case e.OnMac() && e.Image != "":
-		return errors.New("with system = \"macos\", commands run on the Mac itself, without an image. xcode = \"27.2\" names the version of Xcode that they need")
+		return errors.New("with system = \"macos\", commands run on macOS, without an image. xcode = \"27.2\" names the version of Xcode that they need")
 	case e.Xcode != "" && !xcodeVersion.MatchString(e.Xcode):
 		return fmt.Errorf("%q is not a version of Xcode, such as 27.2", e.Xcode)
 	}

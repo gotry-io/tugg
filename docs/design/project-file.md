@@ -34,7 +34,7 @@ The file above is enough for `tugg make check`: the command runs as one step tha
 
 **Commands that start containers,** such as `docker compose up` or tests with a database in a container, say `containers = true` under `[environment]`. So do commands that need all rights over a Linux, for example to set up networks. Each gets [a virtual machine with a Docker of its own](virtual-machines.md), which takes a worker that is a Mac with Apple silicon.
 
-**Commands that need macOS** run on a Mac instead of in a container. `system = "macos"` says so, and has [two keys of its own](macos.md#what-a-project-says).
+**Commands that need macOS** run on a Mac instead of in a container. `system = "macos"` says so, and has [two keys of its own](macos.md#what-a-project-says). Those that change the system, for example because they need `root` or install a service, say `changes-system = true` as well, and each gets [a virtual machine with macOS](macos-machines.md#what-a-project-says).
 
 **Planned:** a command can be described as steps, so that they run side by side and on several machines, and one whose files are unchanged keeps its result. The command you type stays the same:
 
@@ -58,7 +58,7 @@ memory = "4GB"
 | `memory` | What it has for itself from its beginning to its end; more is a failure | What earlier runs used, and 1 GB for the first. It may use more as long as [nobody else needs it](assignment.md#memory-is-lent) |
 | `cpus` | The most processors it gets | What is free, as far as it can use them |
 | `timeout` | The longest it may run | 1 hour |
-| `network` | Whether it may use the network | Yes, and tugg watches whether it does. On macOS: no. With `containers = true`: yes, and it counts as having used it |
+| `network` | Whether it may use the network | Yes, and tugg watches whether it does. On macOS: no. With `containers = true` or `changes-system = true`: yes, and it counts as having used it |
 | `repeatable` | Whether an interrupted step may be run again by itself although it used the network | No |
 | `on` | The labels a worker needs, instead of those at the top | Those at the top |
 | `in` | The [environment](#several-environments) that the command always has | The one under `[environment]` |
@@ -128,7 +128,7 @@ tugg ends with the command's exit code. It ends with 125 when tugg itself could 
 `tugg worker add laptop.example.com` is the whole setup, on the machine of the coordinator. It connects, finds the engine, runs a small calculation and shows what tugg may use there. The machine has to have two things, and the command says which one is missing:
 
 - an SSH server that accepts your key (on a Mac: Remote Login in the system settings), whose key your `ssh` knows already;
-- a running container engine that your account may use, or may use through `sudo` without a password. A Mac with Apple silicon can do without one, if it only runs [steps on macOS](macos.md#what-a-worker-offers).
+- a running container engine that your account may use, or may use through `sudo` without a password. A Mac with Apple silicon can do without one, if it only runs [steps on macOS](macos.md#what-a-worker-offers), in the sandbox or in machines.
 
 | Address | Example |
 |---|---|
@@ -143,6 +143,8 @@ What the settings of `ssh` say about a name, such as a port or a key, holds for 
 |---|---|---|
 | `--name nas` | What the worker is called | The host in the address |
 | `--macos` | Four steps can run on macOS at once, on a Mac; `--macos 2` makes it two. Each has [an account of its own](macos.md#what-a-worker-offers), which tugg makes there with your consent | None. A worker keeps those that it has |
+| `--macos-machine` | Steps can change macOS there, on a Mac, each in [a virtual machine](macos-machines.md#what-a-mac-needs). tugg prepares the newest macOS for that, with your consent | A worker keeps what it has |
+| `--yes` | You agree to what would be prepared for that, so tugg does not ask | It asks |
 
 The coordinator connects again by itself after each interruption, so it cannot answer questions. When ssh asks for a password, or whether an unknown machine is the right one, `tugg worker add` offers to run `ssh-copy-id` in your terminal, which puts your public key there. You answer ssh itself, and tugg does not see the password. If you have no key, `ssh-keygen` makes one first. Without a terminal, tugg only says what is wrong. The same machine cannot be added twice under two names.
 

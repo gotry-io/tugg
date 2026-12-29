@@ -146,11 +146,13 @@ type Worker struct {
 	Said            Said  `json:"said,omitzero"`
 
 	// A Mac offers its own system under accounts that tugg has there. Each of them is a worker of its
-	// own here, because it has its own files and runs one step at a time.
-	System string   `json:"system,omitempty"` // of its steps; Linux if it is empty
+	// own here, because it has its own files and runs one step at a time. What starts machines with macOS there
+	// is another one.
+	System string   `json:"system,omitempty"` // of its steps, as an engine names it; Linux if it is empty
 	Beside string   `json:"beside,omitempty"` // the worker that has the same machine, and shares what its owner gives
 	Host   string   `json:"host,omitempty"`   // the address that the owner has given, where Address names the account
 	Images []string `json:"images,omitempty"` // that are a part of the machine
+	Note   string   `json:"note,omitempty"`   // about them, for its owner
 
 	// Virtual is the memory that virtual machines have there, unless the owner says something else. It is zero
 	// if the machine cannot start any. Number tells them apart. They are made from the record of their machine,
@@ -171,8 +173,14 @@ func (s Said) Equal(other Said) bool {
 	return s.Processors == other.Processors && s.Memory == other.Memory && slices.Equal(s.Labels, other.Labels)
 }
 
-// OnMac says whether steps run on the Mac itself.
-func (w Worker) OnMac() bool { return w.System == engine.MacOS }
+// OnMac says whether steps run on macOS: on the Mac itself, or in machines.
+func (w Worker) OnMac() bool { return w.IsAccount() || w.HasMacs() }
+
+// IsAccount says whether steps run on the Mac itself, under an account of tugg's.
+func (w Worker) IsAccount() bool { return w.System == engine.MacOS }
+
+// HasMacs says whether each step gets a machine with macOS.
+func (w Worker) HasMacs() bool { return w.System == engine.MacOSMachine }
 
 // Machine is the name that people know. All accounts and virtual machines on a Mac have the same.
 func (w Worker) Machine() string { return cmp.Or(w.Beside, w.Name) }

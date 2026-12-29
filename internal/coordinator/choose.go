@@ -159,10 +159,10 @@ func (c *Coordinator) pick(mine *claim, options []option, waited time.Duration) 
 		}
 		ahead, accounts := o.w.room.first(before)
 		one := candidate{option: o, wait: o.w.room.when(o.w, o.need, ahead)}
-		if o.w.single() {
+		if o.w.atOnce() < maxSteps {
 			one.wait = max(one.wait, o.w.room.turn(o.w, before))
 		}
-		if o.w.OnMac() && accounts == 0 {
+		if o.w.IsAccount() && accounts == 0 {
 			one.wait = max(one.wait, time.Second) // one that came earlier gets the last account
 		}
 		one.free, _ = o.w.room.use()
@@ -213,7 +213,7 @@ func waitingFor(w *worker) string { return fmt.Sprintf("Waiting for other steps 
 // only gets slower. Without memory, it would harm the others.
 func taken(now load.Load, n need, w *worker, waited time.Duration) bool {
 	return now.Processors > 0 && now.Idle < n.wants(w)/4 && waited < busyPatience ||
-		now.Available > 0 && now.Available < min(n.memory, w.memory())+w.own()
+		now.Available > 0 && now.Available < min(n.memory, w.memory())+w.own(n.memory)
 }
 
 // wants is how many processors a step can keep busy on a worker.
@@ -240,14 +240,17 @@ func (t *task) options() ([]option, error) {
 			return nil, withoutMachines(t.c.hosts())
 		}
 	}
-	onMac := r.Environment.System == engine.MacOS
 	if workers = slices.DeleteFunc(workers, func(w *worker) bool {
-		return w.OnMac() != onMac || w.Number > 0 != r.Step.Containers || w.Number > 0 && !w.virtual()
+		return w.System != r.Environment.System || w.Number > 0 != r.Step.Containers || w.Number > 0 && !w.virtual()
 	}); len(workers) == 0 {
-		if onMac {
-			return nil, unable{errors.New("no worker is a Mac that runs steps on itself; make one with: tugg worker add <address of the Mac> --macos")}
+		how := "no worker runs containers; add a machine with Docker with: tugg worker add"
+		switch r.Environment.System {
+		case engine.MacOS:
+			how = "no worker is a Mac that runs steps on itself; make one with: tugg worker add <address of the Mac> --macos"
+		case engine.MacOSMachine:
+			how = "it changes macOS, and no worker is a Mac that has machines for that; prepare one with: tugg worker add <address of the Mac> --macos-machine"
 		}
-		return nil, unable{errors.New("no worker runs containers; add a machine with Docker with: tugg worker add")}
+		return nil, unable{errors.New(how)}
 	}
 	var fit []*worker
 	var there []string
@@ -279,7 +282,7 @@ func (t *task) options() ([]option, error) {
 		if err != nil {
 			return nil, err
 		}
-		o := option{w: w, need: expect(runs, r.Settings), warm: warm}
+		o := option{w: w, need: w.needOf(runs, r.Settings), warm: warm}
 		// One that is too small is left out, if there is one that is not.
 		if o.need.memory > w.memory() && largest.memory() > w.memory() {
 			continue

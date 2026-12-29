@@ -42,6 +42,14 @@ func TestRequestForMacOS(t *testing.T) {
 	if r.Environment.Image != "xcode:27.2" || r.Settings.Offline || len(r.Step.Outside) != 1 {
 		t.Errorf("with Xcode, it asks for %+v, %+v", r.Environment, r.Settings)
 	}
+	r = request(mac + "changes-system = true")
+	if r.Environment.System != "macos-machine" || r.Environment.Image != "macos" || r.Settings.Offline {
+		t.Errorf("for a macOS of its own, it asks for %+v, %+v", r.Environment, r.Settings)
+	}
+	r = request(mac + "changes-system = true\nsip = true\nxcode = \"27.2\"\n[command.make]\nnetwork = false")
+	if r.Environment.Image != "xcode:27.2,sip" || !r.Settings.Offline {
+		t.Errorf("for one with its protection, it asks for %+v, %+v", r.Environment, r.Settings)
+	}
 	if r := request("[environment]\nimage = \"x\""); r.Environment.System != "" || r.Environment.Image != "x" || r.Settings.Offline || r.Step.Containers {
 		t.Errorf("a container is asked for with %+v, %+v", r.Environment, r.Settings)
 	}

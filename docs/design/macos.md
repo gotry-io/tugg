@@ -1,6 +1,6 @@
 # Commands on macOS
 
-In the sandbox of a Mac. For commands that change the system, [machines with macOS](macos-machines.md) are designed and not built. The decision is [ADR 0009](../adr/0009-macos-commands-run-in-the-systems-sandbox.md).
+In the sandbox of a Mac. Commands that change the system get [a machine with macOS](macos-machines.md) instead. The decision is [ADR 0009](../adr/0009-macos-commands-run-in-the-systems-sandbox.md).
 
 ## Which way for what
 
@@ -9,7 +9,7 @@ In the sandbox of a Mac. For commands that change the system, [machines with mac
 | makes programs for macOS without Apple's tools, such as Go without cgo | A Linux container, as always |
 | starts containers itself, such as `docker compose`, or needs all rights over a Linux | [A virtual machine with Linux](virtual-machines.md) |
 | needs Xcode or Apple's SDK: building, unit tests, linters | The sandbox on the Mac |
-| changes the system: needs `root`, sets routes, installs a service, tests an installer | [A virtual machine with macOS](macos-machines.md), which tugg does not have yet |
+| changes the system: needs `root`, sets routes, installs a service, tests an installer | [A virtual machine with macOS](macos-machines.md) |
 | starts a program that uses the sandbox itself, such as the system's SSH server | The sandbox, with [that program outside](#programs-outside-the-sandbox) |
 
 The question is what a command does to the Mac, not what it makes. Compiling needs nothing that the sandbox lacks. A virtual machine is for commands that need a Mac of their own.
@@ -48,13 +48,14 @@ A project that needs Linux as well has [two environments](project-file.md#severa
 tugg worker add mac.example.com --macos
 ```
 
-A Mac with Apple silicon can run containers, steps on itself, or both, and one with containers runs [commands that start some](virtual-machines.md) too. Nobody has to say which: tugg looks when it adds the worker, and writes it down.
+A Mac with Apple silicon can run containers, steps on itself, and steps in [machines with macOS](macos-machines.md#what-a-mac-needs), or only some of these. One with containers runs [commands that start some](virtual-machines.md) too. tugg looks when it adds the worker, and writes down what is there.
 
 | Known of a worker | From | Looked at again |
 |---|---|---|
 | Whether it runs containers | A Docker that answers | When it is added again |
 | Whether virtual machines can start | The Mac itself | When it is added again |
 | How many steps run on macOS at once | The accounts made with `--macos` | When it is added again |
+| The macOS for machines | What `--macos-machine` has prepared | When it is added again |
 | The version of macOS, of the Command Line Tools and of each Xcode | The Mac itself | With each new connection, since its owner updates them |
 
 `tugg status` and `tugg worker list` show it, and a task goes only to workers that have what it needs. If none has, it ends at once and says what is missing. A Mac with neither the Command Line Tools nor an Xcode has no compiler and no Git, so it is not accepted.

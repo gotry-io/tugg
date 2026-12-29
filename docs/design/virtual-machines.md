@@ -2,7 +2,7 @@
 
 Built for Macs with Apple silicon. [Other workers](#other-workers) come later. The decision is [ADR 0008](../adr/0008-virtual-machines-for-what-containers-cannot-do.md).
 
-These are machines with Linux. For steps that change macOS there will be [machines with macOS](macos-machines.md).
+These are machines with Linux. Steps that change macOS get [machines with macOS](macos-machines.md).
 
 Some steps start containers themselves: tests with a database in a container, `docker compose`, the tests of tugg. The Docker that such a step uses must not be the one of the machine's owner. So it gets one of its own, inside a virtual machine on the worker.
 

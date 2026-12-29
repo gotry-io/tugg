@@ -32,7 +32,8 @@ const usage = `tugg runs a command of your project on a machine that has room fo
   tugg fetch <task> <dir>     bring its outputs into a new directory
   tugg cancel <task>          end a task
   tugg worker add <address>   use a machine: a name that ssh knows, [user@]host[:port], or "local";
-                              with --macos, a Mac also runs commands on its own system
+                              with --macos, a Mac also runs commands on its own system;
+                              with --macos-machine, also those that change macOS, in VMs
   tugg worker list            the workers and what runs on them
   tugg worker remove <name>   remove everything of tugg from it
   tugg upgrade                get the latest version of tugg, and start the coordinator with it

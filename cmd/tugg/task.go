@@ -153,8 +153,15 @@ func (c *command) request(p *project.Project, here string, args []string) (api.R
 		if e.Xcode != "" {
 			r.Environment.Image = "xcode:" + e.Xcode
 		}
-		// Nobody sees there whether a step uses the network, so it has none unless it asks for it.
-		r.Settings.Offline = settings.Network == nil || !*settings.Network
+		if e.ChangesSystem {
+			r.Environment.System = engine.MacOSMachine
+			if e.Protected {
+				r.Environment.Image += "," + engine.Protected
+			}
+		} else {
+			// Nobody sees there whether a step uses the network, so it has none unless it asks for it.
+			r.Settings.Offline = settings.Network == nil || !*settings.Network
+		}
 	}
 	if settings.Run != "" {
 		r.Step.Command = []string{"sh", "-c", settings.Run}

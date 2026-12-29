@@ -209,7 +209,7 @@ func (t *task) workOn(w *worker, mine *claim) (*runner.Ending, error) {
 		for _, dir := range r.Step.Caches {
 			owner := short(scope(r))
 			switch {
-			case strings.HasPrefix(dir, runner.Inside.Work+"/"):
+			case strings.HasPrefix(dir, runner.Inside.Work+"/") && !w.HasMacs(): // whose machines get copies
 				p.own = append(p.own, dir)
 				continue
 			case slices.Contains(r.Environment.Shared, dir):
@@ -371,14 +371,16 @@ func (t *task) image(w *worker, name string) (ledger.Image, error) {
 	for try := 1; ; try++ {
 		var image engine.Image
 		told := time.AfterFunc(2*time.Second, func() { t.say("Fetching the image %s.", name) })
-		err := w.do(t.ctx, t.say, func(ctx context.Context, e engine.Engine) error {
-			var err error
-			if image, err = e.Resolve(ctx, name); err != nil && !errors.Is(err, engine.ErrNoImage) {
-				if _, silent := e.Describe(ctx); silent == nil {
-					return fmt.Errorf("%w: %w", errStop, err) // the worker answers, the registry does not
+		err := t.unlessFull(w, func() error {
+			return w.do(t.ctx, t.say, func(ctx context.Context, e engine.Engine) error {
+				var err error
+				if image, err = e.Resolve(ctx, name); err != nil && !errors.Is(err, engine.ErrNoImage) && !errors.Is(err, engine.ErrFull) {
+					if _, silent := e.Describe(ctx); silent == nil {
+						return fmt.Errorf("%w: %w", errStop, err) // the worker answers, the registry does not
+					}
 				}
-			}
-			return err
+				return err
+			})
 		})
 		told.Stop()
 		switch {
@@ -565,7 +567,7 @@ func (t *task) expected(p plan) (n need, takes time.Duration, err error) {
 		now, _, _ := p.worker.seen(time.Time{})
 		takes = e.on(p.worker, now)
 	}
-	return expect(runs, p.settings), takes, err
+	return p.worker.needOf(runs, p.settings), takes, err
 }
 
 // claim waits for room for a step on its worker.
@@ -806,25 +808,30 @@ func (c *carrier) start() error {
 	if err := c.c.ledger.BeginAttempt(c.attempt.ID, memory.Limit); err != nil {
 		return err
 	}
-	return c.do(func(ctx context.Context, e engine.Engine) error {
-		if c.attempt.Slot > 0 {
-			// The attempt that had this slot before may have been given up while its container goes on.
-			if err := c.c.sweep(ctx, c.plan.worker.Name, e, false); err != nil {
-				return err
-			}
-			if err := c.plan.worker.settle(ctx, scope(c.request), c.attempt.Slot); err != nil {
-				return err
-			}
-		}
-		a := engine.Attempt{
-			ID: attemptName(c.attempt.ID), From: c.plan.source, Command: []string{path, "run"}, Mounts: c.mounts(true),
-			Memory: memory, Processors: c.processors(), Processes: processes, Network: !c.plan.settings.Offline,
-		}
-		if c.plan.step.Containers {
-			a.Machine = runner.Machine
-		}
-		return e.Begin(ctx, a)
+	return c.unlessFull(c.plan.worker, func() error {
+		return c.do(func(ctx context.Context, e engine.Engine) error { return c.begin(ctx, e, path, memory) })
 	})
+}
+
+// begin has the engine start the attempt.
+func (c *carrier) begin(ctx context.Context, e engine.Engine, path string, memory engine.Memory) error {
+	if c.attempt.Slot > 0 {
+		// The attempt that had this slot before may have been given up while its container goes on.
+		if err := c.c.sweep(ctx, c.plan.worker.Name, e, false); err != nil {
+			return err
+		}
+		if err := c.plan.worker.settle(ctx, scope(c.request), c.attempt.Slot); err != nil {
+			return err
+		}
+	}
+	a := engine.Attempt{
+		ID: attemptName(c.attempt.ID), From: c.plan.source, Command: []string{path, "run"}, Mounts: c.mounts(true),
+		Memory: memory, Processors: c.processors(), Processes: processes, Network: !c.plan.settings.Offline,
+	}
+	if c.plan.step.Containers {
+		a.Machine = runner.Machine
+	}
+	return e.Begin(ctx, a)
 }
 
 // processors are those that the step may use. For one from before a restart, which are taken by
@@ -886,7 +893,7 @@ func (c *Coordinator) check(r api.Request) error {
 	if r.Key == "" || r.Project == "" || r.Environment.Image == "" {
 		return errors.New("a request has a key, and names a project and an image")
 	}
-	if r.Step.Containers && r.Environment.System == engine.MacOS {
+	if r.Step.Containers && r.Environment.System != "" {
 		return errors.New("a command on macOS cannot start containers")
 	}
 	if r.Settings.Memory < 0 || r.Settings.CPUs < 0 {

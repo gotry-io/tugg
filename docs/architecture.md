@@ -8,7 +8,7 @@ What tugg is for is in the [vision](vision.md). This document covers stage 1 of 
 |---|---|---|
 | Command line | The computer you work on | Reads the project, sends a task, shows its log, ends with its exit code |
 | Coordinator | The same computer. One on a machine that stays on is [planned](roadmap.md) | Keeps the queue, the record of every attempt, the results and the files. It runs no tasks itself unless its machine is also a worker |
-| Worker | A machine with room | Runs steps in containers, [on macOS](design/macos.md), or in [virtual machines](design/virtual-machines.md) when they start containers themselves. It has a container engine and an SSH server, and [nothing of tugg is installed](adr/0004-nothing-installed-on-workers.md) |
+| Worker | A machine with room | Runs steps in containers, [on macOS](design/macos.md), or in virtual machines when they [start containers themselves](design/virtual-machines.md) or [change macOS](design/macos-machines.md). It has a container engine and an SSH server, and [nothing of tugg is installed](adr/0004-nothing-installed-on-workers.md) |
 | Runner | Inside the containers on a worker, or under an account of its own on a Mac | Receives files, starts a step's command and writes down [how it ended](design/runner.md). The coordinator brings it along |
 
 You install one executable, which contains all of it. The worker can be the same computer, too.
@@ -31,7 +31,7 @@ you ── tugg make check ──▶ coordinator ── SSH ──▶ container 
 
 ## What can be replaced
 
-tugg uses Docker, and the sandbox of macOS for what needs a Mac. It depends on each in one place. The [engine boundary](design/engines.md) says what tugg needs from whatever runs a step. It is written from tugg's needs, not from Docker's API, and comes with tests that every engine has to pass.
+tugg uses Docker, the sandbox of macOS for what needs a Mac, and Apple's virtual machines for what changes one. It depends on each in one place. The [engine boundary](design/engines.md) says what tugg needs from whatever runs a step. It is written from tugg's needs, not from Docker's API, and comes with tests that every engine has to pass.
 
 | What outlives a change of engine | Why |
 |---|---|
@@ -44,7 +44,7 @@ tugg uses Docker, and the sandbox of macOS for what needs a Mac. It depends on e
 
 | Package | Contents | May use |
 |---|---|---|
-| `cmd/tugg` | The command line. It puts the parts together | `api`, `client`, `config`, `coordinator`, `engine`, `engine/docker`, `engine/mac`, `ledger`, `load`, `login`, `payload`, `project`, `runner`, `ssh`, `virtual` |
+| `cmd/tugg` | The command line. It puts the parts together | `api`, `client`, `config`, `coordinator`, `engine`, `engine/docker`, `engine/mac`, `engine/mac/site`, `ledger`, `load`, `login`, `payload`, `project`, `runner`, `ssh`, `virtual` |
 | `internal/project` | `tugg.toml`, the project's files, and the environment they ask for | `engine`, `pattern`, `runner` |
 | `internal/config` | What the owner says about the machines: `config.toml` | `project` |
 | `internal/client` | Talks to the coordinator | `api`, `runner` |
@@ -108,6 +108,7 @@ This is the only list.
 | Worker | Containers, images and volumes in the container engine, all labeled `tugg` | `tugg worker remove`, or `tugg uninstall` for all workers |
 | A Mac that runs steps on itself | The accounts `tugg`, `tugg2` and so on with their home directories, and a group `tugg`, which `--macos` makes with your consent | Their contents by `tugg worker remove`; the accounts by their owner, as tugg says then |
 | A Mac that starts virtual machines | The directory `~/.tugg/<installation>` in the account that tugg uses, with [a program, vfkit and the disks](design/virtual-machines.md#what-tugg-places-on-the-mac) | `tugg worker remove`, or `tugg uninstall` for all workers |
+| A Mac that starts machines with macOS | The directory `~/.tugg/<installation>-macos` in the account that tugg uses, with a program, [macOS](design/macos-machines.md#what-a-mac-needs) and the disks of environments and caches, which `--macos-machine` makes with your consent | `tugg worker remove`, or `tugg uninstall` for all workers |
 | The computer you work on | The executable, at `~/.local/bin/tugg` if the install script placed it | `tugg uninstall`, or deleting it |
 
 `tugg setup` shows what it will place before it does.
@@ -118,5 +119,5 @@ This is the only list.
 - Whoever may use Docker on a Linux machine controls that machine, as its administrator does. tugg uses an account you name, and gives a step neither the engine's socket nor files of the machine.
 - tugg has no accounts or keys of its own. It reaches workers with your `ssh`, and keeps no password or key.
 - On a Mac without containers, a step has the kernel in common with the owner, is held by [an account and a sandbox](design/macos.md), and cannot read the home directories of others.
-- A step that starts containers has all rights over a [virtual machine](design/virtual-machines.md) that holds nothing of the owner.
+- A step that starts containers or changes macOS has all rights over a virtual machine that holds nothing of the owner. One [with macOS](design/macos-machines.md#a-step-in-its-machine) can read the compilers of the Mac.
 - A container keeps tasks apart; it is not meant for hostile code. tugg runs the code of its user.

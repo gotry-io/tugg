@@ -55,6 +55,7 @@ type worker struct {
 	stray   bool                 // a virtual machine may run there that nobody needs
 	without map[string]time.Time // images that it could not get, until when that counts
 	images  []string             // of a Mac, when it was connected
+	note    string               // for its owner, from the same moment
 	slots   map[string]time.Time // when files can be placed in one again, if that is not long ago
 
 	measuring sync.Mutex // held while this version of the runner finds out what the machine can
@@ -163,10 +164,10 @@ var errGone = errors.New("the machine was removed from the workers")
 var errOff = errors.New("the virtual machine is not in use")
 
 func newWorker(c *Coordinator, w ledger.Worker) *worker {
-	one := &worker{Worker: w, c: c, pace: w.Speed, images: w.Images, stray: true}
+	one := &worker{Worker: w, c: c, pace: w.Speed, images: w.Images, note: w.Note, stray: true}
 	one.host = one
 	one.room = newRoom(func(do func(context.Context)) { c.all.Go(func() { do(c.ctx) }) })
-	if w.OnMac() {
+	if w.IsAccount() {
 		one.room.accounts = 1
 	}
 	give([]*worker{one}, w.Said)
@@ -390,7 +391,7 @@ func (w *worker) connect(ctx context.Context, start bool) (e *link, release func
 				return nil, nil, errors.Join(err, e.Close())
 			}
 			w.state.Lock()
-			w.images = m.Images
+			w.images, w.note = m.Images, m.Note
 			w.state.Unlock()
 		}
 		w.link = e
@@ -444,7 +445,7 @@ func (w *worker) setHere() {
 
 // final are errors that do not go away by trying again.
 func final(err error) bool {
-	for _, one := range []error{engine.ErrUnknown, engine.ErrRunning, engine.ErrNoImage, virtual.ErrLacking, errStop, errGone} {
+	for _, one := range []error{engine.ErrUnknown, engine.ErrRunning, engine.ErrNoImage, engine.ErrFull, virtual.ErrLacking, errStop, errGone} {
 		if errors.Is(err, one) {
 			return true
 		}

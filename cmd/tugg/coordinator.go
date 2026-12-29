@@ -197,6 +197,9 @@ func (f far) Close() error {
 }
 
 func connect(ctx context.Context, installation, dir string, w ledger.Worker) (coordinator.Machine, error) {
+	if w.HasMacs() {
+		return connectMacs(ctx, installation, dir, w.Address)
+	}
 	if w.Address == api.Local {
 		dial := docker.Socket(w.Socket)
 		if len(w.Command) > 0 {

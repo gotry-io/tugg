@@ -78,16 +78,35 @@ func (c *Coordinator) machines(host *worker, memory int64) (all []*worker) {
 // virtual says whether a worker is a virtual machine to which its owner gives enough.
 func (w *worker) virtual() bool { return w.Number > 0 && w.memory()+ownMemory >= leastForMachines }
 
-// own is the memory that a worker takes beside its step.
-func (w *worker) own() int64 {
-	if w.Number > 0 {
+// beside is the memory that a machine takes on a worker beside its step.
+func (w *worker) beside() int64 {
+	switch {
+	case w.Number > 0:
 		return ownMemory
+	case w.HasMacs():
+		return engine.MacOSMemory
 	}
 	return 0
 }
 
-// single says whether a worker runs one step at a time.
-func (w *worker) single() bool { return w.OnMac() || w.Number > 0 }
+// own is what it takes beside a step that has so much.
+func (w *worker) own(memory int64) int64 {
+	if w.HasMacs() {
+		return max(w.beside(), engine.LeastMacOSMemory-memory)
+	}
+	return w.beside()
+}
+
+// atOnce is how many steps a worker can run at most.
+func (w *worker) atOnce() int {
+	switch {
+	case w.IsAccount() || w.Number > 0:
+		return 1
+	case w.HasMacs():
+		return macsAtOnce
+	}
+	return maxSteps
+}
 
 // virtually does something with the connection for a worker's virtual machines, and closes it.
 func (c *Coordinator) virtually(ctx context.Context, w ledger.Worker, do func(Virtual) error) error {

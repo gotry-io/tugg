@@ -140,13 +140,16 @@ func TestHowManyAccounts(t *testing.T) {
 		"mac": 0, "mac --macos": usualAccounts, "--macos mac": usualAccounts, "mac --macos --name x": usualAccounts,
 		"mac --macos 2": 2, "--macos 2 mac": 2, "mac --macos=3": 3,
 	} {
-		if w, n, err := newWorker(strings.Fields(line)); err != nil || n != want || w.Address != "mac" {
-			t.Errorf("%s: %d accounts on %q, %v", line, n, w.Address, err)
+		if w, err := newWorker(strings.Fields(line)); err != nil || w.accounts != want || w.Address != "mac" || w.Macs || w.agreed {
+			t.Errorf("%s: %+v, %v", line, w, err)
 		}
 	}
-	for _, line := range []string{"mac --macos 0", "mac --macos 9", "mac --macos=x", "mac --macos="} {
-		if _, n, err := newWorker(strings.Fields(line)); err == nil {
-			t.Errorf("%s: %d accounts", line, n)
+	for _, line := range []string{"mac --macos 0", "mac --macos 9", "mac --macos=x", "mac --macos=", "mac --yes", "mac --macos --yes"} {
+		if w, err := newWorker(strings.Fields(line)); err == nil {
+			t.Errorf("%s: %+v", line, w)
 		}
+	}
+	if w, err := newWorker(strings.Fields("mac --macos --macos-machine --yes")); err != nil || w.Address != "mac" || !w.Macs || !w.agreed || w.accounts != usualAccounts {
+		t.Errorf("with machines, it is %+v, %v", w, err)
 	}
 }

@@ -156,7 +156,7 @@ func writeWorkers(out io.Writer, all []api.Worker) {
 	}
 	w.Flush()
 	for _, one := range all {
-		if text := aboutMac(one); text != "" {
+		for _, text := range aboutMac(one) {
 			fmt.Fprintf(out, "%s: %s\n", one.Name, text)
 		}
 	}
@@ -181,30 +181,34 @@ func writeWorkers(out io.Writer, all []api.Worker) {
 
 // runs says what kinds of steps a worker takes.
 func runs(w api.Worker) string {
-	if w.NoContainers {
-		return "macOS"
+	var kinds []string
+	for _, one := range []struct {
+		what string
+		has  bool
+	}{{"containers", !w.NoContainers}, {"VMs", w.Virtual}, {"macOS", len(w.Accounts) > 0}, {"macOS VMs", len(w.Macs) > 0}} {
+		if one.has {
+			kinds = append(kinds, one.what)
+		}
 	}
-	kinds := "containers"
-	if w.Virtual {
-		kinds += ", VMs"
-	}
-	if len(w.Accounts) > 0 {
-		kinds += ", macOS"
-	}
-	return kinds
+	return strings.Join(kinds, ", ")
 }
 
-// aboutMac says what a step finds that runs on the Mac itself.
-func aboutMac(w api.Worker) string {
-	if len(w.Accounts) == 0 {
-		return ""
+// aboutMac says what a step finds that runs on the Mac itself, or in a machine with macOS there.
+func aboutMac(w api.Worker) (all []string) {
+	has := func(images []string) string {
+		system, xcodes := engine.Versions(images)
+		if len(xcodes) == 0 {
+			return "macOS " + system + " without Xcode"
+		}
+		return "macOS " + system + " with Xcode " + strings.Join(xcodes, " and ")
 	}
-	system, xcodes := engine.Versions(w.Images)
-	with := "without Xcode"
-	if len(xcodes) > 0 {
-		with = "with Xcode " + strings.Join(xcodes, " and ")
+	if len(w.Accounts) > 0 {
+		all = append(all, fmt.Sprintf("%s, steps at once on macOS: %d", has(w.Images), len(w.Accounts)))
 	}
-	return fmt.Sprintf("macOS %s %s, steps at once on macOS: %d", system, with, len(w.Accounts))
+	if len(w.Macs) > 0 {
+		all = append(all, strings.TrimSpace(has(w.Macs)+" in VMs, for commands that change it. "+w.Note))
+	}
+	return all
 }
 
 // since says how long something took, or takes, if it has not ended.
@@ -228,7 +232,7 @@ func gigabytes(n int64) float64 { return float64(n) / (1 << 30) }
 
 func (c *command) worker(ctx context.Context, args []string) error {
 	const how = `tugg worker list, or
-  tugg worker add <address> [--name <name>] [--macos [4]], or
+  tugg worker add <address> [--name <name>] [--macos [4]] [--macos-machine], or
   tugg worker remove <name> [--lost]`
 	if len(args) == 0 {
 		return mistake(how)
@@ -239,7 +243,7 @@ func (c *command) worker(ctx context.Context, args []string) error {
 	case "list":
 		return c.show(ctx, rest, false)
 	case "add":
-		w, accounts, err := newWorker(rest)
+		w, err := newWorker(rest)
 		if err != nil {
 			return err
 		}
@@ -257,12 +261,17 @@ func (c *command) worker(ctx context.Context, args []string) error {
 			}
 		}
 		add := func() (added api.Worker, err error) {
-			if accounts > 0 {
-				if w.Accounts, err = c.accounts(ctx, w.Address, accounts); err != nil {
+			if w.accounts > 0 {
+				if w.Accounts, err = c.accounts(ctx, w.Address, w.accounts); err != nil {
 					return added, err
 				}
 			}
-			return from.AddWorker(ctx, w)
+			if w.Macs {
+				if err := c.macs(ctx, w.Address, w.agreed); err != nil {
+					return added, err
+				}
+			}
+			return from.AddWorker(ctx, w.NewWorker)
 		}
 		added, err := add()
 		if errors.As(err, new(api.Asks)) && isatty.IsTerminal(os.Stdin.Fd()) {
@@ -376,27 +385,40 @@ func changes(before, now api.Worker) (all []string) {
 	return all
 }
 
-// newWorker reads what tugg worker add is given: the worker, and how many accounts for macOS it is
-// to have.
-func newWorker(args []string) (w api.NewWorker, accounts int, err error) {
+// An addition is what tugg worker add is given.
+type addition struct {
+	api.NewWorker
+	accounts int  // for macOS, that the worker is to have
+	agreed   bool // to preparing macOS for machines there
+}
+
+func newWorker(args []string) (w addition, err error) {
 	for len(args) > 0 {
 		one := args[0]
 		args = args[1:]
 		if !strings.HasPrefix(one, "-") {
 			if w.Address != "" {
-				return w, 0, mistake("one machine at a time, not " + w.Address + " and " + one)
+				return w, mistake("one machine at a time, not " + w.Address + " and " + one)
 			}
 			w.Address = one
 			continue
 		}
+		if one == "--macos-machine" {
+			w.Macs = true
+			continue
+		}
+		if one == "--yes" {
+			w.agreed = true
+			continue
+		}
 		name, value, ok := strings.Cut(one, "=")
 		if name == "--macos" && !ok && (len(args) == 0 || strings.Trim(args[0], "0123456789") != "") {
-			accounts = usualAccounts
+			w.accounts = usualAccounts
 			continue
 		}
 		if !ok {
 			if len(args) == 0 {
-				return w, 0, mistake(name + " needs a value")
+				return w, mistake(name + " needs a value")
 			}
 			value, args = args[0], args[1:]
 		}
@@ -404,12 +426,15 @@ func newWorker(args []string) (w api.NewWorker, accounts int, err error) {
 		case "--name":
 			w.Name = value
 		case "--macos":
-			if accounts, err = strconv.Atoi(value); err != nil || accounts < 1 || accounts > mostAccounts {
-				return w, 0, mistake(fmt.Sprintf("--macos is the number of steps that run on macOS at once, from 1 to %d, not %s", mostAccounts, value))
+			if w.accounts, err = strconv.Atoi(value); err != nil || w.accounts < 1 || w.accounts > mostAccounts {
+				return w, mistake(fmt.Sprintf("--macos is the number of steps that run on macOS at once, from 1 to %d, not %s", mostAccounts, value))
 			}
 		default:
-			return w, 0, mistake("the options are --name and --macos, not " + name + ". How much tugg may use there, and the worker's labels, are in ~/.tugg/" + config.FileName)
+			return w, mistake("the options are --name, --macos, --macos-machine and --yes, not " + name + ". How much tugg may use there, and the worker's labels, are in ~/.tugg/" + config.FileName)
 		}
 	}
-	return w, accounts, nil
+	if w.agreed && !w.Macs {
+		return w, mistake("--yes agrees to what --macos-machine does; nothing else asks for it")
+	}
+	return w, nil
 }

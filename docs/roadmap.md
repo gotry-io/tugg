@@ -35,7 +35,7 @@ Built in this order:
 7. [x] Steps that need macOS, [in the sandbox of a Mac](design/macos.md)
 8. [x] Steps that start containers themselves, [in virtual machines on a Mac](design/virtual-machines.md)
 9. [x] More than [one environment](design/project-file.md#several-environments) in a project
-10. [ ] Steps that change macOS, [in machines with macOS](design/macos-machines.md)
+10. [x] Steps that change macOS, [in machines with macOS](design/macos-machines.md)
 11. [ ] Steps that start containers on Linux, with KVM
 12. [ ] A size limit for what is kept: files, logs and outputs on the coordinator, files and caches on a worker
 13. [ ] A coordinator on a machine that stays on, used from the computers you work on

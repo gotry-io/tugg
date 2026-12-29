@@ -77,6 +77,8 @@ A project that needs Linux too has [both](docs/design/project-file.md#several-en
 
 [Commands on macOS](docs/design/macos.md) says what such a command finds there, and what it does not.
 
+If it also changes the system, because it needs `root`, sets routes or installs a service, `changes-system = true` gives it [a Mac of its own](docs/design/macos-machines.md): a virtual machine with macOS that is new each time. `tugg worker add laptop --macos-machine` prepares that, with 26 GB from Apple.
+
 **5. If a command starts containers itself,** such as `docker compose up`, it gets a Docker of its own, which is empty each time and sees the project's files. This takes a worker that is a Mac with Apple silicon, where tugg starts [a small virtual machine](docs/design/virtual-machines.md) for the command. Nothing has to be installed for that:
 
 ```toml

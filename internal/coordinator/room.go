@@ -46,6 +46,8 @@ func (g given) memory(w ledger.Worker) int64 {
 	switch {
 	case w.Number > 0:
 		return cmp.Or(g.Memory, w.Virtual) - ownMemory
+	case w.HasMacs():
+		return cmp.Or(g.Memory, w.UsualMemory) - engine.MacOSMemory
 	case g.Memory == 0:
 		return w.UsualMemory
 	case g.part && !w.OnMac():
@@ -75,7 +77,14 @@ type need struct {
 	memory     int64
 	declared   bool // the memory, by the project. It belongs to the step from its beginning to its end
 	processors int  // zero stands for all
+
+	// In a machine with macOS, the memory cannot change while the step runs, declared or not.
+	fixed bool
+	more  int64 // that it gets as well, if it is free when it begins
 }
+
+// firm says whether the memory of a step stays as it is from its beginning to its end.
+func (n need) firm() bool { return n.declared || n.fixed }
 
 // A share is which processors a step got. They are set aside for it. The spare ones were free when
 // it started, and it may use them too, until a later step gets them and both do.
@@ -114,7 +123,10 @@ func (c *claim) left() time.Duration {
 // needs is the memory of a step that it can go on with. Nobody has more than there is, or was when it began.
 func (c *claim) needs() int64 {
 	memory := c.memory
-	if !c.declared && c.held > 0 {
+	switch {
+	case c.fixed && c.limit > 0:
+		return c.limit
+	case !c.firm() && c.held > 0:
 		memory = max(memory, c.held+moreMemory)
 	}
 	return min(memory, max(c.wants.memory(), c.limit))
@@ -122,7 +134,7 @@ func (c *claim) needs() int64 {
 
 // keeps is the memory of a step that nobody else gets. The rest of its limit is lent, if there is more.
 func (c *claim) keeps() int64 {
-	if c.declared {
+	if c.firm() {
 		return c.needs()
 	}
 	return max(c.needs(), min(c.taken, max(c.wants.memory(), c.limit)))
@@ -131,8 +143,11 @@ func (c *claim) keeps() int64 {
 // allowed is a limit as an engine needs it. What a step has not declared is a guess, which changes. So the
 // step is not told, and when it needs more, it gets slower first: half as much again can be swapped out.
 func (c *claim) allowed(limit int64) engine.Memory {
-	if c.declared {
+	switch {
+	case c.declared:
 		return engine.Memory{Limit: limit}
+	case c.fixed: // it never gets more, so more of it can be swapped out
+		return engine.Memory{Limit: limit, Swap: 2 * limit, Hidden: true}
 	}
 	return engine.Memory{Limit: limit, Swap: limit / 2, Hidden: true}
 }
@@ -153,12 +168,12 @@ func give(all []*worker, said ledger.Said) {
 	r.given.Store(&given{said, len(all) > 1})
 	r.memory = 0
 	for _, w := range all { // containers can have only a part of what the Mac has
-		r.memory = max(r.memory, w.memory()+w.own())
+		r.memory = max(r.memory, w.memory()+w.beside())
 	}
 	r.processors = make([]bool, all[0].processors())
 	for _, c := range r.running {
 		r.take(c.share, true)
-		c.unsure = !c.declared // so that also one that is alone gets more, or less
+		c.unsure = !c.firm() // so that also one that is alone gets more, or less
 	}
 	r.serve()
 	r.keepDivided()
@@ -190,13 +205,21 @@ func (r *room) wanted(n need) int {
 	return min(n.processors, len(r.processors))
 }
 
-// own is what the virtual machines of these steps take beside them. Two steps in one follow each other.
+// own is what the machines of these steps take beside them. Two steps in one virtual machine follow each other, and
+// so do those of one task on a worker that starts a machine with macOS for each.
 func own(claims []*claim) (all int64) {
-	seen := map[*worker]bool{}
+	type place struct {
+		*worker
+		*task
+	}
+	seen := map[place]int64{}
 	for _, c := range claims {
-		if !seen[c.wants] {
-			seen[c.wants] = true
-			all += c.wants.own()
+		at := place{worker: c.wants}
+		if c.wants.HasMacs() {
+			at.task = c.task
+		}
+		if takes := c.wants.own(c.keeps()); takes > seen[at] {
+			all, seen[at] = all+takes-seen[at], takes
 		}
 	}
 	return all
@@ -237,9 +260,16 @@ func (r *room) shares(claims []*claim) map[*claim]int64 {
 		if c.wants.Number > 0 { // it is the only one there
 			on[c.wants].free = min(on[c.wants].free, max(0, c.needs()+lentMemory-all[c]))
 		}
-		if !c.declared {
+		if !c.firm() {
 			on[c.wants].claims = append(on[c.wants].claims, c)
 			borrowing++
+		}
+	}
+	for _, c := range claims { // which cannot be given later, and not be taken back
+		if more := min(c.more, free, on[c.wants].free); c.limit == 0 && more > 0 {
+			all[c] += more
+			free -= more
+			on[c.wants].free -= more
 		}
 	}
 	// Those whose worker has the least for each come first, so that the others get what is left.
@@ -284,7 +314,7 @@ func (r *room) next() *claim {
 // anybody got something. What is lent to others is not there. Must be called with mu held.
 func (r *room) serve() (served bool) {
 	for {
-		if len(r.queue) > 0 && r.queue[0].declared && r.queue[0].memory > r.queue[0].wants.memory() {
+		if len(r.queue) > 0 && r.queue[0].firm() && r.queue[0].memory > r.queue[0].wants.memory() {
 			r.queue[0].refused = true
 			close(r.queue[0].granted)
 			r.queue = r.queue[1:]
@@ -324,7 +354,7 @@ func (r *room) serve() (served bool) {
 func (r *room) keepDivided() {
 	needed := func() bool {
 		return len(r.queue) > 0 || len(r.running) > 1 || r.over() ||
-			slices.ContainsFunc(r.running, func(c *claim) bool { return c.unsure || c.wants.Number > 0 && !c.declared })
+			slices.ContainsFunc(r.running, func(c *claim) bool { return c.unsure || c.wants.Number > 0 && !c.firm() })
 	}
 	if r.dividing {
 		select {
@@ -415,7 +445,7 @@ func (r *room) look(ctx context.Context) map[*claim]bool {
 	seen := map[*claim]bool{}
 	var asking sync.WaitGroup
 	for _, c := range r.running {
-		if c.declared || !c.begun {
+		if c.firm() || !c.begun {
 			continue
 		}
 		on, attempt := c.wants, c.attempt
@@ -510,7 +540,7 @@ func (r *room) occupy(c *claim, n need, takes time.Duration, limit int64, begun 
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	c.need, c.takes, c.limit, c.since = n, takes, limit, time.Now()
-	c.begun, c.unsure = begun, begun && !n.declared
+	c.begun, c.unsure = begun, begun && !n.firm()
 	if !begun {
 		c.limit = c.keeps()
 	}
@@ -650,7 +680,7 @@ func (r *room) freeAccounts() int {
 	defer r.mu.Unlock()
 	taken := map[*worker]bool{}
 	for _, c := range slices.Concat(r.coming, r.queue, r.running) {
-		if c.wants != nil && c.wants.OnMac() {
+		if c.wants != nil && c.wants.IsAccount() {
 			taken[c.wants] = true
 		}
 	}
@@ -658,40 +688,74 @@ func (r *room) freeAccounts() int {
 }
 
 // first returns those of the claims that came earlier which get their part of this room first. A
-// step for the Mac itself needs an account as well. While there is none for it, it keeps nobody
-// from the memory. free is how many accounts are left after them.
+// step for the Mac itself needs an account as well, and only some machines with macOS can run at once. While there
+// is no place for it, it keeps nobody from the memory. free is how many accounts are left after them.
 func (r *room) first(before []*claim) (ahead []*claim, free int) {
 	free = r.freeAccounts()
+	macs := 0
 	for _, b := range before {
 		if b.wants == nil || b.wants.room != r {
 			continue
 		}
-		if b.wants.OnMac() {
+		switch {
+		case b.wants.IsAccount():
 			if free == 0 {
 				continue
 			}
 			free--
+		case b.wants.HasMacs():
+			if macs++; macs+r.on(b.wants) > b.wants.atOnce() {
+				continue
+			}
 		}
 		ahead = append(ahead, b)
 	}
 	return ahead, free
 }
 
-// turn says how long it takes until a worker is free that runs one step at a time.
-func (r *room) turn(w *worker, ahead []*claim) (wait time.Duration) {
+// turn says how long it takes until a worker can run another step, if it runs only one or two at a time. The steps
+// of one task follow each other.
+func (r *room) turn(w *worker, ahead []*claim) time.Duration {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for _, c := range slices.Concat(ahead, r.coming, r.queue) {
-		if c.wants == w {
-			wait += max(c.takes, time.Second)
+	places := make([]time.Duration, w.atOnce())
+	at := map[*task]int{}
+	add := func(c *claim, takes time.Duration) {
+		if c.wants != w {
+			return
 		}
+		place, has := at[c.task]
+		if !has || c.task == nil {
+			place = slices.Index(places, slices.Min(places))
+			at[c.task] = place
+		}
+		places[place] += takes
 	}
 	for _, c := range r.running {
-		if c.wants == w {
-			wait += c.left()
+		add(c, c.left())
+	}
+	for _, c := range slices.Concat(ahead, r.coming, r.queue) {
+		add(c, max(c.takes, time.Second))
+	}
+	return slices.Min(places)
+}
+
+// on is how many tasks have a worker, or have chosen it.
+func (r *room) on(w *worker) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	tasks, others := map[*task]bool{}, 0
+	for _, c := range slices.Concat(r.coming, r.queue, r.running) {
+		if c.wants != w {
+			continue
+		}
+		if c.task == nil {
+			others++
+		} else {
+			tasks[c.task] = true
 		}
 	}
-	return wait
+	return len(tasks) + others
 }
 
 // use says how much memory no step keeps, and what runs, the oldest first.

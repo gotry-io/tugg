@@ -135,15 +135,15 @@ func TestExpect(t *testing.T) {
 		cpus   int
 		want   need
 	}{
-		"unknown":               {nil, 0, 0, need{1 << 30, false, 1}},
-		"unknown, declared":     {nil, 6 << 30, 3, need{6 << 30, true, 3}},
-		"measured":              {[]ledger.Attempt{run(1000, 2.6, 5000, 0), run(500, 1, 5000, 0)}, 0, 0, need{1200 << 20, false, 3}},
-		"small":                 {[]ledger.Attempt{run(2, 0.1, 5000, 0)}, 0, 0, need{256 << 20, false, 1}},
-		"ran out of memory":     {[]ledger.Attempt{run(1000, 1.6, 2000, 1), run(500, 1, 5000, 0)}, 0, 0, need{2400 << 20, false, 2}},
-		"very short":            {[]ledger.Attempt{{Ending: &runner.Ending{Usage: runner.Usage{Held: 500 << 20, Duration: 5 * time.Millisecond, Processor: 9 * time.Millisecond}}}}, 0, 0, need{600 << 20, false, 1}},
-		"never came to run":     {[]ledger.Attempt{{Memory: 1 << 30, Ending: &runner.Ending{Problem: "x"}}}, 0, 0, need{1 << 30, false, 1}},
-		"declared":              {[]ledger.Attempt{run(1000, 1.6, 5000, 0)}, 6 << 30, 8, need{6 << 30, true, 2}},
-		"not more than allowed": {[]ledger.Attempt{run(1000, 7, 5000, 0)}, 0, 2, need{1200 << 20, false, 2}},
+		"unknown":               {nil, 0, 0, need{memory: 1 << 30, declared: false, processors: 1}},
+		"unknown, declared":     {nil, 6 << 30, 3, need{memory: 6 << 30, declared: true, processors: 3}},
+		"measured":              {[]ledger.Attempt{run(1000, 2.6, 5000, 0), run(500, 1, 5000, 0)}, 0, 0, need{memory: 1200 << 20, declared: false, processors: 3}},
+		"small":                 {[]ledger.Attempt{run(2, 0.1, 5000, 0)}, 0, 0, need{memory: 256 << 20, declared: false, processors: 1}},
+		"ran out of memory":     {[]ledger.Attempt{run(1000, 1.6, 2000, 1), run(500, 1, 5000, 0)}, 0, 0, need{memory: 2400 << 20, declared: false, processors: 2}},
+		"very short":            {[]ledger.Attempt{{Ending: &runner.Ending{Usage: runner.Usage{Held: 500 << 20, Duration: 5 * time.Millisecond, Processor: 9 * time.Millisecond}}}}, 0, 0, need{memory: 600 << 20, declared: false, processors: 1}},
+		"never came to run":     {[]ledger.Attempt{{Memory: 1 << 30, Ending: &runner.Ending{Problem: "x"}}}, 0, 0, need{memory: 1 << 30, declared: false, processors: 1}},
+		"declared":              {[]ledger.Attempt{run(1000, 1.6, 5000, 0)}, 6 << 30, 8, need{memory: 6 << 30, declared: true, processors: 2}},
+		"not more than allowed": {[]ledger.Attempt{run(1000, 7, 5000, 0)}, 0, 2, need{memory: 1200 << 20, declared: false, processors: 2}},
 	} {
 		got := expect(c.runs, api.Settings{Memory: c.memory, CPUs: c.cpus})
 		if (got.memory-c.want.memory)>>20 != 0 || got.declared != c.want.declared || got.processors != c.want.processors {
@@ -163,7 +163,9 @@ func TestRoom(t *testing.T) {
 	w := alone(t, 10*gb, 4)
 	r := w.room
 	nobody := func() {}
-	declared := func(memory int64, processors int) need { return need{memory * gb, true, processors} }
+	declared := func(memory int64, processors int) need {
+		return need{memory: memory * gb, declared: true, processors: processors}
+	}
 	get := func(n need) *claim {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -252,7 +254,7 @@ func TestShares(t *testing.T) {
 	other.share(mac)
 	give([]*worker{mac, account, other}, ledger.Said{})
 	step := func(w *worker, keeps, held int64, declared bool) *claim {
-		return &claim{wants: w, need: need{keeps * gb, declared, 1}, held: held * gb}
+		return &claim{wants: w, need: need{memory: keeps * gb, declared: declared, processors: 1}, held: held * gb}
 	}
 	const more = moreMemory
 	for name, c := range map[string]struct {
@@ -291,22 +293,22 @@ func TestWhenThereIsRoom(t *testing.T) {
 	for _, c := range []struct {
 		n     need
 		takes time.Duration
-	}{{need{4 * gb, true, 1}, 3 * time.Minute}, {need{5 * gb, false, 1}, time.Minute}} { // the second one is lent the rest
+	}{{need{memory: 4 * gb, declared: true, processors: 1}, 3 * time.Minute}, {need{memory: 5 * gb, declared: false, processors: 1}, time.Minute}} { // the second one is lent the rest
 		if err := r.claim(t.Context(), &claim{wants: w}, c.n, c.takes, func() {}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	other := &claim{wants: w, need: need{gb, false, 1}, takes: 10 * time.Minute}
+	other := &claim{wants: w, need: need{memory: gb, declared: false, processors: 1}, takes: 10 * time.Minute}
 	for name, c := range map[string]struct {
 		n     need
 		ahead []*claim
 		want  time.Duration
 	}{
-		"it fits":                        {need{gb, false, 2}, nil, 0},
-		"after the short one":            {need{5 * gb, false, 1}, nil, time.Minute},
-		"after both":                     {need{10 * gb, false, 0}, nil, 3 * time.Minute},
-		"one before it takes the place":  {need{gb, false, 1}, []*claim{other}, time.Minute},
-		"after both and one before that": {need{10 * gb, false, 0}, []*claim{other}, 13 * time.Minute},
+		"it fits":                        {need{memory: gb, declared: false, processors: 2}, nil, 0},
+		"after the short one":            {need{memory: 5 * gb, declared: false, processors: 1}, nil, time.Minute},
+		"after both":                     {need{memory: 10 * gb, declared: false, processors: 0}, nil, 3 * time.Minute},
+		"one before it takes the place":  {need{memory: gb, declared: false, processors: 1}, []*claim{other}, time.Minute},
+		"after both and one before that": {need{memory: 10 * gb, declared: false, processors: 0}, []*claim{other}, 13 * time.Minute},
 	} {
 		if got := r.when(w, c.n, c.ahead); (got-c.want).Abs() > time.Second || (got == 0) != (c.want == 0) {
 			t.Errorf("%s: there is room in %v, want %v", name, got, c.want)

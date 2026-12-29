@@ -138,14 +138,14 @@ func TestARoomThatGetsSmaller(t *testing.T) {
 		c := &claim{wants: w}
 		return c, w.room.claim(t.Context(), c, n, time.Minute, func() {})
 	}
-	first, err := claim(need{4 * gb, true, 3})
+	first, err := claim(need{memory: 4 * gb, declared: true, processors: 3})
 	if err != nil {
 		t.Fatal(err)
 	}
 	// One that waits when it happens is refused, if that is less than it has declared.
 	refused := make(chan error)
 	go func() {
-		_, err := claim(need{6 * gb, true, 1})
+		_, err := claim(need{memory: 6 * gb, declared: true, processors: 1})
 		refused <- err
 	}()
 	eventually(t, "it waits", func() bool { w.room.mu.Lock(); defer w.room.mu.Unlock(); return len(w.room.queue) == 1 })
@@ -158,7 +158,7 @@ func TestARoomThatGetsSmaller(t *testing.T) {
 		t.Errorf("%d processors are free", free)
 	}
 	w.room.release(first)
-	second, err := claim(need{5 * gb, true, 0})
+	second, err := claim(need{memory: 5 * gb, declared: true, processors: 0})
 	if err != nil || !slices.Equal(second.share.processors, []int{0, 1}) {
 		t.Errorf("the next one has %+v, %v", second.share, err)
 	}
@@ -166,7 +166,7 @@ func TestARoomThatGetsSmaller(t *testing.T) {
 	if free := w.room.free(); free != 2 {
 		t.Errorf("%d processors are free after that", free)
 	}
-	third, err := claim(need{gb, true, 1})
+	third, err := claim(need{memory: gb, declared: true, processors: 1})
 	if err != nil || !slices.Equal(third.share.processors, []int{2}) {
 		t.Errorf("the third has %+v, %v", third.share, err)
 	}
