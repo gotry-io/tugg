@@ -111,8 +111,9 @@ Until then, tugg says of such workers that they cannot run a step with `containe
 
 Nothing is decided. They are for steps that change the system: they need `root`, set routes or install a service. What is known:
 
-- vfkit starts macOS only for a user who is logged in at the screen. [Tart](https://github.com/openai/tart) 2.43 needs an unlocked keychain for it.
-- Apple allows two at a time on one Mac. An image takes about 35 GB.
+- **Its setup needs nobody at the screen.** With macOS 27 on the Mac and in the machine, Apple's framework makes the first account and turns SSH on ([`VZMacGuestProvisioningOptions`](https://developer.apple.com/videos/play/wwdc2026/224/)). [UTM](https://github.com/utmapp/UTM/pull/7881) reports that this account is an administrator. The manual of vfkit 0.6.4 does not mention it, so tugg would need a small program of its own.
+- **The account that starts it needs a keychain.** Tried on a laptop with macOS 27.3, over SSH, with an empty disk: it started under the account of its owner, who was logged in, with the lid closed and the screen locked. Under an account that had never logged in at the screen, macOS refused (`VZErrorDomain` -9, "Failed to create new HostKey"). [Tart](https://github.com/openai/tart/blob/main/docs/faq.md) says the same. Whether it starts after the Mac has restarted and before its owner logs in was not tried.
+- Apple allows two at a time on one Mac, and each needs at least 4 GB of memory. An image takes about 35 GB.
 - Of the operations of an engine, everything has to be built: there is no Docker inside.
 
 They are tried when machines with Linux are in use.
