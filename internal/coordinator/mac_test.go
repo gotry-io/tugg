@@ -1,6 +1,10 @@
 package coordinator
 
 import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -11,6 +15,7 @@ import (
 	"github.com/gotry-io/tugg/internal/engine"
 	"github.com/gotry-io/tugg/internal/ledger"
 	"github.com/gotry-io/tugg/internal/load"
+	"github.com/gotry-io/tugg/internal/runner"
 )
 
 const (
@@ -356,4 +361,33 @@ func TestAStepThatBeginsAgainKeepsItsPlace(t *testing.T) {
 		succeeds(t, c, first, one)
 		succeeds(t, c, second, two)
 	})
+}
+
+// Making an environment may start the same programs without the sandbox as the command itself: SwiftPM needs that
+// for fetching packages too.
+func TestInstallingOutsideTheSandbox(t *testing.T) {
+	t.Parallel()
+	h := house{}
+	_, mac := h.add(t, "mac", 8, 16), h.addAccount(t, "tugg@mac")
+	c := h.open(t, t.TempDir())
+	defer c.Close()
+	added(t, c, api.NewWorker{Name: "mac", Address: "mac", Accounts: []string{"tugg@mac"}})
+	r := ask("1")
+	r.Environment = api.Environment{System: engine.MacOS, Image: "macos", Install: []api.Install{{Run: "swift package resolve"}}}
+	r.Step.Outside = []string{"/usr/bin/sandbox-exec"}
+	if _, err := c.Submit(r); err != nil {
+		t.Fatal(err)
+	}
+	for _, command := range []string{"swift package resolve", r.Step.Command[0]} {
+		eventually(t, command+" runs", func() bool { return mac.runs() == 1 })
+		var got runner.Step
+		text, err := os.ReadFile(filepath.Join(mac.places.Attempt, "step.json"))
+		if err := errors.Join(err, json.Unmarshal(text, &got)); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Contains(got.Command, command) || !slices.Equal(got.Outside, r.Step.Outside) {
+			t.Errorf("it runs %+v", got)
+		}
+		mac.end()
+	}
 }

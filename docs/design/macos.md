@@ -113,7 +113,7 @@ system = "macos"
 outside-sandbox = ["/usr/sbin/sshd"]
 ```
 
-What such a program starts is outside as well. A command given to that SSH server can use the network and write everywhere the account may. The account still cannot read the owner's files. A step with such a program counts as having used the network.
+This holds for the commands that install something, too. What such a program starts is outside as well. A command given to that SSH server can use the network and write everywhere the account may. The account still cannot read the owner's files. A step with such a program counts as having used the network.
 
 Bazel does this for `/bin/ps`, for all actions. Here nothing is outside unless the project says so.
 

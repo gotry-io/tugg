@@ -335,7 +335,7 @@ func (t *task) install(p plan, from engine.Source, id step.ID, i, all int, user 
 	q.ID, q.name, q.source, q.keep = id, "install: "+in.Run, from, id.Short()
 	q.claim = &claim{task: t, doing: "installing: " + in.Run, wants: p.worker}
 	q.step = runner.Step{
-		Command: []string{"sh", "-c", in.Run}, Files: in.Files, User: user,
+		Command: []string{"sh", "-c", in.Run}, Files: in.Files, User: user, Outside: p.step.Outside,
 		Caches: slices.DeleteFunc(slices.Clone(p.step.Caches), func(dir string) bool { return slices.Contains(p.own, dir) }),
 
 		TimeLimit: api.UsualTime, LogLimit: api.UsualLog, KeepFree: api.UsualKeepFree,
