@@ -57,6 +57,9 @@ func (c *command) task(ctx context.Context, args []string, o options) error {
 	if err := p.Enter(o.in, args); err != nil {
 		return err
 	}
+	if p.Unused != "" {
+		c.say("Your %s counts, and not %s.", p.File, p.Unused)
+	}
 	recognized := !p.Environment.Known() && p.In == ""
 	r, err := c.request(p, here, args)
 	if err != nil {
@@ -90,7 +93,7 @@ func (c *command) task(ctx context.Context, args []string, o options) error {
 	}
 	err = c.conclude(end)
 	if recognized && end.State == api.Unable {
-		c.say("The environment is the one that tugg found in the project's files. tugg init writes it into a tugg.toml, where you can change it.")
+		c.say("The environment is the one that tugg found in the project's files. tugg init writes it into a tugg.toml, where you can change it; tugg init --local, into one that only you have.")
 	}
 	return err
 }

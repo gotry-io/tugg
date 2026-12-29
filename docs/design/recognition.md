@@ -11,7 +11,7 @@ tugg: The project's files ask for Go 1.27 (go.mod). To change that, let tugg ini
 - `install`, `caches` and `shared-caches` belong to an image that is named, so without one they are an error. The settings of commands and `on` do not need one.
 - What is recognized is said before each task, with the file it comes from.
 - **What is not clear is an error,** and the message names the file and the way out. tugg does not guess, because a check that passed with another version says nothing about the project's.
-- `tugg init` writes the same environment into a `tugg.toml`, to be changed.
+- `tugg init` writes the same environment into a `tugg.toml`, to be changed. `tugg init --local` does so [for you alone](project-file.md#a-file-of-your-own).
 
 The command line does this, before it hands in the task. For the coordinator, a recognized environment is like a written one, with the same [identity](steps.md#environment).
 

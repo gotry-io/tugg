@@ -72,6 +72,21 @@ A command runs in the directory in which you typed it. An unknown key is an erro
 
 **The network.** Nothing has to be set. A step that did not use the network is repeated by itself after an interruption. One that did is not, and tugg says what it asked for ([why](../adr/0006-the-network-is-watched.md)). `network = false` makes sure that a step does not use it. Installing an environment may use the network, since dependencies come from there.
 
+### A file of your own
+
+A project that has no `tugg.toml` and is not to get one, for example because it belongs to others, can have one that only you see:
+
+```bash
+tugg init --local     # writes .git/tugg.toml
+```
+
+- It is in the Git directory, so Git neither tracks nor shows it, and it goes when you delete the clone. All worktrees of the repository have the same one.
+- It has the same keys, and belongs to the top directory of the repository.
+- If the project has a `tugg.toml` there as well, yours counts and nothing of the other one. tugg says so with each command.
+- `tugg init --local` writes a copy of the project's `tugg.toml` if there is one, and otherwise what tugg [recognizes](recognition.md).
+
+Git keeps its own personal settings in the same place, such as `.git/info/exclude`. mise has `mise.local.toml` beside the shared file, which has to be hidden from Git and copied to each worktree. (Documentation of December 2026.)
+
 ### Several environments
 
 A project whose checks have to pass on Linux and on macOS needs both, often for the same command:
@@ -102,7 +117,7 @@ in = "mac"
 |---|---|
 | `tugg <command>` | Runs a command of the project |
 | `tugg run -- <command>` | The same, for a command that has the name of one below |
-| `tugg init` | Writes a `tugg.toml` with the environment that tugg [recognizes](recognition.md) |
+| `tugg init` | Writes a `tugg.toml` with the environment that tugg [recognizes](recognition.md); with `--local`, [one that only you see](#a-file-of-your-own) |
 | `tugg status` | The workers, the steps on them and what they use, the tasks, what waits and why |
 | `tugg log <task>` | The log, followed while the task runs |
 | `tugg fetch <task> <directory>` | Brings its outputs into a new directory |

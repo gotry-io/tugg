@@ -131,9 +131,10 @@ func TestInit(t *testing.T) {
 		t.Fatalf("building tugg: %v", err)
 	}
 	project := t.TempDir()
+	var options []string
 	run := func(dir string, want int, says ...string) {
 		t.Helper()
-		c := exec.Command(to, "init")
+		c := exec.Command(to, append([]string{"init"}, options...)...)
 		c.Dir = dir
 		out, _ := c.CombinedOutput()
 		for _, text := range says {
@@ -166,4 +167,25 @@ func TestInit(t *testing.T) {
 		t.Errorf("it wrote %q, %v", b, err)
 	}
 	run(project, unfinished, "names an environment already")
+
+	// One for its user alone begins with that of the project.
+	options = []string{"--local"}
+	own := filepath.Join(project, ".git", "tugg.toml")
+	run(filepath.Join(project, "sub"), 0, "begins as a copy", ".git/tugg.toml now")
+	if b, err := os.ReadFile(own); err != nil || !strings.Contains(string(b), "image = \"golang:1.27\"") {
+		t.Errorf("the user's own is %q, %v", b, err)
+	}
+	run(project, unfinished, "exists already")
+	put("sub/tugg.toml", "[environment]\nimage = \"x\"\n")
+	run(filepath.Join(project, "sub"), unfinished, "not one")
+	if err := errors.Join(os.Remove(own), os.Remove(filepath.Join(project, "tugg.toml"))); err != nil {
+		t.Fatal(err)
+	}
+	run(project, 0, "Go 1.27 (go.mod)", ".git/tugg.toml now")
+	if err := errors.Join(os.Remove(own), os.Remove(filepath.Join(project, "go.mod"))); err != nil {
+		t.Fatal(err)
+	}
+	run(project, unfinished, "none of the project's files says", "For you alone, it is")
+	options = []string{"--global"}
+	run(project, unfinished, "only --local")
 }

@@ -817,8 +817,7 @@ func top(dir string) (*Project, error) {
 }
 
 // Write makes a new project file. One that exists stays as it is.
-func Write(root string, text []byte) error {
-	name := filepath.Join(root, FileName)
+func Write(name string, text []byte) error {
 	f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if errors.Is(err, fs.ErrExist) {
 		return fmt.Errorf("%s exists already", name)

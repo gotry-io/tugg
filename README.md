@@ -45,7 +45,7 @@ tugg sees from the project's files which versions of Go, Node.js, Python, Rust a
 
 tugg sends the files as they are on your disk, committed or not, runs the command on the machine that is done first, and shows its log. It ends with the command's exit code, so scripts and AI agents use it like the command itself. It ends with 125 when it could not find out how the command ends.
 
-**3. If a project needs something else,** say so in a `tugg.toml` in its top directory. `tugg init` writes one with what tugg has found, to begin with. The image can be any that Docker can fetch, also from a registry for which `docker login` has a login:
+**3. If a project needs something else,** say so in a `tugg.toml` in its top directory. `tugg init` writes one with what tugg has found, to begin with, and `tugg init --local` one that only you have. The image can be any that Docker can fetch, also from a registry for which `docker login` has a login:
 
 ```toml
 [environment]

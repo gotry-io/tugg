@@ -311,3 +311,59 @@ func TestIdentity(t *testing.T) {
 		t.Errorf("the same directory in two worktrees is %q and %q", one, two)
 	}
 }
+
+// The project file in the Git directory is for one user, who has it in all worktrees.
+func TestFileOfTheUser(t *testing.T) {
+	root := t.TempDir()
+	git(t, root, "init", "--quiet")
+	write(t, root, map[string]string{"sub/x": "1"})
+	git(t, root, "add", ".")
+	git(t, root, "-c", "user.name=x", "-c", "user.email=x@example.com", "commit", "--quiet", "-m", "x")
+	other := filepath.Join(t.TempDir(), "other")
+	git(t, root, "worktree", "add", "--quiet", other)
+
+	own, err := Local(root)
+	if err != nil || filepath.Base(own) != FileName || filepath.Base(filepath.Dir(own)) != ".git" {
+		t.Fatalf("it would be in %q, %v", own, err)
+	}
+	if elsewhere, err := Local(filepath.Join(root, "sub")); err != nil || elsewhere != "" {
+		t.Errorf("a directory below the top has %q, %v", elsewhere, err)
+	}
+	if err := Write(own, []byte("[environment]\nimage = \"own\"\n")); err != nil {
+		t.Fatal(err)
+	}
+	find := func(dir, wantRoot, wantImage string, unused bool) {
+		t.Helper()
+		p, err := Find(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.Root != wantRoot || p.Environment.Image != wantImage || (p.Unused != "") != unused {
+			t.Errorf("in %s: %+v", dir, p)
+		}
+	}
+	find(root, root, "own", false)
+	find(filepath.Join(root, "sub"), root, "own", false)
+	find(other, other, "own", false)
+	p, err := Find(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if files, err := p.Files(); err != nil || len(files) != 1 {
+		t.Errorf("the project has the files %+v, %v", files, err)
+	}
+
+	// It comes before the project's own, but not before that of a directory below.
+	write(t, root, map[string]string{FileName: "[environment]\nimage = \"shared\"\n"})
+	find(root, root, "own", true)
+	find(other, other, "own", false)
+	write(t, root, map[string]string{"sub/" + FileName: "[environment]\nimage = \"below\"\n"})
+	find(filepath.Join(root, "sub"), filepath.Join(root, "sub"), "below", false)
+
+	if err := os.WriteFile(own, []byte("nonsense"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Find(root); err == nil || !strings.Contains(err.Error(), own) {
+		t.Errorf("one that cannot be read gives %v", err)
+	}
+}

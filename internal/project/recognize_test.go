@@ -1,6 +1,7 @@
 package project
 
 import (
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -271,7 +272,7 @@ func TestDescribe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := Write(root, text); err != nil {
+	if err := Write(filepath.Join(root, FileName), text); err != nil {
 		t.Fatal(err)
 	}
 	written, err := Find(root)
@@ -281,7 +282,7 @@ func TestDescribe(t *testing.T) {
 	if got, want := written.Environment, p.Environment; !same(got, want) {
 		t.Errorf("written: %+v\nrecognized: %+v", got, want)
 	}
-	if err := Write(root, text); err == nil {
+	if err := Write(filepath.Join(root, FileName), text); err == nil {
 		t.Error("a tugg.toml was overwritten")
 	}
 }

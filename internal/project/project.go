@@ -36,6 +36,8 @@ const FileName = "tugg.toml"
 // A Project is a directory with a project file, or a Git repository.
 type Project struct {
 	Root        string
+	File        string      // the project file that counts, or nothing
+	Unused      string      // the project's own one, if File is the user's
 	In          string      // the name of the environment that Enter has chosen, if it has one
 	Environment Environment // the usual one, until Enter chooses another
 	On          []string    // labels that a worker needs, for commands that do not name their own
@@ -149,30 +151,61 @@ func (d *Duration) UnmarshalText(b []byte) error {
 	return nil
 }
 
-// Find looks for the project file in a directory and those above it. Without one, the project is
-// the Git repository. Its environment has to be recognized if it does not name one.
+// Find looks for the project file in a directory and those above it. In the top directory of a Git repository,
+// the one that only its user sees comes first. Without any, the project is the Git repository. Its environment
+// has to be recognized if it does not name one.
 func Find(dir string) (*Project, error) {
 	dir, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, err
 	}
 	for at := dir; ; at = filepath.Dir(at) {
-		b, err := os.ReadFile(filepath.Join(at, FileName))
-		if err == nil {
+		var there []string
+		own, err := Local(at)
+		if err != nil {
+			return nil, err
+		}
+		for _, name := range []string{own, filepath.Join(at, FileName)} {
+			if _, err := os.Stat(name); err == nil {
+				there = append(there, name)
+			} else if name != "" && !errors.Is(err, fs.ErrNotExist) {
+				return nil, err
+			}
+		}
+		if len(there) > 0 {
+			b, err := os.ReadFile(there[0])
+			if err != nil {
+				return nil, err
+			}
 			p, err := parse(b)
 			if err != nil {
-				return nil, fmt.Errorf("%s: %w", filepath.Join(at, FileName), err)
+				return nil, fmt.Errorf("%s: %w", there[0], err)
 			}
-			p.Root = at
+			p.Root, p.File = at, there[0]
+			if len(there) > 1 {
+				p.Unused = there[1]
+			}
 			return p, nil
-		}
-		if !errors.Is(err, fs.ErrNotExist) {
-			return nil, err
 		}
 		if at == filepath.Dir(at) {
 			return top(dir)
 		}
 	}
+}
+
+// Local is where the user of a Git repository can have a project file that Git does not see, for its top
+// directory. For any other directory it is empty.
+func Local(dir string) (string, error) {
+	if _, err := os.Lstat(filepath.Join(dir, ".git")); errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	} else if err != nil {
+		return "", err
+	}
+	out, err := (&Project{Root: dir}).git("rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(filepath.FromSlash(strings.TrimRight(out, "\n")), FileName), nil
 }
 
 func parse(b []byte) (*Project, error) {

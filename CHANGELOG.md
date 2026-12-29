@@ -5,6 +5,7 @@ User-visible changes by version. Versions follow [Semantic Versioning](https://s
 ## [Unreleased]
 
 - Projects in Swift need no `tugg.toml`: `tugg swift test` runs on a Mac, with the Xcode that `.xcode-version` names or the newest one there, and with the packages that `Package.resolved` names. `/usr/bin/sandbox-exec` may run outside tugg's sandbox then, because SwiftPM opens one itself.
+- A `tugg.toml` that only you have: `tugg init --local` writes it to `.git/tugg.toml`, for a project that is not to have one, for example because it belongs to others. All worktrees of the clone use it.
 - `xcode = "newest"` takes the newest Xcode that a Mac has.
 - The programs in `outside-sandbox` may run outside the sandbox while an environment is made, too. Before, `swift package resolve` under `install` failed.
 - When a command needs an Xcode in a machine with macOS for the first time, tugg says that it starts this Xcode. Before, it spoke of an image that it fetches, and of a registry if that failed.

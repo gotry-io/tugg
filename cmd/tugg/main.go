@@ -26,7 +26,8 @@ const usage = `tugg runs a command of your project on a machine that has room fo
 
   tugg make check             run a command of the project
   tugg run -- <command>       the same, for a command with the name of one below
-  tugg init                   write a tugg.toml with what tugg finds out about the project
+  tugg init                   write a tugg.toml with what tugg finds out about the project;
+                              with --local, one in .git that only you have
   tugg status                 the workers, what runs on them, what waits and why
   tugg log <task>             what a task has written, followed while it runs
   tugg fetch <task> <dir>     bring its outputs into a new directory
