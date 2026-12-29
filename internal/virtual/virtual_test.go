@@ -142,18 +142,24 @@ func TestWhatTheMacAnswers(t *testing.T) {
 		t.Errorf("a broken connection says %v", err)
 	}
 	// Whoever is killed there on this side, the Mac's part notices it by its input.
-	one.answers("start", `exec 3<&0; (cat <&3 > /dev/null; echo over > "$HOME/.tugg/me/over") & wait`)
-	short, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
-	defer cancel()
-	began := time.Now()
-	if err := one.Start(short, 3, "mine", 4, 5<<30); !errors.Is(err, context.DeadlineExceeded) || time.Since(began) < 300*time.Millisecond {
-		t.Errorf("a machine that starts for long says %v after %v", err, time.Since(began))
-	}
-	for one.read("over") == "" {
-		if time.Sleep(10 * time.Millisecond); time.Since(began) > 10*time.Second {
-			t.Fatal("it still waits for the machine")
+	one.answers("start", `exec 3<&0; (cat <&3 > /dev/null; echo over > "$HOME/.tugg/me/over") & echo began > "$HOME/.tugg/me/began"; wait`)
+	until := func(name string) {
+		for began := time.Now(); one.read(name) == ""; time.Sleep(10 * time.Millisecond) {
+			if time.Since(began) > 20*time.Second {
+				t.Errorf("nothing says that it is %s", name)
+				return
+			}
 		}
 	}
+	short, cancel := context.WithCancel(ctx)
+	go func() {
+		defer cancel()
+		until("began")
+	}()
+	if err := one.Start(short, 3, "mine", 4, 5<<30); !errors.Is(err, context.Canceled) {
+		t.Errorf("a machine that starts until nobody waits any longer says %v", err)
+	}
+	until("over")
 	one.answers("use", "echo 12345")
 	if use, err := one.Use(ctx, 3); use != 12345 || err != nil {
 		t.Errorf("it uses %d, %v", use, err)
