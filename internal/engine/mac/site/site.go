@@ -422,9 +422,9 @@ func (s *Site) keep(id, environment string) error {
 		}
 		// macOS does not say how much of a copy is its own. That is what has come to it, as far as it was not
 		// written over something else.
-		size := macos.Size(to)
+		size := runner.Size(to)
 		if from != "" {
-			size = max(0, size-macos.Size(from))
+			size = max(0, size-runner.Size(from))
 		}
 		note := filepath.Join(to, own)
 		if err := os.WriteFile(note, strconv.AppendInt(nil, size, 10), 0o600); err != nil {
@@ -510,12 +510,12 @@ func (s *Site) weigh() ([]engine.Item, error) {
 	for _, one := range all {
 		switch one.Kind {
 		case engine.KindVolume:
-			one.Size = macos.Size(s.Where(one.ID))
+			one.Size = runner.Size(s.Where(one.ID))
 		case engine.KindEnvironment:
 			dir := s.Environment(one.ID)
 			text, _ := os.ReadFile(filepath.Join(dir, own))
 			if one.Size, err = strconv.ParseInt(string(text), 10, 64); err != nil {
-				one.Size = macos.Size(dir)
+				one.Size = runner.Size(dir)
 			}
 		default:
 			continue

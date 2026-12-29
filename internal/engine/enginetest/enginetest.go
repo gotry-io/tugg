@@ -805,6 +805,11 @@ func (b *bench) weighed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for i, one := range all {
+		if one.Size == engine.Unweighed && one.Kind == engine.KindVolume {
+			all[i].Size = b.weighVolume(ctx, t, one.ID)
+		}
+	}
 	const mb, block = 1 << 20, 4 << 10 // an engine can write down something beside an environment
 	slack := int64(3)                  // what a system writes besides
 	if b.outside.Alone {
@@ -829,6 +834,19 @@ func (b *bench) weighed(t *testing.T) {
 			t.Errorf("%+v is among what has a size", one)
 		}
 	}
+}
+
+func (b *bench) weighVolume(ctx context.Context, t *testing.T, volume string) (size int64) {
+	t.Helper()
+	conn, err := b.engine.Talk(ctx, engine.Talk{Environment: runnerEnvironment, Command: []string{runner.InImage, "weigh", "/x"}, Mounts: []engine.Mount{{Volume: volume, Path: "/x", ReadOnly: true}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := fmt.Fscan(conn, &size); err != nil {
+		t.Fatalf("weighing %s: %v", volume, err)
+	}
+	return size
 }
 
 // TestDamagedCache harms a cache between two attempts, on a worker where it is a disk.

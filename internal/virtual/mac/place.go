@@ -26,6 +26,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/gotry-io/tugg/internal/macos"
+	"github.com/gotry-io/tugg/internal/runner"
 )
 
 // What starts a machine, as its makers have released and signed it. macOS demands the signature.
@@ -181,7 +182,7 @@ func (p Place) Sizes() (map[int]int64, error) {
 	all, err := p.machines()
 	sizes := map[int]int64{}
 	for _, n := range all {
-		sizes[n] = macos.Size(p.Machine(n).dir)
+		sizes[n] = runner.Size(p.Machine(n).dir)
 	}
 	return sizes, err
 }

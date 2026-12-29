@@ -59,8 +59,8 @@ type Engine interface {
 	// List names everything tugg has placed on the worker.
 	List(ctx context.Context) ([]Item, error)
 
-	// Weigh lists the environments, images and volumes among these with their sizes. An image that is a part of
-	// the machine is not there, since nobody could fetch it again.
+	// Weigh lists the environments, images and volumes among these with their sizes, or Unweighed volumes. An image
+	// that is a part of the machine is not there, since nobody could fetch it again.
 	Weigh(ctx context.Context) ([]Item, error)
 
 	// Remove deletes one of these, also when it is running. If it does not exist, that is
@@ -252,6 +252,10 @@ type Item struct {
 	// says it.
 	Size int64
 }
+
+// Unweighed is the size of a volume that an engine could only find out together with those of others, which can be
+// large. The runner adds up its files instead.
+const Unweighed = -1
 
 // ImageID is the ID of the item for an image, by the name that Resolve has given to it.
 func ImageID(name string) string {

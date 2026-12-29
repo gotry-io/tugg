@@ -25,31 +25,6 @@ func Clone(from, to string) error {
 	return nil
 }
 
-// Size is what a file or a directory takes on the disk, as far as this account sees it. What shares its disk with a
-// copy counts in full.
-func Size(path string) (all int64) {
-	seen := map[uint64]bool{} // files with more than one name
-	_ = filepath.WalkDir(path, func(_ string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return nil // it has just been removed, or is not for this account
-		}
-		info, err := d.Info()
-		if err != nil {
-			return nil
-		}
-		file, ok := info.Sys().(*syscall.Stat_t)
-		if !ok || seen[file.Ino] {
-			return nil
-		}
-		if file.Nlink > 1 && !d.IsDir() {
-			seen[file.Ino] = true
-		}
-		all += file.Blocks * 512
-		return nil
-	})
-	return all
-}
-
 // Delete removes a file or a directory, also what somebody has protected from that.
 func Delete(path string) error {
 	err := os.RemoveAll(path)

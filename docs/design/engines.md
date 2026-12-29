@@ -31,7 +31,7 @@ A worker is a machine, not an engine. A Mac can offer containers, the sandbox an
 | `Keep` | Makes an environment out of an ended attempt, without its volumes |
 | `End` | Ends an attempt by force |
 | `List` | What tugg has placed on this worker |
-| `Weigh` | The same, with the space that each takes. It takes longer than `List` |
+| `Weigh` | The same, with the space that each takes. It takes longer than `List`. An engine can leave volumes to the runner, which mounts them and adds up their files |
 | `Remove` | Deletes one of these |
 
 Copying files, time limits and judging how a command ended are not here. The [runner](runner.md) does them the same way with every engine.
@@ -68,6 +68,7 @@ Names of containers and images, the engine's own codes and its error texts stay 
 - An image is fetched by its checksum, so the tags the machine's owner uses stay as they are. tugg gives it a name of its own, also when somebody else has named it already, and removes the image with that name if nobody has another for it. So two installations of tugg can use one machine, and one that leaves takes nothing from the other.
 - After a broken connection, the log is read again from a minute before its newest entry, and the entries seen are counted off (rule 4). The two outputs of a command are written down side by side, so the times in a log are not quite in order.
 - `Keep` is a commit. It does not contain directories that the base image declares as volumes, such as the data directory of a database image.
+- Docker can only say how much all volumes on a machine take, also those of others, and adds up every file for that. This took half a minute on a NAS. So the runner weighs those of tugg.
 - An installation that stores images with containerd, as new ones do, has each layer twice, packed and unpacked. The sizes that Docker says, and so `Weigh`, count both.
 - cgroup version 1, which older systems have, works too. Kernels before 4.13 do not count what the memory limit ended. There a step whose process was ended goes on until it ends by itself or reaches its time limit, and the runner says that it is not sure when a command seems to have succeeded, and Docker is asked, which notices it. If the container is gone by then, the step counts as interrupted. Docker supports version 1 until May 2029.
 - A limit is hidden by masking the files that tell it, as Docker does with those that tell too much about the machine. A list of tugg's own takes the place of Docker's, so tugg asks a container that never starts what is in Docker's, and adds to it.

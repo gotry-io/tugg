@@ -570,28 +570,28 @@ func (e *Engine) List(ctx context.Context) ([]engine.Item, error) {
 	for _, i := range images.Items {
 		all = append(all, e.itemsOf(i.Labels, i.RepoTags)...)
 	}
+	volumes, err := e.volumes(ctx, 0)
+	return append(all, volumes...), err
+}
+
+func (e *Engine) volumes(ctx context.Context, size int64) (all []engine.Item, err error) {
 	volumes, err := e.api.VolumeList(ctx, client.VolumeListOptions{Filters: e.mine()})
 	if err != nil {
 		return nil, fmt.Errorf("listing volumes: %w", err)
 	}
 	for _, v := range volumes.Items {
-		all = append(all, engine.Item{Kind: engine.KindVolume, ID: v.Labels[labelID]})
+		all = append(all, engine.Item{Kind: engine.KindVolume, ID: v.Labels[labelID], Size: size})
 	}
 	return all, nil
 }
 
-// Weigh asks for the sizes of all volumes, which Docker adds up at that moment. The size of an image includes that
-// of the one under it, which is the largest one whose layers it begins with.
+// Weigh leaves volumes to the runner: Docker says their sizes only for all that are there, and adds up the files of
+// each for that. The size of an image includes that of the one under it, which is the largest one whose layers it
+// begins with.
 func (e *Engine) Weigh(ctx context.Context) ([]engine.Item, error) {
-	volumes, err := e.api.DiskUsage(ctx, client.DiskUsageOptions{Volumes: true, Verbose: true})
+	all, err := e.volumes(ctx, engine.Unweighed)
 	if err != nil {
-		return nil, fmt.Errorf("weighing volumes: %w", err)
-	}
-	var all []engine.Item
-	for _, v := range volumes.Volumes.Items {
-		if v.Labels[labelOwner] == e.owner && v.UsageData != nil {
-			all = append(all, engine.Item{Kind: engine.KindVolume, ID: v.Labels[labelID], Size: max(0, v.UsageData.Size)})
-		}
+		return nil, err
 	}
 	listed, err := e.api.ImageList(ctx, client.ImageListOptions{})
 	if err != nil {

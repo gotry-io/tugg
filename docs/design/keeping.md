@@ -29,7 +29,7 @@ On the coordinator's computer, a task goes with everything that belongs to it: i
 ## When
 
 - **While a step runs there,** once an hour at most, beside the step. Only then is the disk of a virtual machine within reach.
-- **Before a step** if the disk is nearly full, every ten minutes at most. The step waits for it, since otherwise it could fail for lack of space that tugg itself takes. Its log says so.
+- **Before a step** if the disk is nearly full, every ten minutes at most. The step waits for it, since otherwise it could fail for lack of space that tugg itself takes, but for a minute at most: a full disk is often a slow one. Its log says so.
 - **After a step** if there was too much and the step had used it.
 - **On the coordinator's computer** when the coordinator starts and after a task, once an hour at most.
 

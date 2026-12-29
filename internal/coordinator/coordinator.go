@@ -57,6 +57,7 @@ type Coordinator struct {
 	stop   context.CancelCauseFunc
 	all    sync.WaitGroup
 	pause  time.Duration // before a registry is asked for the second time
+	hurry  time.Duration // for which a step waits until a disk that is nearly full is tidied
 
 	mu      sync.Mutex
 	workers map[string]*worker
@@ -102,7 +103,7 @@ func Open(o Options) (*Coordinator, error) {
 		Options: o, ledger: records, store: files, lock: lock,
 		workers: map[string]*worker{}, tasks: map[int64]*task{}, making: map[string]chan struct{}{},
 	}
-	c.pause = time.Second
+	c.pause, c.hurry = time.Second, time.Minute
 	c.waiting.changed = make(chan struct{})
 	c.ctx, c.stop = context.WithCancelCause(context.Background())
 	if err := c.resume(); err != nil {

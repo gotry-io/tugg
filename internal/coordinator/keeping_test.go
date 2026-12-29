@@ -215,6 +215,29 @@ func TestADiskThatIsNearlyFull(t *testing.T) {
 }
 
 // A virtual machine that does not run is deleted as a whole, and in one that runs, what no step uses.
+// A step does not wait for long until a disk is tidied that is slow because it is full.
+func TestADiskThatIsSlow(t *testing.T) {
+	t.Parallel()
+	h, dir := house{}, t.TempDir()
+	one := h.add(t, "one", 8, 16)
+	one.load.Disk, one.load.Free = 100*gigabyte, 5*gigabyte
+	c := h.open(t, dir)
+	defer c.Close()
+	c.hurry = 10 * time.Millisecond
+	added(t, c, api.NewWorker{Name: "one", Address: "one"})
+	one.has(t, c, "one", thing(engine.KindVolume, "first", 6), time.Hour)
+	one.set(func() { one.hangs = true })
+	id := submit(t, c, "1", api.Settings{})
+	eventually(t, "it runs", func() bool { return one.runs() == 1 })
+	if host := c.worker("one"); len(one.gone()) > 0 || host.tidying.TryLock() {
+		t.Error("the disk is not being tidied beside it")
+	}
+	one.end()
+	if end, _ := outcome(t, c, id); end.State != api.Succeeded {
+		t.Errorf("it ended as %+v", end)
+	}
+}
+
 func TestTheDisksOfVirtualMachines(t *testing.T) {
 	t.Parallel()
 	h, dir := house{}, t.TempDir()

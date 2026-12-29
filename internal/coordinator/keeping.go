@@ -3,9 +3,11 @@ package coordinator
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -161,20 +163,29 @@ func (w *worker) isDue(hurry bool) bool {
 }
 
 // makeRoom has a machine give up what is too much, from time to time, while a step of the task is there. The step
-// waits for that only if the disk is nearly full. If it fails, the next time comes.
+// waits for that only if the disk is nearly full, and not for long. If it fails, the next time comes.
 func (t *task) makeRoom(w *worker) {
 	host := t.c.machineOf(w)
 	if host == nil {
 		return
 	}
 	hurry := t.c.lacks(host) > 0
-	switch {
-	case !host.isDue(hurry):
-	case hurry:
-		t.say("The disk of %s is nearly full. Looking for what can be deleted there.", host.Machine())
-		_ = t.c.tidy(t.ctx, host)
-	default:
-		t.c.all.Go(func() { _ = t.c.tidy(t.c.ctx, host) })
+	if !host.isDue(hurry) {
+		return
+	}
+	done := make(chan struct{})
+	t.c.all.Go(func() {
+		defer close(done)
+		_ = t.c.tidy(t.c.ctx, host)
+	})
+	if !hurry {
+		return
+	}
+	t.say("The disk of %s is nearly full. Looking for what can be deleted there.", host.Machine())
+	select {
+	case <-done:
+	case <-time.After(t.c.hurry):
+	case <-t.ctx.Done():
 	}
 }
 
@@ -267,10 +278,18 @@ func (c *Coordinator) weighed(ctx context.Context, w *worker) ([]engine.Item, er
 		return nil, err
 	}
 	sizes := map[engine.Item]int64{} // an environment can be there twice, once without its name
+	var volumes []string
 	for _, one := range found {
-		if one.Kind != engine.KindVolume || !attemptNames.MatchString(one.ID) {
+		switch {
+		case one.Kind == engine.KindVolume && attemptNames.MatchString(one.ID):
+		case one.Size == engine.Unweighed:
+			volumes = append(volumes, one.ID)
+		default:
 			sizes[engine.Item{Kind: one.Kind, ID: one.ID}] += one.Size
 		}
+	}
+	if err := c.weighVolumes(ctx, w, link, volumes, sizes); err != nil {
+		return nil, err
 	}
 	if slices.ContainsFunc(c.list(), func(one *worker) bool { return one.Beside == w.Name && one.Number > 0 }) {
 		if err := c.virtually(ctx, w.Worker, func(v Virtual) error {
@@ -289,6 +308,37 @@ func (c *Coordinator) weighed(ctx context.Context, w *worker) ([]engine.Item, er
 		items = append(items, one)
 	}
 	return items, nil
+}
+
+// weighVolumes has the runner add up what is in volumes. Only tidy deletes them, so they stay for that long.
+func (c *Coordinator) weighVolumes(ctx context.Context, w *worker, link engine.Engine, volumes []string, sizes map[engine.Item]int64) error {
+	if len(volumes) == 0 {
+		return nil
+	}
+	program, err := c.runnerFor(w.Worker)
+	if err != nil {
+		return err
+	}
+	about := []string{"weigh"}
+	var mounts []engine.Mount
+	for i, volume := range volumes {
+		mounts = append(mounts, engine.Mount{Volume: volume, Path: fmt.Sprintf("/volumes/%d", i), ReadOnly: true})
+		about = append(about, mounts[i].Path)
+	}
+	text, err := asked(ctx, link, w.Name, program, mounts, about...)
+	if err != nil {
+		return err
+	}
+	lines := strings.Fields(text)
+	if len(lines) != len(volumes) {
+		return fmt.Errorf("the runner on %s wrote %q about %d volumes", w.Name, text, len(volumes))
+	}
+	for i, volume := range volumes {
+		if sizes[engine.Item{Kind: engine.KindVolume, ID: volume}], err = strconv.ParseInt(lines[i], 10, 64); err != nil {
+			return fmt.Errorf("the runner on %s: %w", w.Name, err)
+		}
+	}
+	return nil
 }
 
 // giveUp deletes something, unless a step uses it. A task that is about to use it waits, and then finds that it is

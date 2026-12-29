@@ -293,25 +293,35 @@ func (c *Coordinator) measureSpeed(ctx context.Context, link engine.Engine, reco
 	if record.MeasuredBy == by {
 		return nil
 	}
-	if err := link.Import(ctx, by, runner.InImage, program); err != nil {
-		return err
-	}
-	conn, err := link.Talk(ctx, engine.Talk{Environment: by, Command: []string{runner.InImage, "speed"}})
+	text, err := asked(ctx, link, record.Name, program, nil, "speed")
 	if err != nil {
 		return err
 	}
-	defer conn.Close()
-	defer context.AfterFunc(ctx, func() { conn.Close() })() // a container that hangs does not end by itself
-	text, err := io.ReadAll(conn)
-	if err != nil {
-		return fmt.Errorf("the runner on %s does not work: %w", record.Name, err)
-	}
-	speed, err := strconv.ParseFloat(strings.TrimSpace(string(text)), 64)
+	speed, err := strconv.ParseFloat(strings.TrimSpace(text), 64)
 	if err != nil {
 		return fmt.Errorf("the runner on %s wrote %q instead of its speed", record.Name, text)
 	}
 	record.Speed, record.MeasuredBy = speed, by
 	return nil
+}
+
+// asked has the runner on a worker find something out, and returns what it writes.
+func asked(ctx context.Context, link engine.Engine, worker string, program []byte, mounts []engine.Mount, about ...string) (string, error) {
+	by := helper(program)
+	if err := link.Import(ctx, by, runner.InImage, program); err != nil {
+		return "", err
+	}
+	conn, err := link.Talk(ctx, engine.Talk{Environment: by, Command: append([]string{runner.InImage}, about...), Mounts: mounts})
+	if err != nil {
+		return "", err
+	}
+	defer conn.Close()
+	defer context.AfterFunc(ctx, func() { conn.Close() })() // a container that hangs does not end by itself
+	text, err := io.ReadAll(conn)
+	if err != nil {
+		return "", fmt.Errorf("the runner on %s does not work: %w", worker, err)
+	}
+	return string(text), nil
 }
 
 // closed keeps new steps away from a worker that has none.

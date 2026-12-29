@@ -51,7 +51,7 @@ type machine struct {
 	again   chan struct{} // if there is one, the image comes again when it is closed
 	speed   float64
 	paced   int              // how often that was measured
-	hangs   bool             // instead of measuring it
+	hangs   bool             // instead of measuring it, or of weighing volumes
 	bare    bool             // it runs no containers
 	uses    map[string]int64 // the memory of attempts
 	limits  map[string]engine.Memory
@@ -220,7 +220,13 @@ func (m *machine) Weigh(context.Context) ([]engine.Item, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.weighed++
-	return slices.DeleteFunc(slices.Clone(m.items), func(i engine.Item) bool { return i == prepared }), m.away
+	all := slices.DeleteFunc(slices.Clone(m.items), func(i engine.Item) bool { return i == prepared })
+	for i := range all {
+		if all[i].Kind == engine.KindVolume {
+			all[i].Size = engine.Unweighed
+		}
+	}
+	return all, m.away
 }
 
 func (m *machine) Remove(_ context.Context, item engine.Item) error {
@@ -240,15 +246,30 @@ func (m *machine) Talk(_ context.Context, t engine.Talk) (io.ReadWriteCloser, er
 		defer there.Close()
 		m.mu.Lock()
 		defer m.mu.Unlock()
+		hang := func() {
+			m.mu.Unlock()
+			_, _ = there.Read(make([]byte, 1)) // until the other side gives up
+			m.mu.Lock()
+		}
 		switch t.Command[1] {
 		case "speed":
 			if m.paced++; m.hangs {
-				m.mu.Unlock()
-				_, _ = there.Read(make([]byte, 1)) // until the other side gives up
-				m.mu.Lock()
+				hang()
 				return
 			}
 			fmt.Fprintln(there, m.speed)
+		case "weigh":
+			if m.hangs {
+				hang()
+				return
+			}
+			for i, path := range t.Command[2:] {
+				at := slices.IndexFunc(m.items, func(one engine.Item) bool { return one.Kind == engine.KindVolume && one.ID == t.Mounts[i].Volume })
+				if at < 0 || path != t.Mounts[i].Path || !t.Mounts[i].ReadOnly {
+					return
+				}
+				fmt.Fprintln(there, m.items[at].Size)
+			}
 		case "send":
 			report := m.reports[t.Mounts[0].Volume]
 			if report == nil {
