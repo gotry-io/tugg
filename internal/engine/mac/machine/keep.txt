@@ -5,6 +5,7 @@ com.apple.aslmanager
 com.apple.auditd
 com.apple.autofsd
 com.apple.automountd
+com.apple.bsd.dirhelper
 com.apple.cfprefsd.xpc.daemon
 com.apple.configd
 com.apple.containermanagerd
