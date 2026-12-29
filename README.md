@@ -73,6 +73,8 @@ system = "macos"
 xcode = "27.2"
 ```
 
+A project that needs Linux too has [both](docs/design/project-file.md#several-environments): `[environments.mac]` instead of `[environment]`, and `tugg --in mac make test`.
+
 [Commands on macOS](docs/design/macos.md) says what such a command finds there, and what it does not.
 
 **5. If a command starts containers itself,** such as `docker compose up`, it gets a Docker of its own, which is empty each time and sees the project's files. This takes a worker that is a Mac with Apple silicon, where tugg starts [a small virtual machine](docs/design/virtual-machines.md) for the command. Nothing has to be installed for that:

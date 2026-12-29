@@ -40,6 +40,7 @@ type Request struct {
 
 // An Environment is an image and what is installed on it.
 type Environment struct {
+	Name    string    `json:"name,omitempty"`   // that the project gives to it, if it has more than one
 	System  string    `json:"system,omitempty"` // engine.MacOS, or empty for a container
 	Image   string    `json:"image"`
 	Install []Install `json:"install,omitempty"`
@@ -90,6 +91,7 @@ type Task struct {
 	ID      int64         `json:"id"`
 	Project string        `json:"project"`
 	Command string        `json:"command"`
+	In      string        `json:"in,omitempty"` // the name of its environment, if it has one
 	State   State         `json:"state"`
 	Exit    int           `json:"exit"`              // the command's, if it ended by itself
 	Reason  string        `json:"reason,omitempty"`  // of a state other than succeeded
@@ -99,6 +101,14 @@ type Task struct {
 	Created time.Time     `json:"created"`
 	Started time.Time     `json:"started,omitzero"`
 	Ended   time.Time     `json:"ended,omitzero"`
+}
+
+// Title is what people see of a command: the command, and the name of its environment if it has one.
+func Title(command, in string) string {
+	if in == "" {
+		return command
+	}
+	return command + " (" + in + ")"
 }
 
 // An Event is a part of what a person sees of a task.
@@ -158,7 +168,8 @@ type Step struct {
 	Task       int64     `json:"task"`
 	Project    string    `json:"project"`
 	Command    string    `json:"command"` // the task's
-	Doing      string    `json:"doing"`   // which part of it
+	In         string    `json:"in,omitempty"`
+	Doing      string    `json:"doing"` // which part of it
 	Since      time.Time `json:"since"`
 	Processors int       `json:"processors"` // set aside for it
 	Memory     int64     `json:"memory"`     // set aside for it

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
@@ -35,9 +36,41 @@ const FileName = "tugg.toml"
 // A Project is a directory with a project file, or a Git repository.
 type Project struct {
 	Root        string
-	Environment Environment
-	On          []string // labels that a worker needs, for commands that do not name their own
+	In          string      // the name of the environment that Enter has chosen, if it has one
+	Environment Environment // the usual one, until Enter chooses another
+	On          []string    // labels that a worker needs, for commands that do not name their own
 	Commands    map[string]Command
+
+	others map[string]Environment
+}
+
+// Command returns the settings of a command, given as words.
+func (p *Project) Command(words []string) Command {
+	return p.Commands[strings.Join(strings.Fields(strings.Join(words, " ")), " ")]
+}
+
+// Enter chooses the environment with this name. Without a name, it is the one that the command always
+// has, or the usual one.
+func (p *Project) Enter(name string, command []string) error {
+	if name == "" {
+		name = p.Command(command).In
+	}
+	if name == "" {
+		return nil
+	}
+	e, ok := p.others[name]
+	if !ok {
+		return p.without(name)
+	}
+	p.In, p.Environment = name, e
+	return nil
+}
+
+func (p *Project) without(name string) error {
+	if len(p.others) == 0 {
+		return fmt.Errorf("the project has no environment %q; %s would describe it under [environments.%s]", name, FileName, name)
+	}
+	return fmt.Errorf("the project has no environment %q; it has: %s", name, strings.Join(slices.Sorted(maps.Keys(p.others)), ", "))
 }
 
 // An Environment is what a command finds besides the project's files.
@@ -68,6 +101,7 @@ type Install struct {
 // A Command has settings that differ from the usual ones.
 type Command struct {
 	Run        string         `toml:"run"`
+	In         string         `toml:"in"` // the environment it always has
 	Inputs     []string       `toml:"inputs"`
 	Outputs    []string       `toml:"outputs"`
 	Memory     Size           `toml:"memory"`
@@ -140,9 +174,10 @@ func Find(dir string) (*Project, error) {
 
 func parse(b []byte) (*Project, error) {
 	var file struct {
-		On          []string           `toml:"on"`
-		Environment Environment        `toml:"environment"`
-		Command     map[string]Command `toml:"command"`
+		On           []string               `toml:"on"`
+		Environment  Environment            `toml:"environment"`
+		Environments map[string]Environment `toml:"environments"`
+		Command      map[string]Command     `toml:"command"`
 	}
 	known, err := toml.Decode(string(b), &file)
 	if err != nil {
@@ -154,15 +189,18 @@ func parse(b []byte) (*Project, error) {
 		}
 		return nil, fmt.Errorf("the key %s is not known", key)
 	}
-	e := file.Environment
-	if e.System != "" && e.System != engine.Linux && e.System != engine.MacOS {
-		return nil, fmt.Errorf("the system %q is not known; it is %q or %q", e.System, engine.Linux, engine.MacOS)
+	p := &Project{Environment: file.Environment, On: file.On, Commands: file.Command, others: file.Environments}
+	if err := p.Environment.settle(); err != nil {
+		return nil, fmt.Errorf("[environment]: %w", err)
 	}
-	if !e.Known() && len(e.Install)+len(e.Caches)+len(e.Shared) > 0 {
-		return nil, errors.New("what [environment] installs and keeps belongs to an image, so it needs one, such as image = \"python:3.13\"; tugg init shows the one that tugg would take")
-	}
-	if err := e.settle(); err != nil {
-		return nil, err
+	for name, e := range p.others {
+		if !environmentName.MatchString(name) {
+			return nil, fmt.Errorf("the name of the environment %q has to consist of small letters, digits and hyphens", name)
+		}
+		if err := e.settle(); err != nil {
+			return nil, fmt.Errorf("[environments.%s]: %w", name, err)
+		}
+		p.others[name] = e
 	}
 	for name, c := range file.Command {
 		if name != strings.Join(strings.Fields(name), " ") || name == "" {
@@ -171,6 +209,9 @@ func parse(b []byte) (*Project, error) {
 		if err := errors.Join(patterns(c.Inputs), patterns(c.Outputs)); err != nil {
 			return nil, fmt.Errorf("the command %q: %w", name, err)
 		}
+		if _, ok := p.others[c.In]; !ok && c.In != "" {
+			return nil, fmt.Errorf("the command %q: %w", name, p.without(c.In))
+		}
 		if c.CPUs < 0 {
 			return nil, fmt.Errorf("the command %q: cpus cannot be negative", name)
 		}
@@ -178,11 +219,19 @@ func parse(b []byte) (*Project, error) {
 			return nil, fmt.Errorf("the command %q is described as steps, which this version of tugg cannot run", name)
 		}
 	}
-	return &Project{Environment: e, On: file.On, Commands: file.Command}, nil
+	return p, nil
 }
+
+var environmentName = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 
 // settle checks an environment, and gives the caches below the project their full paths.
 func (e *Environment) settle() error {
+	if e.System != "" && e.System != engine.Linux && e.System != engine.MacOS {
+		return fmt.Errorf("the system %q is not known; it is %q or %q", e.System, engine.Linux, engine.MacOS)
+	}
+	if !e.Known() && len(e.Install)+len(e.Caches)+len(e.Shared) > 0 {
+		return errors.New("what it installs and keeps belongs to an image, so it needs one, such as image = \"python:3.13\"; tugg init shows the one that tugg would take")
+	}
 	outside := inContainer
 	if e.OnMac() {
 		outside = inHome

@@ -1143,3 +1143,44 @@ func TestAWorkerWithoutTheImage(t *testing.T) {
 		t.Errorf("it ended as %+v", end)
 	}
 }
+
+// What is known of a command holds for the environment it ran in, and so do its caches.
+func TestTheSameCommandInAnotherEnvironment(t *testing.T) {
+	c := house{}.open(t, t.TempDir())
+	defer c.Close()
+	w := newWorker(c, ledger.Worker{Name: "w", Speed: 100, UsualProcessors: 8})
+	c.workers["w"] = w
+	in := func(name string) *task {
+		r := ask("in " + name)
+		r.Environment.Name = name
+		record, _, err := c.ledger.NewTask(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &task{c: c, record: record, request: r}
+	}
+	one, other := in(""), in("mac")
+	if other.record.In != "mac" || one.record.In != "" {
+		t.Errorf("the tasks are in %q and %q", one.record.In, other.record.In)
+	}
+	a, err := c.ledger.NewAttempt(ledger.Attempt{Task: one.record.ID, Project: scope(one.request), Name: "run: true", Worker: "w"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := c.ledger.NewAttempt(ledger.Attempt{Task: other.record.ID, Project: scope(other.request), Name: "run: true", Worker: "w"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Slot != 1 || b.Slot != 1 {
+		t.Errorf("side by side they have the directories %d and %d", a.Slot, b.Slot)
+	}
+	if _, err := c.ledger.EndAttempt(a.ID, ledger.Done, &runner.Ending{Usage: runner.Usage{Duration: time.Second}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, known, err := one.effort(w, "run: true", 0); !known || err != nil {
+		t.Errorf("a run in the same environment is not known, %v", err)
+	}
+	if _, known, err := other.effort(w, "run: true", 0); known || err != nil {
+		t.Errorf("a run in another environment counts, %v", err)
+	}
+}

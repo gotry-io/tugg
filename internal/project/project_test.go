@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -74,6 +75,48 @@ run = "swift package resolve"
 	}
 }
 
+func TestSeveralEnvironments(t *testing.T) {
+	const both = `
+[environment]
+image = "x"
+caches = ["target"]
+[environments.mac]
+system = "macos"
+caches = ["build"]
+[environments.docker]
+containers = true
+[command."make install-check"]
+in = "mac"
+`
+	for name, c := range map[string]struct {
+		in, command string
+		want        Environment
+	}{
+		"nobody says one":         {"", "make", Environment{Image: "x", Caches: []string{"/work/target"}}},
+		"one is asked for":        {"mac", "make", Environment{System: "macos", Caches: []string{"/work/build"}}},
+		"the command has one":     {"", "make install-check", Environment{System: "macos", Caches: []string{"/work/build"}}},
+		"another one than it has": {"docker", "make install-check", Environment{Containers: true}},
+	} {
+		p, err := parse([]byte(both))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := p.Enter(c.in, strings.Fields(c.command)); err != nil || !reflect.DeepEqual(p.Environment, c.want) {
+			t.Errorf("%s: it is %+v, %v", name, p.Environment, err)
+		}
+	}
+	p, err := parse([]byte(both))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Enter("mack", []string{"make"}); err == nil || !strings.Contains(err.Error(), "docker, mac") {
+		t.Errorf("an environment that does not exist: %v", err)
+	}
+	if err := (&Project{}).Enter("mac", []string{"make"}); err == nil || !strings.Contains(err.Error(), "[environments.mac]") {
+		t.Errorf("without any environment: %v", err)
+	}
+}
+
 func TestParseRefuses(t *testing.T) {
 	const image = "[environment]\nimage = \"x\"\n"
 	const mac = "[environment]\nsystem = \"macos\"\n"
@@ -109,6 +152,11 @@ func TestParseRefuses(t *testing.T) {
 		"the whole home":      {mac + "caches = [\"~/\"]", "home directory"},
 		"out of the home":     {mac + "shared-caches = [\"~/../x\"]", "home directory"},
 		"home of another":     {mac + "caches = [\"~other/x\"]", "home directory"},
+		"no such environment": {image + "[command.x]\nin = \"mac\"", "mac"},
+		"a key of another":    {image + "[environments.mac]\nsystem = \"macos\"\nxcod = \"1\"", "xcod"},
+		"a mistake in one":    {image + "[environments.mac]\nxcode = \"27.2\"", "environments.mac"},
+		"no name":             {image + "[environments.\"My Mac\"]\nsystem = \"macos\"", "small letters"},
+		"no environment":      {"[environments]\nimage = \"x\"", ""},
 		"what tugg has there": {mac + "caches = [\"~/.tugg/x\"]", "home directory"},
 	} {
 		if _, err := parse([]byte(c.text)); err == nil || !strings.Contains(err.Error(), c.says) {

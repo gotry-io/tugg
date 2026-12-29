@@ -314,11 +314,11 @@ func (w *worker) labels() []string {
 // measured returns earlier runs of a step: those on this worker, or if there are none, those on
 // others.
 func (t *task) measured(w *worker, name string) (runs []ledger.Attempt, here bool, err error) {
-	runs, err = t.c.ledger.Measured(t.request.Project, name, w.Name, measuredRuns)
+	runs, err = t.c.ledger.Measured(scope(t.request), name, w.Name, measuredRuns)
 	if err != nil || len(runs) > 0 {
 		return runs, true, err
 	}
-	runs, err = t.c.ledger.Measured(t.request.Project, name, "", measuredRuns)
+	runs, err = t.c.ledger.Measured(scope(t.request), name, "", measuredRuns)
 	return runs, false, err
 }
 
@@ -333,14 +333,14 @@ type effort struct {
 // effort says what a step takes on a worker, if it ever ran. Where it ran before, it finds its
 // caches, so it is compared with runs that found theirs too.
 func (t *task) effort(w *worker, name string, limit int) (e effort, known bool, err error) {
-	here, err := t.c.ledger.Measured(t.request.Project, name, w.Name, measuredRuns)
+	here, err := t.c.ledger.Measured(scope(t.request), name, w.Name, measuredRuns)
 	if err != nil {
 		return e, false, err
 	}
 	first := len(here) == 0
-	runs, err := t.c.ledger.Runs(t.request.Project, name, first, measuredRuns)
+	runs, err := t.c.ledger.Runs(scope(t.request), name, first, measuredRuns)
 	if err == nil && len(runs) == 0 {
-		runs, err = t.c.ledger.Runs(t.request.Project, name, !first, measuredRuns)
+		runs, err = t.c.ledger.Runs(scope(t.request), name, !first, measuredRuns)
 	}
 	if err != nil || len(runs) == 0 {
 		return e, false, err

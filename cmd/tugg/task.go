@@ -54,7 +54,10 @@ func (c *command) task(ctx context.Context, args []string, o options) error {
 	if err != nil {
 		return err
 	}
-	recognized := !p.Environment.Known()
+	if err := p.Enter(o.in, args); err != nil {
+		return err
+	}
+	recognized := !p.Environment.Known() && p.In == ""
 	r, err := c.request(p, here, args)
 	if err != nil {
 		return err
@@ -68,7 +71,7 @@ func (c *command) task(ctx context.Context, args []string, o options) error {
 	if err != nil {
 		return help(err)
 	}
-	c.say("task %d: %s", t.ID, t.Command)
+	c.say("task %d: %s", t.ID, api.Title(t.Command, t.In))
 	end, err := c.watch(ctx, coordinator, t.ID)
 	if err != nil {
 		return err
@@ -80,7 +83,7 @@ func (c *command) task(ctx context.Context, args []string, o options) error {
 		}
 		c.say("Files brought back: %d.", len(end.Outputs)-len(kept))
 		if len(kept) > 0 {
-			c.say("%s succeeded%s. These files were changed here since the command was given, and stay as they are:\n  %s", end.Command, where(end), strings.Join(kept, "\n  "))
+			c.say("%s succeeded%s. These files were changed here since the command was given, and stay as they are:\n  %s", api.Title(end.Command, end.In), where(end), strings.Join(kept, "\n  "))
 			c.say("The task has its own ones. Fetch them with: tugg fetch %d <new directory>", end.ID)
 			return exit(unfinished) // who goes on with these files would not have the task's
 		}
@@ -118,17 +121,20 @@ func (c *command) request(p *project.Project, here string, args []string) (api.R
 		if err != nil {
 			return api.Request{}, err
 		}
-		c.say("%s To change that, let tugg init write it into a tugg.toml.", said)
+		if p.In == "" {
+			said += " To change that, let tugg init write it into a tugg.toml."
+		}
+		c.say("%s", said)
 	}
 	identity, err := p.Identity()
 	if err != nil {
 		return api.Request{}, err
 	}
 	name := strings.Join(args, " ")
-	settings := p.Commands[strings.Join(strings.Fields(name), " ")]
+	settings := p.Command(args)
 	r := api.Request{
 		Project: identity, Name: filepath.Base(root), Command: name,
-		Environment: api.Environment{Image: p.Environment.Image, Shared: p.Environment.Shared},
+		Environment: api.Environment{Name: p.In, Image: p.Environment.Image, Shared: p.Environment.Shared},
 		Settings: api.Settings{
 			Memory: int64(settings.Memory), CPUs: settings.CPUs, Repeatable: settings.Repeatable,
 			Offline: settings.Network != nil && !*settings.Network, On: p.On,
@@ -205,22 +211,22 @@ func (c *command) conclude(t api.Task) error {
 	if !t.Started.IsZero() {
 		took = " after " + t.Ended.Sub(t.Started).Round(time.Second/10).String()
 	}
-	where := where(t)
+	where, command := where(t), api.Title(t.Command, t.In)
 	switch t.State {
 	case api.Succeeded:
-		c.say("%s succeeded%s%s.", t.Command, where, took)
+		c.say("%s succeeded%s%s.", command, where, took)
 		return nil
 	case api.Failed:
-		c.say("%s failed%s%s: %s.", t.Command, where, took, t.Reason)
+		c.say("%s failed%s%s: %s.", command, where, took, t.Reason)
 		// A command can end with 0 although it failed, for example when a part of it ran out
 		// of memory.
 		return exit(max(1, t.Exit))
 	case api.Unable:
-		c.say("%s could not be run%s: %s.", t.Command, where, t.Reason)
+		c.say("%s could not be run%s: %s.", command, where, t.Reason)
 	case api.Interrupted:
-		c.say("How %s ended is not known: %s.", t.Command, t.Reason)
+		c.say("How %s ended is not known: %s.", command, t.Reason)
 	default:
-		c.say("%s: %s.", t.Command, t.Reason)
+		c.say("%s: %s.", command, t.Reason)
 	}
 	return exit(unfinished)
 }

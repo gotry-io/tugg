@@ -52,7 +52,7 @@ The same identity means the same recipe. Whether two machines end up with the sa
 
 ## Caches
 
-A cache is a directory that is kept between steps, on each worker. It holds downloads, compiled parts and what a tool remembers of the last run. A step must give the same result when it is empty. Work returns to a worker that has it, as far as [the estimate](assignment.md#choosing-a-machine) says that this is faster.
+A cache is a directory that is kept between steps, on each worker. Unless it is shared, it belongs to one project, and to one of its [environments](project-file.md#several-environments). It holds downloads, compiled parts and what a tool remembers of the last run. A step must give the same result when it is empty. Work returns to a worker that has it, as far as [the estimate](assignment.md#choosing-a-machine) says that this is faster.
 
 Measured in December 2026 with the type check of a Python project of 971 files, on a laptop: 29 seconds with an empty `.mypy_cache`, 2.4 with the one of the last run and one changed file.
 

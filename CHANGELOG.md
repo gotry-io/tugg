@@ -4,6 +4,8 @@ User-visible changes by version. Versions follow [Semantic Versioning](https://s
 
 ## [Unreleased]
 
+- A project can have more than one environment, for example Linux and macOS: `[environments.mac]` in `tugg.toml` describes another one with the same keys as `[environment]`, and `tugg --in mac <command>` runs a command there. `in = "mac"` under `[command."..."]` says it for a command that always belongs there.
+
 ## [0.4.2] - 2026-12-29
 
 - Commands with `containers = true` have all rights over their virtual machine, also when they start no containers: tests that set up networks, `ping` in a network namespace, `tcpdump`, and WireGuard with raw packets work. They always count as having used the network, so an interrupted one runs again by itself only if `tugg.toml` says `repeatable = true`.

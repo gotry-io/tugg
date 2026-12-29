@@ -45,7 +45,8 @@ tugg finds out from the project's files which languages and packages it needs. A
 with an image and what is installed on it counts instead. One with system = "macos" has the
 commands run on a Mac.
 Before a command: --on <label> takes only workers with this name, label or architecture;
---refresh-image looks up again what the image's tag stands for.
+--in <name> takes another environment of the project, which tugg.toml describes under
+[environments.<name>]; --refresh-image looks up again what the image's tag stands for.
 With status and worker list: --watch goes on, --json prints data.
 `
 
@@ -86,6 +87,7 @@ func home() (string, error) {
 // Options come before a command.
 type options struct {
 	on      labels
+	in      string
 	refresh bool
 	version bool
 }
@@ -105,6 +107,7 @@ func (o *options) parse(args []string) ([]string, error) {
 	flags := flag.NewFlagSet("tugg", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	flags.Var(&o.on, "on", "")
+	flags.StringVar(&o.in, "in", "", "")
 	flags.BoolVar(&o.refresh, "refresh-image", false, "")
 	flags.BoolVar(&o.version, "version", false, "")
 	err := flags.Parse(args)

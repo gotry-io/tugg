@@ -40,7 +40,7 @@ With `system = "macos"` there is no `image`. The other keys mean the same as in 
 
 tugg does not [recognize](recognition.md) such an environment by itself.
 
-A project has one environment, so a repository with an app and a server gets a `tugg.toml` in each of the two directories.
+A project that needs Linux as well has [two environments](project-file.md#several-environments).
 
 ## What a worker offers
 

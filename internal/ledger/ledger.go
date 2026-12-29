@@ -268,7 +268,7 @@ func (l *Ledger) SetImage(name, architecture string, i Image) error {
 // NewTask records a task that waits. If the request has come before, it returns the task that
 // was made then, and false.
 func (l *Ledger) NewTask(r api.Request) (t api.Task, first bool, err error) {
-	t = api.Task{Project: r.Name, Command: r.Command, State: api.Waiting, Created: time.Now().UTC()}
+	t = api.Task{Project: r.Name, Command: r.Command, In: r.Environment.Name, State: api.Waiting, Created: time.Now().UTC()}
 	err = l.transaction(func(tx *sql.Tx) error {
 		result, err := tx.Exec("INSERT INTO tasks (key, request, record) VALUES (?, ?, ?) ON CONFLICT (key) DO NOTHING", r.Key, encode(r), encode(t))
 		if err != nil {

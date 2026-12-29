@@ -119,7 +119,7 @@ func (p picture) write(out io.Writer) {
 		if !t.Started.IsZero() {
 			took = since(t.Started, t.Ended)
 		}
-		fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\t%s\n", t.ID, t.Project, brief(t.Command), t.State, t.Worker, took, t.Created.Local().Format("Jan 2 15:04"))
+		fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\t%s\n", t.ID, t.Project, api.Title(brief(t.Command), t.In), t.State, t.Worker, took, t.Created.Local().Format("Jan 2 15:04"))
 	}
 	w.Flush()
 	for _, t := range p.Tasks {
@@ -171,7 +171,7 @@ func writeWorkers(out io.Writer, all []api.Worker) {
 			if s.Now != nil {
 				processors, memory = fmt.Sprintf("%.1f", s.Now.Processors), fmt.Sprintf("%.1f", gigabytes(s.Now.Memory))
 			}
-			fmt.Fprintf(w, "%s\t%d\t%s\t%s\t%s\t%s / %d\t%s / %.1f GB\t%s\n", one.Name, s.Task, s.Project, brief(s.Command),
+			fmt.Fprintf(w, "%s\t%d\t%s\t%s\t%s\t%s / %d\t%s / %.1f GB\t%s\n", one.Name, s.Task, s.Project, api.Title(brief(s.Command), s.In),
 				since(s.Since, time.Time{}), processors, s.Processors, memory, gigabytes(s.Memory), brief(cmp.Or(s.Doing, "running the command")))
 		}
 	}

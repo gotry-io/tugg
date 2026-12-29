@@ -61,6 +61,7 @@ memory = "4GB"
 | `network` | Whether it may use the network | Yes, and tugg watches whether it does. On macOS: no. With `containers = true`: yes, and it counts as having used it |
 | `repeatable` | Whether an interrupted step may be run again by itself although it used the network | No |
 | `on` | The labels a worker needs, instead of those at the top | Those at the top |
+| `in` | The [environment](#several-environments) that the command always has | The one under `[environment]` |
 | `git` | Whether the files are put in a new Git index first, for commands such as `git diff` or `git ls-files` | Yes, if the image has Git |
 
 Most projects need none of the limits: [every step has them anyway](assignment.md#limits-of-one-step).
@@ -73,7 +74,7 @@ A command runs in the directory in which you typed it. An unknown key is an erro
 
 ### Several environments
 
-Planned. A project whose checks have to pass on Linux and on macOS needs both, often for the same command:
+A project whose checks have to pass on Linux and on macOS needs both, often for the same command:
 
 ```toml
 [environment]              # for each command that does not say otherwise
@@ -81,16 +82,17 @@ image = "rust:1.99.1"
 
 [environments.mac]
 system = "macos"
-changes-system = true
+xcode = "27.2"
 
-[command."make install-check"]
+[command."make app"]
 in = "mac"
 ```
 
 - `tugg --in mac cargo test` runs a command in the environment with this name. `in` says it for a command that always belongs there.
-- Each has all keys of `[environment]`, and takes none from it, so everything about it is in one place.
-- The same command in two environments is two commands to tugg: each has its own caches, and what is known of its earlier runs.
-- A name consists of small letters, digits and hyphens. A name that the file does not have is an error, and tugg lists those that it has.
+- Each has all keys of `[environment]`, and takes none from it, so everything about it is in one place. If it names no image, tugg [recognizes](recognition.md) one, as always.
+- The same command in two environments is two commands to tugg: each has its own `caches`, and what is known of its earlier runs. Both can run at once. `shared-caches` are the same for all, since they belong to no project.
+- What `[command."..."]` says of a command holds in each environment.
+- A name consists of small letters, digits and hyphens. A name that the file does not have is an error, and tugg lists those that it has. `tugg status` shows the name after the command.
 
 [pixi](https://pixi.prefix.dev/latest/tutorials/multi_environment/) has the same, read in December 2026: `[environments]`, the option `--environment`, and an environment that a task has by itself.
 
@@ -114,6 +116,7 @@ in = "mac"
 | `tugg coordinator` | Runs the coordinator in a terminal, without placing a service |
 
 - `--on <label>` before a command takes only workers with this label, name or architecture. Several are separated by commas.
+- `--in <name>` before a command takes [another environment](#several-environments) of the project.
 - `--refresh-image` before a command looks up again what the image's tag stands for.
 - `--json` and `--watch`, with `status` and `worker list`, print the same as data, and go on showing it.
 - Ctrl-C stops watching and says how to look again. The task goes on.

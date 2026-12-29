@@ -433,7 +433,7 @@ func (c *Coordinator) describe(w *worker) api.Worker {
 			processors = w.processors()
 		}
 		a.Steps = append(a.Steps, api.Step{
-			Task: one.task.record.ID, Project: one.task.request.Name, Command: one.task.request.Command, Doing: one.doing,
+			Task: one.task.record.ID, Project: one.task.request.Name, Command: one.task.request.Command, In: one.task.request.Environment.Name, Doing: one.doing,
 			Since: one.since, Processors: processors, Memory: one.keeps() + one.wants.own(),
 		})
 	}

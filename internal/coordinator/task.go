@@ -145,6 +145,15 @@ func short(text string) string {
 	return hex.EncodeToString(sum[:8])
 }
 
+// scope names a project in one of its environments. Caches belong to both, and so does what is known of
+// a command.
+func scope(r api.Request) string {
+	if r.Environment.Name == "" {
+		return r.Project
+	}
+	return r.Project + "\n" + r.Environment.Name // no project has a line break in its name
+}
+
 // errTaken says that other programs have taken the memory that a step needs, before it began.
 var errTaken = errors.New("other programs need the memory")
 
@@ -198,7 +207,7 @@ func (t *task) workOn(w *worker, mine *claim) (*runner.Ending, error) {
 		p := plan{name: "run: " + r.Command, claim: mine, worker: w, step: r.Step, settings: r.Settings, repeatable: r.Settings.Repeatable}
 		p.mounts = []engine.Mount{{Volume: storeVolume + short(r.Project), Path: runner.Inside.Store, ReadOnly: true}}
 		for _, dir := range r.Step.Caches {
-			owner := short(r.Project)
+			owner := short(scope(r))
 			switch {
 			case strings.HasPrefix(dir, runner.Inside.Work+"/"):
 				p.own = append(p.own, dir)
@@ -511,7 +520,7 @@ func (t *task) finish(p plan) (*runner.Ending, error) {
 			return nil, err
 		}
 		room := p.worker.room
-		a := ledger.Attempt{Task: t.record.ID, Project: t.request.Project, Name: p.name, Step: string(p.ID), Worker: p.worker.Name}
+		a := ledger.Attempt{Task: t.record.ID, Project: scope(t.request), Name: p.name, Step: string(p.ID), Worker: p.worker.Name}
 		if v.carryOn != nil {
 			a = *v.carryOn
 			room.occupy(p.claim, n, takes, a.Memory, a.State == ledger.Begun)
@@ -600,7 +609,7 @@ func (t *task) attempt(p plan, a ledger.Attempt, again []string) (*runner.Ending
 		return nil, fmt.Errorf("the attempt %d has a result already", a.ID)
 	}
 	if a.Slot > 0 {
-		p.worker.left(t.request.Project, a.Slot, ending)
+		p.worker.left(scope(t.request), a.Slot, ending)
 	}
 	t.clean(p.worker, a.ID)
 	if ending.lost {
@@ -756,7 +765,7 @@ func (c *carrier) mounts(readOnly bool) []engine.Mount {
 		{Volume: c.plan.mounts[0].Volume, Path: runner.Inside.Store, ReadOnly: readOnly},
 	}, c.plan.mounts[1:]...)
 	for _, dir := range c.plan.own {
-		all = append(all, engine.Mount{Volume: fmt.Sprintf("%s%s-%s-%d", cacheVolume, short(c.request.Project), short(dir), c.attempt.Slot), Path: dir})
+		all = append(all, engine.Mount{Volume: fmt.Sprintf("%s%s-%s-%d", cacheVolume, short(scope(c.request)), short(dir), c.attempt.Slot), Path: dir})
 	}
 	return all
 }
@@ -803,7 +812,7 @@ func (c *carrier) start() error {
 			if err := c.c.sweep(ctx, c.plan.worker.Name, e, false); err != nil {
 				return err
 			}
-			if err := c.plan.worker.settle(ctx, c.request.Project, c.attempt.Slot); err != nil {
+			if err := c.plan.worker.settle(ctx, scope(c.request), c.attempt.Slot); err != nil {
 				return err
 			}
 		}

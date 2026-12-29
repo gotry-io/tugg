@@ -259,6 +259,12 @@ memory = "64MB"
 [command.forgot]
 run = "true"
 outputs = ["nowhere/*"]
+[environments.other]
+image = "`+testImage+`"
+caches = ["/cache", "own"]
+shared-caches = ["/shared"]
+[command."sh -c echo always there"]
+in = "other"
 `)
 	p.write("build", "mkdir -p dist/x && cat /usr/local/bin/tool > dist/x/tool && ln -s x/tool dist/link && chmod +x dist/x/tool && echo built && git --version 2>&1 | head -1")
 	p.expect(0, []string{"Making the environment, 1 of 1", "built\n", "Files brought back: 2.", "sh build succeeded on local"}, "sh", "build")
@@ -299,6 +305,14 @@ outputs = ["nowhere/*"]
 		t.Fatalf("%v: %s", err, text)
 	}
 	other.expect(0, []string{"first"}, "sh", "-c", "[ ! -e own/mine ] && [ ! -e /cache/data ] && cat /shared/file")
+
+	// Another environment of the project has other tools and caches, and the same files.
+	p.expect(0, []string{"first", "(other)"}, "--in", "other", "sh", "-c", "[ ! -e /usr/local/bin/tool ] && [ ! -e own/mine ] && [ ! -e /cache/data ] && cat data /shared/file && echo second > own/mine")
+	p.expect(0, []string{"second"}, "--in", "other", "cat", "own/mine")
+	p.expect(0, []string{"first"}, "cat", "own/mine")
+	p.expect(0, []string{"always there (other) succeeded"}, "sh", "-c", "echo always there")
+	p.expect(0, []string{"cat own/mine (other)"}, "status")
+	p.expect(unfinished, []string{"it has: other"}, "--in", "othr", "true")
 
 	p.expect(7, []string{"to the error output", "exit code 7"}, "sh", "-c", "echo to the error output >&2; exit 7")
 	p.expect(127, []string{"nonsense"}, "nonsense")
