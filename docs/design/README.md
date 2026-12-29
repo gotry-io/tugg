@@ -14,10 +14,11 @@ Stage 1 in detail. Where a summary elsewhere differs, these documents are right.
 | [release.md](release.md) | What a release consists of, how it is made and installed |
 | [macos.md](macos.md) | Commands that need macOS, in the sandbox of a Mac |
 | [virtual-machines.md](virtual-machines.md) | Commands that start containers themselves, in virtual machines on a Mac |
+| [macos-machines.md](macos-machines.md) | Commands that change macOS, in virtual machines with macOS. Not built |
 
 ## Left out of stage 1
 
 - Secrets for steps
 - Splitting a command into steps
-- Commands that need a macOS of their own, or an Intel processor for it
+- Commands that need macOS on an Intel processor, or somebody logged in at its screen
 - Building images inside a step

@@ -17,14 +17,14 @@ A project whose commands start containers says `containers = true`. Its steps ru
 
 tugg fetches [vfkit](https://github.com/crc-org/vfkit) to start it when a step first needs it, and connects it to the network with the library [gvisor-tap-vsock](https://github.com/containers/gvisor-tap-vsock). The owner of the Mac installs nothing.
 
-Machines with macOS are decided separately, when this one is in use.
+Machines with macOS are [ADR 0011](0011-steps-that-change-macos-get-a-mac-of-their-own.md).
 
 ## Rationale
 
 - Everything the container promises still holds: the same environment everywhere, nothing left over, a memory limit, no files of the owner.
 - What a container with all rights can take over is a machine that holds nothing of the owner.
 - The machine is one more Docker to tugg. Environments, files, caches, logs and records need nothing new.
-- It was [tried](../design/virtual-machines.md#what-was-tried): about a second to start, no slower than the Mac itself, and no user has to be logged in.
+- It was [tried](../design/virtual-machines.md#what-was-measured): about a second to start, no slower than the Mac itself, and no user has to be logged in.
 - vfkit is one signed file, and both are under the Apache license. Podman uses the two together on Macs.
 
 ## Alternatives

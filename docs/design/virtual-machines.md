@@ -2,6 +2,8 @@
 
 Built for Macs with Apple silicon. [Other workers](#other-workers) come later. The decision is [ADR 0008](../adr/0008-virtual-machines-for-what-containers-cannot-do.md).
 
+These are machines with Linux. For steps that change macOS there will be [machines with macOS](macos-machines.md).
+
 Some steps start containers themselves: tests with a database in a container, `docker compose`, the tests of tugg. The Docker that such a step uses must not be the one of the machine's owner. So it gets one of its own, inside a virtual machine on the worker.
 
 Others start none, but need all rights over a Linux: they set up networks, use WireGuard, mount something or make namespaces. No container on the owner's Docker gets these rights. The same virtual machine gives them.
@@ -106,17 +108,6 @@ A machine can end at any moment: the Mac restarts, or somebody ends the process.
 **A Mac with an Intel processor:** Apple's framework and vfkit support it, and it needs a disk for this processor. Not tried. macOS 26 is the last version for these Macs.
 
 Until then, tugg says of such workers that they cannot run a step with `containers = true`. All other steps in containers run on them as always.
-
-## Machines with macOS
-
-Nothing is decided. They are for steps that change the system: they need `root`, set routes or install a service. What is known:
-
-- **Its setup needs nobody at the screen.** With macOS 27 on the Mac and in the machine, Apple's framework makes the first account and turns SSH on ([`VZMacGuestProvisioningOptions`](https://developer.apple.com/videos/play/wwdc2026/224/)). [UTM](https://github.com/utmapp/UTM/pull/7881) reports that this account is an administrator. The manual of vfkit 0.6.4 does not mention it, so tugg would need a small program of its own.
-- **The account that starts it needs a keychain.** Tried on a laptop with macOS 27.3, over SSH, with an empty disk: it started under the account of its owner, who was logged in, with the lid closed and the screen locked. Under an account that had never logged in at the screen, macOS refused (`VZErrorDomain` -9, "Failed to create new HostKey"). [Tart](https://github.com/openai/tart/blob/main/docs/faq.md) says the same. Whether it starts after the Mac has restarted and before its owner logs in was not tried.
-- Apple allows two at a time on one Mac, and each needs at least 4 GB of memory. An image takes about 35 GB.
-- Of the operations of an engine, everything has to be built: there is no Docker inside.
-
-They are tried when machines with Linux are in use.
 
 ## What was measured
 

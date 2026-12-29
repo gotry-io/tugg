@@ -11,7 +11,7 @@ The project says what it needs, and never names an engine. The coordinator looks
 | Linux, as nearly all do | Nothing | A container, with Docker | Built |
 | Xcode or Apple's SDK | `system = "macos"` | [The sandbox of a Mac](macos.md) | Built |
 | A Docker of its own | `containers = true` | A container in [a virtual machine](virtual-machines.md) on a Mac | Built |
-| A macOS that it may change | Not decided | [A virtual machine](virtual-machines.md#machines-with-macos) with macOS | Not decided |
+| A macOS that it may change | `system = "macos"`, `changes-system = true` | [A virtual machine with macOS](macos-machines.md) | Designed |
 
 A worker is a machine, not an engine. A Mac can offer containers, the sandbox and virtual machines, and all take from the one amount of memory that its owner gives. `tugg worker add` finds out [what a machine offers](macos.md#what-a-worker-offers), and `tugg status` shows it.
 

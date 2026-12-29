@@ -1,6 +1,6 @@
 # Commands on macOS
 
-The sandbox is built, and virtual machines with macOS [are not](virtual-machines.md#machines-with-macos). The decisions are [ADR 0009](../adr/0009-macos-commands-run-in-the-systems-sandbox.md) and [ADR 0008](../adr/0008-virtual-machines-for-what-containers-cannot-do.md).
+In the sandbox of a Mac. For commands that change the system, [machines with macOS](macos-machines.md) are designed and not built. The decision is [ADR 0009](../adr/0009-macos-commands-run-in-the-systems-sandbox.md).
 
 ## Which way for what
 
@@ -9,7 +9,7 @@ The sandbox is built, and virtual machines with macOS [are not](virtual-machines
 | makes programs for macOS without Apple's tools, such as Go without cgo | A Linux container, as always |
 | starts containers itself, such as `docker compose`, or needs all rights over a Linux | [A virtual machine with Linux](virtual-machines.md) |
 | needs Xcode or Apple's SDK: building, unit tests, linters | The sandbox on the Mac |
-| changes the system: needs `root`, sets routes, installs a service, tests an installer | A virtual machine with macOS, which tugg does not have yet |
+| changes the system: needs `root`, sets routes, installs a service, tests an installer | [A virtual machine with macOS](macos-machines.md), which tugg does not have yet |
 | starts a program that uses the sandbox itself, such as the system's SSH server | The sandbox, with [that program outside](#programs-outside-the-sandbox) |
 
 The question is what a command does to the Mac, not what it makes. Compiling needs nothing that the sandbox lacks. A virtual machine is for commands that need a Mac of their own.

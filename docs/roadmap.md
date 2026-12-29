@@ -34,9 +34,11 @@ Built in this order:
 6. [x] Installing with one command
 7. [x] Steps that need macOS, [in the sandbox of a Mac](design/macos.md)
 8. [x] Steps that start containers themselves, [in virtual machines on a Mac](design/virtual-machines.md)
-9. [ ] The same on Linux, with KVM
-10. [ ] A size limit for what is kept: files, logs and outputs on the coordinator, files and caches on a worker
-11. [ ] A coordinator on a machine that stays on, used from the computers you work on
+9. [ ] More than [one environment](design/project-file.md#several-environments) in a project
+10. [ ] Steps that change macOS, [in machines with macOS](design/macos-machines.md)
+11. [ ] Steps that start containers on Linux, with KVM
+12. [ ] A size limit for what is kept: files, logs and outputs on the coordinator, files and caches on a worker
+13. [ ] A coordinator on a machine that stays on, used from the computers you work on
 
 Done when:
 
@@ -46,7 +48,6 @@ Done when:
 
 ## Under discussion
 
-- **Steps that need a macOS that they may change,** in [virtual machines with macOS](design/virtual-machines.md#machines-with-macos).
 - **Images for the containers of a step.** The Docker of a step is empty each time, so it fetches them each time. A cache that only reads from registries would spare that, and has to be weighed against finding what another step has left.
 - **Images after a power cut.** Docker does not wait until the files of an image are on the disk. If the machine loses its power just then, some are empty afterwards, and Docker does not notice. In [a virtual machine](design/virtual-machines.md#when-it-is-cut-off), tugg deletes all images then. On any other worker, Docker belongs to the owner, so tugg would have to know which images it had made shortly before the machine started again.
 - **Changes while a command runs.** A workspace that follows the project's files, for development servers and tests that watch files. Its answer would be about whatever the files were at each moment, so it cannot replace a task, whose result is about one state of the project. Mutagen, which keeps directories the same in both directions, leaves conflicts for a person to solve. It would be a mode of its own in stage 4.
