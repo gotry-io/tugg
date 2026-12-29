@@ -358,6 +358,33 @@ func TestWhereNoMachineStarts(t *testing.T) {
 	}
 }
 
+// The Mac was restarted, and a new version of tugg needs another disk. What the step had in its machine is
+// free then, because making the disk can need it.
+func TestAMachineThatNeedsANewDisk(t *testing.T) {
+	t.Parallel()
+	h, dir := house{}, t.TempDir()
+	host, mac := h.addMac(t, "mac", 8, 16)
+	host.brings, host.load.Available = []byte("a disk"), 16<<30
+	c := h.open(t, dir)
+	defer func() { c.Close() }()
+	added(t, c, api.Worker{Name: "mac", Address: "mac"})
+	id := submitWith(t, c, "1", api.Settings{Memory: 11 << 30})
+	eventually(t, "it runs", func() bool { return slices.Equal(mac.steps(), []int{1}) })
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	mac.at(1).set(func() { clear(mac.inside[1].ended) })
+	mac.set(func() { clear(mac.running); mac.lacks = []string{virtual.MissingDisk} })
+	c = h.open(t, dir)
+	eventually(t, "the disk is made", func() bool { return host.runs() == 1 })
+	host.end()
+	eventually(t, "it runs again", func() bool { return slices.Equal(mac.steps(), []int{1}) })
+	mac.at(1).end()
+	if end, said := outcome(t, c, id); end.State != api.Succeeded || !strings.Contains(said, "It was interrupted and runs again.") {
+		t.Errorf("it ended as %+v: %s", end, said)
+	}
+}
+
 // After an upgrade, a machine is asked whether it can start virtual ones, which get no more than tugg had there.
 func TestMachinesAfterAnUpgrade(t *testing.T) {
 	t.Parallel()

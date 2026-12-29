@@ -209,10 +209,11 @@ func (w *worker) endStray(ctx context.Context, v Virtual, turn string) error {
 }
 
 // start makes sure that the virtual machine a step has chosen runs.
-func (t *task) start(w *worker) error {
+func (t *task) start(w *worker, mine *claim) error {
 	for try := 1; ; try++ {
 		err := w.do(t.ctx, t.say, func(context.Context, engine.Engine) error { return nil })
 		if errors.Is(err, virtual.ErrLacking) && try <= tries {
+			w.room.pause(mine) // it does not run, so nothing from before a restart has memory there
 			err = t.equip(w.host)
 			if err == nil {
 				continue

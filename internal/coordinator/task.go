@@ -190,7 +190,7 @@ func (t *task) workOn(w *worker, mine *claim) (*runner.Ending, error) {
 	r := t.request
 	chosen := time.Now()
 	if w.Number > 0 {
-		if err := t.start(w); err != nil {
+		if err := t.start(w, mine); err != nil {
 			return nil, err
 		}
 	}
@@ -262,6 +262,21 @@ func (t *task) environment(p plan) (base, string, error) {
 	}
 	stages := t.stages(image.Pinned, w.Architecture)
 	last := len(stages) - 1
+	install := func(i int) error { return t.install(p, stages[i-1].source, stages[i].id, i, last, image.User) }
+	// An attempt from before a restart comes to its end first, and waits for nobody. It has its memory, and
+	// whoever makes the environment can be waiting for that.
+	going, err := t.c.ledger.Going(t.record.ID)
+	if err != nil {
+		return base{}, "", err
+	}
+	if going.Worker != "" && going.Name == p.name {
+		return stages[last], image.User, nil // if its environment is gone, it says so
+	}
+	if i := slices.IndexFunc(stages, func(s base) bool { return string(s.id) == going.Step }); i > 0 {
+		if err := install(i); err != nil {
+			return base{}, "", err
+		}
+	}
 	done, err := t.c.makingOnly(t.ctx, w.Name+" "+string(stages[last].id))
 	if err != nil {
 		return base{}, "", err
@@ -294,32 +309,40 @@ func (t *task) environment(p plan) (base, string, error) {
 		}
 	}
 	for i := have + 1; i <= last; i++ {
-		in := want.Install[i-1]
-		t.say("Making the environment, %d of %d: %s", i, last, in.Run)
-		q := p
-		q.own = nil
-		q.ID, q.name, q.source, q.keep = stages[i].id, "install: "+in.Run, stages[i-1].source, stages[i].id.Short()
-		q.claim = &claim{task: t, doing: "installing: " + in.Run, wants: w}
-		q.step = runner.Step{
-			Command: []string{"sh", "-c", in.Run}, Files: in.Files, User: image.User,
-			Caches: slices.DeleteFunc(slices.Clone(p.step.Caches), func(dir string) bool { return slices.Contains(p.own, dir) }),
-
-			TimeLimit: api.UsualTime, LogLimit: api.UsualLog, KeepFree: api.UsualKeepFree,
-		}
-		// It gets things from the network and puts them into a container, and into nothing else.
-		q.settings, q.repeatable = api.Settings{}, true
-		ending, err := t.finish(q)
-		w.room.release(q.claim)
-		if err != nil {
+		if err := install(i); err != nil {
 			return base{}, "", err
-		}
-		if !ending.Succeeded() {
-			var record api.Task
-			t.judge(&record, ending)
-			return base{}, "", unable{fmt.Errorf("the environment cannot be made, because of %q: %s", in.Run, record.Reason)}
 		}
 	}
 	return stages[last], image.User, nil
+}
+
+// install makes a stage of the environment, the i-th of all, from the one before it.
+func (t *task) install(p plan, from engine.Source, id step.ID, i, all int, user string) error {
+	in := t.request.Environment.Install[i-1]
+	t.say("Making the environment, %d of %d: %s", i, all, in.Run)
+	q := p
+	q.own = nil
+	q.ID, q.name, q.source, q.keep = id, "install: "+in.Run, from, id.Short()
+	q.claim = &claim{task: t, doing: "installing: " + in.Run, wants: p.worker}
+	q.step = runner.Step{
+		Command: []string{"sh", "-c", in.Run}, Files: in.Files, User: user,
+		Caches: slices.DeleteFunc(slices.Clone(p.step.Caches), func(dir string) bool { return slices.Contains(p.own, dir) }),
+
+		TimeLimit: api.UsualTime, LogLimit: api.UsualLog, KeepFree: api.UsualKeepFree,
+	}
+	// It gets things from the network and puts them into a container, and into nothing else.
+	q.settings, q.repeatable = api.Settings{}, true
+	ending, err := t.finish(q)
+	p.worker.room.release(q.claim)
+	if err != nil {
+		return err
+	}
+	if !ending.Succeeded() {
+		var record api.Task
+		t.judge(&record, ending)
+		return unable{fmt.Errorf("the environment cannot be made, because of %q: %s", in.Run, record.Reason)}
+	}
+	return nil
 }
 
 // ownImage makes sure that the worker has the image that the task asks for, under this name. Other tasks

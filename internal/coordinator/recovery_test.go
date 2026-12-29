@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -262,6 +263,52 @@ func outcome(t *testing.T, k *Coordinator, task int64) (api.Task, string) {
 		t.Fatalf("the task did not end: %v\n%s", err, said.String())
 	}
 	return *end, said.String()
+}
+
+// When a coordinator starts, steps from before have their memory, and one of them can make the environment
+// that the tasks of the others miss. None of them waits for another one then. Which task comes first is
+// left to chance, so this is tried several times.
+func TestTheEnvironmentIsMadeDuringARestart(t *testing.T) {
+	t.Parallel()
+	for i := range 8 {
+		t.Run(strconv.Itoa(i), func(t *testing.T) {
+			t.Parallel()
+			h, dir := house{}, t.TempDir()
+			one := h.add(t, "one", 8, 16)
+			c := h.open(t, dir)
+			defer func() { c.Close() }()
+			added(t, c, api.Worker{Name: "one", Address: "one"})
+			give := func(key string) int64 {
+				t.Helper()
+				r := ask(key)
+				r.Environment.Install = []api.Install{{Run: "install"}}
+				task, err := c.Submit(r)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return task.ID
+			}
+			all := []int64{give("1")}
+			eventually(t, "the environment is made", func() bool { return one.runs() == 1 })
+			one.end()
+			all = append(all, give("2"), give("3"))
+			eventually(t, "three commands run", func() bool { return one.runs() == 3 })
+			one.set(func() { one.items = nil })
+			all = append(all, give("4"))
+			eventually(t, "the environment is made again", func() bool { return one.runs() == 4 })
+
+			c.Close()
+			one.end()
+			c = h.open(t, dir)
+			eventually(t, "the last command runs", func() bool { return one.runs() == 1 })
+			one.end()
+			for _, id := range all {
+				if end, said := outcome(t, c, id); end.State != api.Succeeded {
+					t.Errorf("task %d ended as %+v: %s", id, end, said)
+				}
+			}
+		})
+	}
 }
 
 // The kernel of a worker does not tell the runner that a process ran out of memory, or it has

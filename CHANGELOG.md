@@ -4,6 +4,8 @@ User-visible changes by version. Versions follow [Semantic Versioning](https://s
 
 ## [Unreleased]
 
+- After the coordinator had started again, for example with `tugg upgrade`, tasks could wait for each other without end if an environment had to be made at that moment. Canceling one of them helped. This was so since 0.3.0.
+
 ## [0.4.0] - 2026-12-28
 
 - Commands that start containers themselves, such as `docker compose up` or tests with a database in a container. `containers = true` under `[environment]` in `tugg.toml` asks for it. Each such command gets a Docker of its own, which is empty and sees the project's files and ports as on your own computer. It runs in a small virtual machine that tugg starts for it on a Mac with Apple silicon and ends afterwards; nothing has to be installed there. `tugg status` shows `VMs` for a worker that can do this.

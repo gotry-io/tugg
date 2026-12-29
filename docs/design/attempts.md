@@ -25,6 +25,8 @@ If the coordinator stops at any point, it compares its records with what the wor
 | A container whose result is recorded | Stopped between 6 and 7 | Remove it |
 | A container of an earlier attempt, or of a task that is over | It woke up late, or the coordinator was killed before it had removed it | Remove it, never read its result |
 
+**What was under way comes to its end first, and waits for no other task.** It has its memory from before the restart, and another task can need that to make an environment. If the environment of an attempt is gone, the attempt counts as interrupted and gives its memory back before the environment is made again.
+
 The same is true when only the connection breaks. The engine may have begun the attempt before that, so when it says at the second time that the environment is missing, the attempt is looked at like one that was found. The environment is made and the step run again only when the container is gone and its volume says that the runner has not begun.
 
 When a task ends, its attempts without a result are closed in the same transaction. So a container on a worker belongs to an open attempt of an open task, or it is removed at the next connection.
