@@ -54,12 +54,5 @@ func rights() error {
 	if err := c.Run(); err != nil {
 		return fmt.Errorf("namespaces: %w", err)
 	}
-	var files syscall.Rlimit
-	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &files); err != nil {
-		return err
-	}
-	if files.Max < 1<<19 {
-		return fmt.Errorf("one process can open only %d files", files.Max)
-	}
 	return nil
 }
