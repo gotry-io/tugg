@@ -5,6 +5,7 @@
 package machine
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -16,6 +17,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/gotry-io/tugg/internal/engine"
@@ -27,7 +29,8 @@ import (
 
 // A site has besides:
 //
-//	system/                the systems from which machines start, which Prepare makes
+//	system/                the systems from which machines start
+//	making/                new ones, while they are made
 //	starter-<checksum>     this program with the signature that macOS wants for starting machines
 //	attempts/<name>/disk   and aux: the machine, a copy of those of a system or an environment
 //	attempts/<name>/caches/<volume>
@@ -55,6 +58,22 @@ func Serve(installation, operation string, in io.Reader, out io.Writer) error {
 	if err != nil {
 		return site.Refuse(out, err)
 	}
+	switch operation {
+	case site.Look, site.Prepare, site.Resolve, site.Begin: // which can start a machine, or ask Apple's framework
+		if err := m.sign(); err != nil {
+			return site.Refuse(out, err)
+		}
+	}
+	switch operation {
+	case site.Look:
+		p, err := m.look(context.Background())
+		if err := errors.Join(err, m.Leave()); err != nil { // perhaps nobody prepares anything after that
+			return site.Refuse(out, err)
+		}
+		return site.Write(out, site.Answer{Preparation: &p})
+	case site.Prepare:
+		return m.servePrepare(in, out)
+	}
 	return m.Serve(operation, in, out)
 }
 
@@ -81,7 +100,34 @@ func (m *machines) Describe() (*engine.Machine, error) {
 	for _, one := range all {
 		about.Images = append(about.Images, one.Image)
 	}
-	return about, nil
+	about.Note, err = m.advice()
+	return about, err
+}
+
+// advice says what the owner may want to do about the systems.
+func (m *machines) advice() (string, error) {
+	have, err := m.about()
+	if err != nil {
+		return "", site.IgnoreMissing(err)
+	}
+	var all []string
+	if !have.Small {
+		all = append(all, "They start more slowly and take more memory than they could, because macOS could not be made smaller: "+have.Why+".")
+	}
+	mac, err := site.System()
+	if err != nil {
+		return "", err
+	}
+	if mine, theirs := version(have.System), version(mac); site.Newer(theirs, mine) > 0 {
+		all = append(all, fmt.Sprintf("The Mac itself has macOS %s by now. The same command that has prepared them brings the newest.", theirs))
+	}
+	return strings.Join(all, " "), nil
+}
+
+// version is the one in the name of a system, without the number of the build.
+func version(system string) string {
+	number, _, _ := strings.Cut(strings.TrimPrefix(system, engine.MacOS+":"), "-")
+	return number
 }
 
 // An offer is an image of machines.
@@ -208,14 +254,23 @@ func (m *machines) Program() (string, error) {
 	if site.Exists(signed) && exec.Command("/usr/bin/codesign", "--verify", signed).Run() == nil { // a power cut can damage it
 		return signed, nil
 	}
-	return signed, sign(self, signed)
+	return signed, copySigned(self, signed)
+}
+
+// sign goes on as the program with the signature, before anything of the request was read.
+func (m *machines) sign() error {
+	program, err := m.Program()
+	if self, _ := os.Executable(); err != nil || filepath.Base(self) == filepath.Base(program) {
+		return err
+	}
+	return syscall.Exec(program, append([]string{program}, os.Args[1:]...), os.Environ())
 }
 
 func (m *machines) starter(self string) string {
-	return starter + strings.TrimPrefix(filepath.Base(self), site.Helper)
+	return starter + strings.TrimPrefix(strings.TrimPrefix(filepath.Base(self), site.Helper), starter)
 }
 
-func sign(program, to string) error {
+func copySigned(program, to string) error {
 	dir, err := os.MkdirTemp(filepath.Dir(to), site.Unfinished)
 	if err != nil {
 		return err
@@ -283,30 +338,46 @@ func (m *machines) Limit(string, engine.Memory) error {
 	return errors.New("the memory of a machine with macOS does not change while it runs")
 }
 
-// Others are the systems, all as one image.
+// Others are the systems, all as one image, also while they are made.
 func (m *machines) Others() ([]engine.Item, error) {
-	if !site.Exists(m.system()) {
+	if none, _ := m.Idle(); none {
 		return nil, nil
 	}
 	return []engine.Item{{Kind: engine.KindImage, ID: SystemImage}}, nil
 }
 
-// Drop deletes the systems.
+// Drop deletes the systems, and ends whoever makes some.
 func (m *machines) Drop(image string) error {
 	if image != SystemImage {
 		return nil
 	}
-	return site.Erase(m.system())
+	for {
+		by, err := macos.Holder(filepath.Join(m.making(), "lock"))
+		if err != nil {
+			return err
+		}
+		if by == 0 {
+			break
+		}
+		if err := syscall.Kill(by, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+			return err
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return errors.Join(site.Erase(m.system()), site.Erase(m.making()))
 }
 
 // Idle says whether there are no systems.
-func (m *machines) Idle() (bool, error) { return !site.Exists(m.system()), nil }
+func (m *machines) Idle() (bool, error) {
+	return !site.Exists(m.system()) && !site.Exists(m.making()), nil
+}
 
 // system is the directory with the systems:
 //
 //	about      what they are, as JSON, and there only when all is complete
 //	model, id  which Mac all machines are, since macOS on a disk belongs to one
 //	key        for SSH; every machine knows it
+//	password   of the account in it, which only its recovery system asks for
 //	original/  as Apple installs it
 //	small/     without what no command needs
 //	first/     copies of these in which an Xcode has run for the first time

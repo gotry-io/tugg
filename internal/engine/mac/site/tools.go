@@ -90,7 +90,7 @@ func Have(system string) ([]Tools, error) {
 		if a.Version == "" || b.Version == "" {
 			return cmp.Compare(a.Version, b.Version)
 		}
-		return newer(b.Version, a.Version)
+		return Newer(b.Version, a.Version)
 	})
 	if len(found) == 0 {
 		return nil, errors.New(noTools)
@@ -101,8 +101,8 @@ func Have(system string) ([]Tools, error) {
 	return found, nil
 }
 
-// newer compares two versions by their numbers.
-func newer(a, b string) int {
+// Newer compares two versions by their numbers, like cmp.Compare.
+func Newer(a, b string) int {
 	numbers := func(version string) (all []int) {
 		for one := range strings.SplitSeq(version, ".") {
 			n, _ := strconv.Atoi(one)

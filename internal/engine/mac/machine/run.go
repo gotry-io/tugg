@@ -25,11 +25,6 @@ import (
 )
 
 const (
-	// OwnMemory is what a machine takes for macOS, beside its step.
-	OwnMemory = 1 << 30
-	// LeastMemory is what macOS does not start without.
-	LeastMemory = 4 << 30
-
 	leastProcessors = 2 // for macOS
 	copyTime        = 20 * time.Minute
 	setupTime       = 2 * time.Minute
@@ -108,7 +103,7 @@ func (m *machines) run(ctx context.Context, id string, log *site.Logbook, begun 
 	g, err := start(ctx, vz.Config{
 		Files: vz.In(m.Attempt(id), m.system()), Processors: max(leastProcessors, len(a.Processors)), Memory: size(a.Memory.Limit),
 		Disks: disks, Sticks: sticks, Shares: []vz.Share{{Tag: compilersTag, Dir: shared(system.Directory)}}, Throwaway: true,
-	}, !a.Network)
+	}, !a.Network, (*vz.Machine).Start)
 	if err != nil {
 		return err
 	}
@@ -122,7 +117,7 @@ func (m *machines) run(ctx context.Context, id string, log *site.Logbook, begun 
 	c := runner.Confines{Places: guest.Places, Network: a.Network, Alone: &runner.Alone{
 		User: guest.user, Memory: a.Memory.Limit + a.Memory.Swap,
 	}}
-	if c.Alone.Env, err = m.prepare(g, system, has, !a.Network); err != nil {
+	if c.Alone.Env, err = m.setUp(g, system, has, !a.Network); err != nil {
 		return err
 	}
 	if err := m.step(g, id, places, step, a, c, log); err != nil {
@@ -133,7 +128,7 @@ func (m *machines) run(ctx context.Context, id string, log *site.Logbook, begun 
 
 // size is the memory of a machine for a step.
 func size(limit int64) int64 {
-	return max(LeastMemory, (limit+OwnMemory+megabyte-1)/megabyte*megabyte)
+	return max(engine.LeastMacOSMemory, (limit+engine.MacOSMemory+megabyte-1)/megabyte*megabyte)
 }
 
 // attach copies the disks of the caches for an attempt, and makes those that are not there yet.
@@ -160,13 +155,9 @@ func (m *machines) attach(id string, all []cache) (has []place, err error) {
 	return has, nil
 }
 
-// prepare makes a machine ready for a step, and returns the variables that its command finds.
-func (m *machines) prepare(g *running, o offer, has []place, closed bool) (env []string, err error) {
-	key, err := m.key()
-	if err != nil {
-		return nil, err
-	}
-	if err := g.connect(guest.user, key); err != nil {
+// setUp makes a machine ready for a step, and returns the variables that its command finds.
+func (m *machines) setUp(g *running, o offer, has []place, closed bool) (env []string, err error) {
+	if err := g.enter(answerTime, m.system()); err != nil {
 		return nil, err
 	}
 	said, err := g.root(setupTime, setupFor(o, has, closed))
@@ -194,13 +185,17 @@ func (m *machines) prepare(g *running, o offer, has []place, closed bool) (env [
 	return env, errors.Join(lost...)
 }
 
-func (m *machines) key() (ssh.AuthMethod, error) {
-	text, err := os.ReadFile(m.at("key"))
+// enter connects with the key of a system.
+func (r *running) enter(limit time.Duration, system string) error {
+	text, err := os.ReadFile(filepath.Join(system, "key"))
 	if err != nil {
-		return nil, err
+		return err
 	}
 	key, err := ssh.ParsePrivateKey(text)
-	return ssh.PublicKeys(key), err
+	if err != nil {
+		return err
+	}
+	return r.connect(limit, ssh.PublicKeys(key))
 }
 
 // step sends the files into the machine, runs the command there, and fetches what the runner has recorded.
@@ -315,6 +310,13 @@ func toDisk(name string) error {
 	return errors.Join(f.Sync(), f.Close())
 }
 
+// firstLaunch gives a system the parts that an Xcode installs. With the protection on, macOS lets no program from a
+// shared directory install anything, so its own installer does it.
+const firstLaunch = `xcodebuild -license accept
+for one in "$(xcode-select -p)"/../Resources/Packages/*.pkg; do installer -pkg "$one" -target /; done
+xcodebuild -runFirstLaunch
+`
+
 // first makes the disk for machines with an Xcode, if there is none yet. An Xcode installs parts of itself
 // when it runs for the first time.
 func (m *machines) first(o offer) error {
@@ -340,9 +342,9 @@ func (m *machines) first(o offer) error {
 			return err
 		}
 		g, err := start(context.Background(), vz.Config{
-			Files: vz.In(dir, m.system()), Processors: leastProcessors, Memory: LeastMemory,
+			Files: vz.In(dir, m.system()), Processors: leastProcessors, Memory: engine.LeastMacOSMemory,
 			Shares: []vz.Share{{Tag: compilersTag, Dir: shared(o.Directory)}},
-		}, false)
+		}, false, (*vz.Machine).Start)
 		if errors.Is(err, vz.ErrLimit) {
 			return site.Refusal{Kind: engine.ErrFull, Why: err.Error()}
 		}
@@ -350,14 +352,10 @@ func (m *machines) first(o offer) error {
 			return err
 		}
 		defer g.cut()
-		key, err := m.key()
-		if err != nil {
+		if err := g.enter(answerTime, m.system()); err != nil {
 			return err
 		}
-		if err := g.connect(guest.user, key); err != nil {
-			return err
-		}
-		if _, err := g.root(copyTime, setupFor(o, nil, false)+"xcodebuild -license accept\nxcodebuild -runFirstLaunch\n"); err != nil {
+		if _, err := g.root(copyTime, setupFor(o, nil, false)+firstLaunch); err != nil {
 			return fmt.Errorf("the first launch of Xcode in a machine: %w", err)
 		}
 		if !g.shut() {

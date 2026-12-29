@@ -73,7 +73,7 @@ tugg uses Docker, and the sandbox of macOS for what needs a Mac. It depends on e
 | `internal/virtual` | Reaches what starts virtual machines on a Mac, on the side of the coordinator | `runner` |
 | `internal/virtual/mac` | The same, on the Mac: machines with Linux and their disks | `macos`, `virtual/network`, `virtual/relay` |
 | `internal/virtual/network` | The network of a virtual machine, whatever runs in it | |
-| `internal/vz` | Speaks to Apple's framework for virtual machines: starts one with macOS, and makes disks for it | |
+| `internal/vz` | Speaks to Apple's framework for virtual machines: installs macOS, starts machines with it, and makes disks for them | |
 | `internal/virtual/guest` | The same, in the machine | `runner`, `virtual/relay` |
 | `internal/virtual/relay` | What the Mac and the machine say to each other | |
 | `internal/lint` | Tests that compare the source with these documents | |

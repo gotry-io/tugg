@@ -499,7 +499,7 @@ func (s *Site) remove(item engine.Item) error {
 		if err := s.Drop(item.ID); err != nil {
 			return err
 		}
-		return s.leave()
+		return s.Leave()
 	case engine.KindTalk: // it ends with its connection
 		return nil
 	default:
@@ -508,7 +508,7 @@ func (s *Site) remove(item engine.Item) error {
 	if err := Erase(path); err != nil {
 		return err
 	}
-	return s.leave()
+	return s.Leave()
 }
 
 // Erase deletes something with a name. Nobody finds half of it there.
@@ -534,8 +534,8 @@ func IgnoreMissing(err error) error {
 	return err
 }
 
-// leave deletes what is left of the installation when it has nothing here any more: this program.
-func (s *Site) leave() error {
+// Leave deletes what is left of the installation when it has nothing here any more: this program.
+func (s *Site) Leave() error {
 	for _, folder := range []string{Attempts, Volumes, Environments} {
 		if names, err := s.names(folder); err != nil || len(names) > 0 {
 			return err

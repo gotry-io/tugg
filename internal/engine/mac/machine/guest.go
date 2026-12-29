@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	answerTime = 90 * time.Second       // for a machine to start until it can be used
+	answerTime = 90 * time.Second       // for a machine of a step to start until it can be used
 	dialTime   = 100 * time.Millisecond // for a try. A longer one waits longer and longer for lost packets
 	greetTime  = 10 * time.Second
 	offTime    = 30 * time.Second // to shut down
@@ -41,9 +41,9 @@ type running struct {
 // errOff says that a machine has turned itself off.
 var errOff = errors.New("the machine has shut down")
 
-// start starts a machine, which ends with the context. It gets a network of its own, from which nothing leaves
-// if it is closed.
-func start(ctx context.Context, c vz.Config, closed bool) (*running, error) {
+// start starts a machine in one of its ways, and it ends with the context. It gets a network of its own, from which
+// nothing leaves if it is closed.
+func start(ctx context.Context, c vz.Config, closed bool, way func(*vz.Machine) error) (*running, error) {
 	card, ours, err := network.Card()
 	if err != nil {
 		return nil, err
@@ -55,7 +55,7 @@ func start(ctx context.Context, c vz.Config, closed bool) (*running, error) {
 	c.Card, c.Address = card, network.Address
 	vm, err := vz.New(c)
 	if err == nil {
-		err = vm.Start()
+		err = way(vm)
 	}
 	if err != nil {
 		return nil, errors.Join(err, card.Close(), ours.Close())
@@ -88,10 +88,10 @@ func (r *running) cut() {
 
 // connect waits until the machine answers. Nobody else is at the other end of its network card, so it does not
 // have to prove which one it is.
-func (r *running) connect(user string, how ...ssh.AuthMethod) error {
-	ctx, cancel := context.WithTimeout(r.ctx, answerTime)
+func (r *running) connect(limit time.Duration, how ...ssh.AuthMethod) error {
+	ctx, cancel := context.WithTimeout(r.ctx, limit)
 	defer cancel()
-	config := &ssh.ClientConfig{User: user, Auth: how, HostKeyCallback: ssh.InsecureIgnoreHostKey()}
+	config := &ssh.ClientConfig{User: guest.user, Auth: how, HostKeyCallback: ssh.InsecureIgnoreHostKey()}
 	var last error
 	for ; ctx.Err() == nil; time.Sleep(dialTime / 5) {
 		try, done := context.WithTimeout(ctx, dialTime)
@@ -116,7 +116,7 @@ func (r *running) connect(user string, how ...ssh.AuthMethod) error {
 	if r.ctx.Err() != nil {
 		return context.Cause(r.ctx)
 	}
-	return fmt.Errorf("the machine has not answered for %v: %w", answerTime, last)
+	return fmt.Errorf("the machine has not answered for %v: %w", limit, last)
 }
 
 // A tail keeps the last bytes of what is written to it.
@@ -189,7 +189,9 @@ func (r *running) root(limit time.Duration, script string) (string, error) {
 		b, err := io.ReadAll(conn)
 		whole, ok := strings.CutSuffix(string(b), over)
 		if err == nil && !ok {
-			err = errors.New("the script did not come to its end")
+			var said tail // some programs of Apple complain here
+			_, _ = said.Write(b)
+			err = fmt.Errorf("the script did not come to its end: %s", said.words())
 		}
 		text = strings.TrimSpace(whole)
 		return err

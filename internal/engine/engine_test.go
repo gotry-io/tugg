@@ -37,4 +37,7 @@ func TestImagesOfMachines(t *testing.T) {
 			t.Errorf("%q: got %v, want %v", name, got, want)
 		}
 	}
+	if system, xcodes := Versions([]string{"macos:27.3.1-26C91,tools:27.2,machine", small, original}); system != "27.3.1" || !slices.Equal(xcodes, []string{"27.2"}) {
+		t.Errorf("the versions are %s and %s", system, xcodes)
+	}
 }

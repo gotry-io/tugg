@@ -32,7 +32,7 @@ func TestMac(t *testing.T, e engine.Engine, m Mac) {
 		if end, log := b.try(t, "orphan").run(); !end.Succeeded() {
 			t.Fatalf("%+v\n%s", end, log)
 		}
-		if text, err := m.Shell(t.Context(), "pgrep -lf probe || true"); err != nil || strings.Contains(text, "sleep") {
+		if text, err := m.Shell(t.Context(), "pgrep -U $(id -u) -lf probe || true"); err != nil || strings.Contains(text, "sleep") {
 			t.Errorf("these go on: %s %v", text, err)
 		}
 	})
@@ -196,7 +196,7 @@ func TestMac(t *testing.T, e engine.Engine, m Mac) {
 		c.step.Command = []string{"sh", "-c", "echo saved > ~/Library/Caches/deep/x && ./probe sleep"}
 		c.begin()
 		c.ready()
-		if text, err := m.Shell(t.Context(), `pkill -KILL -f "supervise$"; sleep 1; pgrep -lf "/runner-[0-9a-f]* run"`); err == nil {
+		if text, err := m.Shell(t.Context(), `pkill -KILL -U $(id -u) -f "supervise$"; sleep 1; pgrep -U $(id -u) -lf "/runner-[0-9a-f]* run"`); err == nil {
 			t.Errorf("the runner goes on: %s", text)
 		}
 		c.log()
@@ -207,6 +207,28 @@ func TestMac(t *testing.T, e engine.Engine, m Mac) {
 			t.Errorf("it has the record %+v", end)
 		}
 	})
+}
+
+// TestSystems looks at each system that a Mac offers for machines, and removes everything.
+func TestSystems(t *testing.T, e engine.Engine, outside Outside) {
+	b := newBench(t, e, outside)
+	t.Cleanup(func() { b.clean(t) })
+	for _, image := range b.machine.Images {
+		c := b.try(t)
+		c.from, c.memory = engine.Source{Image: image}, engine.Memory{Limit: 2 << 30}
+		c.step.Command = []string{"sh", "-ec", `sw_vers -productVersion; csrutil status; ps ax | wc -l; date +%Z; ifconfig en0 | grep "inet "
+			sudo launchctl print system > /dev/null
+			curl -sS -m 20 -o /dev/null -w 'answer %{http_code}\n' https://www.apple.com
+			xcrun --find clang
+			echo 'int main(void) { return 0; }' > a.c && clang a.c -o a && ./a
+			echo 'import Foundation; print("Swift", ProcessInfo.processInfo.processorCount)' > b.swift && swiftc b.swift -o b && ./b`}
+		end, log := c.run()
+		on, wants := strings.Contains(log, "status: enabled"), strings.HasSuffix(image, ","+engine.Protected)
+		if !end.Succeeded() || on != wants || !strings.Contains(log, "UTC") {
+			t.Errorf("%s: %+v", image, end)
+		}
+		t.Logf("%s\n%s", image, log)
+	}
 }
 
 // TestAlone checks steps that have a machine with macOS for themselves.

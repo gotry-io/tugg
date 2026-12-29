@@ -104,6 +104,7 @@ type Machine struct {
 	Processors   int
 	Memory       int64
 	Images       []string // that are a part of the machine; only a Mac has some
+	Note         string   // for its owner, if there is something to do
 }
 
 // An Image is one from a registry that a worker has.
@@ -112,10 +113,19 @@ type Image struct {
 	User string // that its commands run as, as the image writes it
 }
 
-// Linux and MacOS are the systems that steps ask for.
+// The systems that steps ask for.
 const (
 	Linux = "linux"
 	MacOS = "macos"
+	// MacOSMachine is macOS in a machine that a step has for itself and may change.
+	MacOSMachine = "macos-machine"
+)
+
+// A machine with macOS has MacOSMemory more than its step can use, and macOS does not start with less than
+// LeastMacOSMemory in all.
+const (
+	MacOSMemory      = 1 << 30
+	LeastMacOSMemory = 4 << 30
 )
 
 // Protected is the part of an image's name that stands for macOS as Apple installs it, with System Integrity
@@ -153,8 +163,9 @@ func Versions(images []string) (system string, xcodes []string) {
 	for _, image := range images {
 		macos, tools, _ := strings.Cut(image, ",")
 		system = number(macos, MacOS)
-		if strings.HasPrefix(tools, "xcode:") {
-			xcodes = append(xcodes, number(tools, "xcode"))
+		tools, _, _ = strings.Cut(tools, ",")
+		if xcode := number(tools, "xcode"); strings.HasPrefix(tools, "xcode:") && !slices.Contains(xcodes, xcode) {
+			xcodes = append(xcodes, xcode)
 		}
 	}
 	return system, xcodes

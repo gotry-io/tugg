@@ -34,6 +34,8 @@ const (
 	End         = "end"
 	List        = "list"
 	Remove      = "remove"
+	Look        = "look"      // what Prepare would do. These two are only for machines
+	Prepare     = "prepare"   // after the answer comes News until it is done
 	supervise   = "supervise" // in the background, by Begin
 )
 
@@ -68,6 +70,26 @@ type Answer struct {
 	Image   *engine.Image   `json:"image,omitempty"`
 	Use     *engine.Use     `json:"use,omitempty"`
 	Items   []engine.Item   `json:"items,omitempty"`
+
+	Preparation *Preparation `json:"preparation,omitempty"`
+}
+
+// A Preparation is how far a Mac is from giving steps a machine with macOS, and what it takes.
+type Preparation struct {
+	Has    string `json:"has,omitempty"`   // the version that is there
+	Lacks  string `json:"lacks,omitempty"` // why the system that was made smaller is not there
+	Newest string `json:"newest"`          // the version that Apple offers for this Mac
+	Fetch  int64  `json:"fetch"`           // bytes that still have to come from Apple
+	Free   int64  `json:"free"`            // bytes on the disk
+	Needs  int64  `json:"needs"`           // bytes on the disk while it is made
+}
+
+// News say how a preparation goes on. The last ones say how it has ended.
+type News struct {
+	Text    string `json:"text,omitempty"`
+	Passing bool   `json:"passing,omitempty"` // the next news take their place
+	Problem string `json:"problem,omitempty"`
+	Done    bool   `json:"done,omitempty"`
 }
 
 var kinds = map[string]error{

@@ -6,6 +6,7 @@ package mac
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -397,4 +398,41 @@ func (e *Engine) Remove(ctx context.Context, item engine.Item) error {
 	}
 	_, err := e.simple(ctx, site.Remove, site.Request{Item: &item})
 	return err
+}
+
+// Look says what Prepare would do.
+func (e *Engine) Look(ctx context.Context) (site.Preparation, error) {
+	a, err := e.simple(ctx, site.Look, site.Request{})
+	if err == nil && a.Preparation == nil {
+		err = errors.New("the Mac does not say what is there")
+	}
+	if err != nil {
+		return site.Preparation{}, err
+	}
+	return *a.Preparation, nil
+}
+
+// Prepare makes the systems from which machines start, and says how it goes on. It can take an hour. If it breaks
+// off, the next time goes on with what has come from Apple.
+func (e *Engine) Prepare(ctx context.Context, say func(site.News)) error {
+	c, _, err := e.call(ctx, site.Prepare, site.Request{})
+	if err != nil {
+		return err
+	}
+	for {
+		line, err := c.out.ReadBytes('\n')
+		var n site.News
+		if err == nil {
+			err = json.Unmarshal(line, &n)
+		}
+		switch {
+		case err != nil:
+			return cmp.Or(ctx.Err(), c.finish(), err)
+		case n.Problem != "":
+			return errors.Join(errors.New(n.Problem), c.finish())
+		case n.Done:
+			return c.finish()
+		}
+		say(n)
+	}
 }
